@@ -1,0 +1,308 @@
+export type RoleType = 'SUPER_ADMIN' | 'BRANCH_ADMIN' | 'STAFF' | 'TEACHER' | 'STUDENT' | 'PARENT';
+
+export type StudentStatus = 'ACTIVE' | 'INACTIVE' | 'COMPLETED' | 'LEFT';
+export type FeeStatus = 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'REFUNDED';
+export type PaymentMethod = 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE' | 'ONLINE_GATEWAY';
+export type PaymentRecordStatus = 'VERIFIED' | 'PENDING_VERIFICATION' | 'FAILED' | 'REVERSED' | 'REFUNDED';
+
+export interface StaffPermissions {
+  canViewStudents: boolean;
+  canRegisterStudents: boolean;
+  canEditStudents: boolean;
+  canCollectFees: boolean;
+  canApplyDiscounts: boolean;
+  canIssueReceipts: boolean;
+  canImportExcel: boolean;
+  canExportData: boolean;
+  canViewReports: boolean;
+  canManageBatches: boolean;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  mobile: string | null;
+  fullName: string;
+  avatarUrl: string | null;
+  roleType: RoleType;
+  branch: { id: string; name: string; code: string } | null;
+  permissions: StaffPermissions;
+}
+
+export interface BranchItem {
+  id: string;
+  code: string;
+  name: string;
+  address: string;
+  city: string;
+  state: string;
+  pincode: string;
+  phone: string;
+  email: string;
+  isActive: boolean;
+}
+
+export interface CourseItem {
+  id: string;
+  code: string;
+  name: string;
+  defaultFee: number | string;
+  durationMonths: number;
+  branchId: string | null;
+}
+
+export interface ClassItem {
+  id: string;
+  name: string;
+  courseId: string;
+  branchId: string;
+}
+
+export interface AcademicYearItem {
+  id: string;
+  name: string;
+  startDate: string;
+  endDate: string;
+  isCurrent: boolean;
+}
+
+export interface BatchItem {
+  id: string;
+  code: string;
+  name: string;
+  timing: string;
+  capacity: number;
+  courseId: string;
+  classId: string;
+  branchId: string;
+  academicYearId: string;
+  startDate: string | null;
+  endDate: string | null;
+  defaultFee: number;
+  isActive: boolean;
+  isArchived: boolean;
+  archivedAt: string | null;
+  course: { id: string; name: string };
+  academicClass: { id: string; name: string };
+  branch: { id: string; name: string; code: string };
+  academicYear: { id: string; name: string };
+  assignedStaff?: { teacherId: string; fullName: string; subject: string | null }[];
+  financials?: {
+    studentCount: number;
+    totalPayable: number;
+    totalCollected: number;
+    totalPending: number;
+  };
+  _count?: { students: number; teachers: number };
+}
+
+export interface FeeAssignmentItem {
+  id: string;
+  studentId: string;
+  title: string;
+  feeType: string;
+  frequency: string;
+  baseAmount: number | string;
+  additionalCharges: number | string;
+  discountAmount: number | string;
+  scholarshipAmount: number | string;
+  lateFeeAmount: number | string;
+  totalPayable: number | string;
+  paidAmount: number | string;
+  remainingAmount: number | string;
+  status: FeeStatus;
+  dueDate: string;
+  notes: string | null;
+  student?: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+    mobile: string;
+    branch?: { id: string; name: string };
+    course?: { name: string };
+    academicClass?: { name: string };
+    batch?: { id: string; name: string };
+  };
+}
+
+export interface ReceiptItem {
+  id: string;
+  receiptNumber: string;
+  feePaymentId: string;
+  studentId: string;
+  branchId: string;
+  studentName: string;
+  studentCode: string;
+  className: string;
+  courseName: string;
+  batchName: string | null;
+  totalCourseFees: number | string | null;
+  previouslyPaid: number | string | null;
+  amountPaid: number | string;
+  amountInWords: string | null;
+  paymentMethod: string;
+  previousBalance: number | string;
+  remainingBalance: number | string;
+  transactionRef: string | null;
+  paymentDate: string;
+  issuedBy: string;
+  branch?: BranchItem;
+}
+
+export interface PaymentItem {
+  id: string;
+  studentId: string;
+  feeAssignmentId: string;
+  amount: number | string;
+  paymentDate: string;
+  paymentMethod: PaymentMethod;
+  referenceNumber: string | null;
+  status: PaymentRecordStatus;
+  notes: string | null;
+  isCorrection: boolean;
+  isRefund: boolean;
+  correctionReason: string | null;
+  recordedBy?: { fullName: string } | null;
+  student?: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+    course?: { name: string };
+    batch?: { name: string };
+  };
+  feeAssignment?: { id: string; title: string; remainingAmount: number | string; status: FeeStatus };
+  receipt?: ReceiptItem | null;
+}
+
+export interface StudentListItem {
+  id: string;
+  studentCode: string;
+  fullName: string;
+  fatherName: string | null;
+  motherName: string | null;
+  mobile: string;
+  alternateMobile: string | null;
+  email: string | null;
+  gender: 'MALE' | 'FEMALE' | 'OTHER';
+  dob: string | null;
+  address: string | null;
+  admissionDate: string;
+  totalCourseFees: number | string;
+  discount: number | string;
+  status: StudentStatus;
+  isActive: boolean;
+  branch: { id: string; name: string; code: string };
+  course: { id: string; name: string };
+  academicClass: { id: string; name: string };
+  batch: { id: string; name: string; code?: string };
+  feeSummary: {
+    totalFees: number;
+    paidFees: number;
+    pendingFees: number;
+    status: FeeStatus;
+  };
+}
+
+export interface StudentDetailResponse extends Omit<StudentListItem, 'feeSummary'> {
+  academicYear: AcademicYearItem;
+  parents: {
+    id: string;
+    relation: string;
+    parent: { id: string; fullName: string; mobile: string; email: string | null };
+  }[];
+  feeAssignments: FeeAssignmentItem[];
+  payments: PaymentItem[];
+  receipts: ReceiptItem[];
+  feeSummary?: {
+    totalPayable: number;
+    totalPaid: number;
+    totalRemaining: number;
+  };
+}
+
+export interface AdminDashboardResponse {
+  dateRange: {
+    todayStart: string;
+    monthStart: string;
+    yearStart: string;
+    upcomingWindowEnd: string;
+  };
+  metricDefinitions: Record<string, string>;
+  kpis: {
+    totalStudents: number;
+    totalTeachers: number;
+    totalBranches: number;
+    totalFeesExpected: number;
+    totalFeeCollection: number;
+    totalPendingFees: number;
+    monthlyCollection: number;
+    collectionToday: number;
+    overdueFees: number;
+    totalTransactions: number;
+  };
+  charts: {
+    monthlyRevenue: { month: string; collected: number; admissions: number }[];
+    paidVsPending: { name: string; value: number }[];
+    batchCollection: {
+      batchId: string;
+      batchName: string;
+      code: string;
+      courseName: string;
+      expected: number;
+      collected: number;
+      pending: number;
+    }[];
+    feeStatusBreakdown: { paid: number; partial: number; pending: number; overdue: number };
+  };
+  recent: {
+    payments: PaymentItem[];
+    upcomingInstallments: {
+      assignmentId: string;
+      title: string;
+      dueDate: string;
+      remainingAmount: number;
+      status: FeeStatus;
+      student: { id: string; studentCode: string; fullName: string; mobile: string; batch: { name: string } };
+    }[];
+    overdueStudents: {
+      assignmentId: string;
+      title: string;
+      dueDate: string;
+      remainingAmount: number;
+      status: FeeStatus;
+      student: { id: string; studentCode: string; fullName: string; mobile: string; batch: { name: string } };
+    }[];
+  };
+}
+
+export interface AcademySettingsData {
+  settings: {
+    id: string;
+    academyName: string;
+    tagline: string;
+    logoUrl: string | null;
+    email: string;
+    phone: string;
+    website: string;
+    address: string;
+    gstNumber: string | null;
+    defaultCurrency: string;
+    receiptPrefix: string;
+    receiptFormat: 'ACADEMIC_YEAR_SLASH' | 'LEGACY_DASH';
+    receiptFooterNote: string;
+    authorizedSignatory: string;
+    defaultLateFee: number | string;
+    reminderDaysBefore: number;
+    reminderOnDueDate: boolean;
+    reminderDaysAfter: number;
+    enableSmsReminders: boolean;
+    enableWhatsappReminders: boolean;
+  } | null;
+  academicYears: AcademicYearItem[];
+  integrations: {
+    googleSignInConfigured: boolean;
+    razorpayMode: 'test' | 'live';
+    razorpayConfigured: boolean;
+    pushNotificationsConfigured: boolean;
+  };
+}

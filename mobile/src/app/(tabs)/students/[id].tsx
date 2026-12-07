@@ -1,0 +1,492 @@
+import React, { useState } from 'react';
+import { Ionicons } from '@expo/vector-icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { router, useLocalSearchParams } from 'expo-router';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { ApiError, apiRequest } from '@/api/client';
+import { Button } from '@/components/ui/Button';
+import { EditorialCard } from '@/components/ui/EditorialCard';
+import { FormField } from '@/components/ui/FormField';
+import { OptionPicker } from '@/components/ui/OptionPicker';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ErrorState, LoadingState } from '@/components/ui/StateViews';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { useAuthStore } from '@/store/authStore';
+import { colors, radius, spacing, typography } from '@/theme/tokens';
+import type { StudentDetailResponse, StudentStatus } from '@/types/api';
+import { downloadAndShareBackendFile } from '@/utils/files';
+import { formatDate, formatINR, formatPaymentMethod } from '@/utils/format';
+
+export default function StudentProfileScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const queryClient = useQueryClient();
+  const { hasPermission } = useAuthStore();
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [selectedStatus, setSelectedStatus] = useState<StudentStatus>('ACTIVE');
+
+  const [adjustAssignmentId, setAdjustAssignmentId] = useState<string | null>(null);
+  const [discountInput, setDiscountInput] = useState('0');
+  const [scholarshipInput, setScholarshipInput] = useState('0');
+  const [chargesInput, setChargesInput] = useState('0');
+  const [notesInput, setNotesInput] = useState('');
+
+  const profileQuery = useQuery({
+    queryKey: ['student', id],
+    queryFn: () => apiRequest<StudentDetailResponse>(`/api/students/${id}`),
+    enabled: Boolean(id),
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: (status: StudentStatus) =>
+      apiRequest(`/api/students/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ status }),
+      }),
+    onSuccess: () => {
+      setStatusModalOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['student', id] });
+      void queryClient.invalidateQueries({ queryKey: ['students'] });
+    },
+    onError: (err) => {
+      Alert.alert('Update Failed', err instanceof ApiError ? err.message : 'Unable to update status');
+    },
+  });
+
+  const adjustMutation = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/fees/assignments/${adjustAssignmentId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discountAmount: Number(discountInput || 0),
+          scholarshipAmount: Number(scholarshipInput || 0),
+          additionalCharges: Number(chargesInput || 0),
+          notes: notesInput.trim() || undefined,
+        }),
+      }),
+    onSuccess: () => {
+      setAdjustAssignmentId(null);
+      void queryClient.invalidateQueries({ queryKey: ['student', id] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      Alert.alert('Ledger Updated', 'Fee adjustments recalculated and logged.');
+    },
+    onError: (err) => {
+      Alert.alert('Adjustment Error', err instanceof ApiError ? err.message : 'Failed to update fee');
+    },
+  });
+
+  if (profileQuery.isLoading) {
+    return (
+      <View style={styles.screen}>
+        <ScreenHeader title="Student Profile" showBack />
+        <LoadingState />
+      </View>
+    );
+  }
+
+  if (profileQuery.isError || !profileQuery.data) {
+    return (
+      <View style={styles.screen}>
+        <ScreenHeader title="Student Profile" showBack />
+        <ErrorState
+          message={profileQuery.error instanceof Error ? profileQuery.error.message : undefined}
+          onRetry={() => void profileQuery.refetch()}
+        />
+      </View>
+    );
+  }
+
+  const s = profileQuery.data;
+  const totalPayable = s.feeAssignments.reduce((acc, f) => acc + Number(f.totalPayable), 0);
+  const totalPaid = s.feeAssignments.reduce((acc, f) => acc + Number(f.paidAmount), 0);
+  const totalRemaining = s.feeAssignments.reduce((acc, f) => acc + Number(f.remainingAmount), 0);
+
+  return (
+    <View style={styles.screen}>
+      <ScreenHeader
+        title={s.fullName}
+        subtitle={`${s.studentCode} • ${s.batch.name}`}
+        showBack
+        rightSlot={
+          hasPermission('canEditStudents') ? (
+            <Pressable
+              onPress={() => {
+                setSelectedStatus(s.status);
+                setStatusModalOpen(true);
+              }}
+              style={styles.headerAction}
+            >
+              <Ionicons name="create-outline" size={18} color={colors.primary} />
+            </Pressable>
+          ) : null
+        }
+      />
+
+      <ScrollView
+        contentContainerStyle={styles.body}
+        refreshControl={
+          <RefreshControl
+            refreshing={profileQuery.isRefetching}
+            onRefresh={() => void profileQuery.refetch()}
+            tintColor={colors.primary}
+          />
+        }
+      >
+        {/* Financial Overview Card */}
+        <EditorialCard accent="primary" style={styles.card}>
+          <View style={styles.topMeta}>
+            <StatusBadge label={s.status} />
+            <Text style={styles.branchTag}>{s.branch.name}</Text>
+          </View>
+
+          <View style={styles.financeRow}>
+            <View style={styles.finCol}>
+              <Text style={styles.finLabel}>Total Payable</Text>
+              <Text style={[styles.finVal, typography.tabular]}>{formatINR(totalPayable)}</Text>
+            </View>
+            <View style={styles.finCol}>
+              <Text style={styles.finLabel}>Paid</Text>
+              <Text style={[styles.finVal, typography.tabular, { color: colors.paid }]}>
+                {formatINR(totalPaid)}
+              </Text>
+            </View>
+            <View style={styles.finCol}>
+              <Text style={styles.finLabel}>Remaining</Text>
+              <Text
+                style={[
+                  styles.finVal,
+                  typography.tabular,
+                  { color: totalRemaining > 0 ? colors.overdue : colors.paid },
+                ]}
+              >
+                {formatINR(totalRemaining)}
+              </Text>
+            </View>
+          </View>
+
+          {hasPermission('canCollectFees') && totalRemaining > 0 ? (
+            <Button
+              title="Collect Fee Payment"
+              icon={<Ionicons name="cash-outline" size={18} color={colors.white} />}
+              onPress={() =>
+                router.push({
+                  pathname: '/(tabs)/fees/collect',
+                  params: { studentId: s.id },
+                })
+              }
+              style={{ marginTop: 14 }}
+            />
+          ) : null}
+          <Button
+            title="Download Student Profile & Ledger PDF"
+            variant="secondary"
+            compact
+            loading={exportingPdf}
+            icon={<Ionicons name="document-text-outline" size={17} color={colors.primaryDark} />}
+            onPress={() => {
+              void (async () => {
+                try {
+                  setExportingPdf(true);
+                  const safeCode = s.studentCode.replace(/[^A-Za-z0-9_-]/g, '-');
+                  await downloadAndShareBackendFile({
+                    path: `/api/students/${s.id}/pdf`,
+                    filename: `Lakshya_Academy_Student_${safeCode}.pdf`,
+                    mimeType: 'application/pdf',
+                    dialogTitle: `Share Student Report (${s.studentCode})`,
+                  });
+                } catch (err) {
+                  Alert.alert('PDF Error', err instanceof Error ? err.message : 'Unable to generate PDF');
+                } finally {
+                  setExportingPdf(false);
+                }
+              })();
+            }}
+            style={{ marginTop: 10 }}
+          />
+        </EditorialCard>
+
+        {/* Personal & Academic Info */}
+        <EditorialCard style={styles.card}>
+          <Text style={styles.sectionTitle}>Student & Guardian Details</Text>
+          <InfoRow label="Course" value={s.course.name} />
+          <InfoRow label="Batch / Class" value={`${s.batch.name} (${s.academicClass.name})`} />
+          <InfoRow label="Father's Name" value={s.fatherName || s.parents[0]?.parent.fullName || '—'} />
+          {s.motherName ? <InfoRow label="Mother's Name" value={s.motherName} /> : null}
+          <InfoRow label="Mobile" value={s.mobile} />
+          {s.alternateMobile ? <InfoRow label="Alternate Mobile" value={s.alternateMobile} /> : null}
+          <InfoRow label="Email" value={s.email || '—'} />
+          <InfoRow label="Admission Date" value={formatDate(s.admissionDate)} />
+          <InfoRow label="Address" value={s.address || '—'} />
+        </EditorialCard>
+
+        {/* Fee Assignments / Installments */}
+        <EditorialCard style={styles.card}>
+          <Text style={styles.sectionTitle}>Fee Ledger & Installments</Text>
+          {s.feeAssignments.length === 0 ? (
+            <Text style={styles.muted}>No fee assignments configured.</Text>
+          ) : (
+            s.feeAssignments.map((fa) => (
+              <View key={fa.id} style={styles.itemBlock}>
+                <View style={styles.itemHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.itemTitle}>{fa.title}</Text>
+                    <Text style={styles.itemSub}>Due {formatDate(fa.dueDate)}</Text>
+                  </View>
+                  <StatusBadge label={fa.status} />
+                </View>
+                <View style={styles.ledgerGrid}>
+                  <Text style={styles.ledgerMeta}>Base: {formatINR(fa.baseAmount)}</Text>
+                  <Text style={styles.ledgerMeta}>
+                    Discount: {formatINR(Number(fa.discountAmount) + Number(fa.scholarshipAmount))}
+                  </Text>
+                  <Text style={styles.ledgerMeta}>Paid: {formatINR(fa.paidAmount)}</Text>
+                  <Text style={[styles.ledgerMeta, { fontWeight: '700', color: colors.ink }]}>
+                    Due: {formatINR(fa.remainingAmount)}
+                  </Text>
+                </View>
+
+                <View style={styles.itemActions}>
+                  {hasPermission('canApplyDiscounts') ? (
+                    <Button
+                      title="Adjust Fee"
+                      variant="secondary"
+                      compact
+                      onPress={() => {
+                        setAdjustAssignmentId(fa.id);
+                        setDiscountInput(String(fa.discountAmount));
+                        setScholarshipInput(String(fa.scholarshipAmount));
+                        setChargesInput(String(fa.additionalCharges));
+                        setNotesInput(fa.notes || '');
+                      }}
+                    />
+                  ) : null}
+                  {hasPermission('canCollectFees') && Number(fa.remainingAmount) > 0 ? (
+                    <Button
+                      title="Collect"
+                      compact
+                      onPress={() =>
+                        router.push({
+                          pathname: '/(tabs)/fees/collect',
+                          params: { studentId: s.id, assignmentId: fa.id },
+                        })
+                      }
+                    />
+                  ) : null}
+                </View>
+              </View>
+            ))
+          )}
+        </EditorialCard>
+
+        {/* Payment History */}
+        <EditorialCard style={styles.card}>
+          <Text style={styles.sectionTitle}>Payment History ({s.payments.length})</Text>
+          {s.payments.length === 0 ? (
+            <Text style={styles.muted}>No payments recorded yet.</Text>
+          ) : (
+            s.payments.map((p) => (
+              <View key={p.id} style={styles.payRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.itemTitle}>
+                    {formatPaymentMethod(p.paymentMethod)}
+                    {p.isRefund ? ' (Refund)' : p.isCorrection ? ' (Correction)' : ''}
+                  </Text>
+                  <Text style={styles.itemSub}>
+                    {formatDate(p.paymentDate)} • Ref: {p.referenceNumber || '—'}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                  <Text
+                    style={[
+                      styles.payAmt,
+                      typography.tabular,
+                      { color: Number(p.amount) < 0 ? colors.overdue : colors.paid },
+                    ]}
+                  >
+                    {formatINR(p.amount)}
+                  </Text>
+                  {p.receipt ? (
+                    <Pressable onPress={() => router.push(`/(tabs)/fees/receipts/${p.receipt!.id}`)}>
+                      <Text style={styles.receiptLink}>Receipt {p.receipt.receiptNumber}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            ))
+          )}
+        </EditorialCard>
+
+        {/* Receipts */}
+        <EditorialCard style={styles.card}>
+          <Text style={styles.sectionTitle}>Official Receipts ({s.receipts.length})</Text>
+          {s.receipts.length === 0 ? (
+            <Text style={styles.muted}>Receipts appear here once payments are verified.</Text>
+          ) : (
+            s.receipts.map((r) => (
+              <Pressable
+                key={r.id}
+                onPress={() => router.push(`/(tabs)/fees/receipts/${r.id}`)}
+                style={styles.payRow}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.itemTitle}>{r.receiptNumber}</Text>
+                  <Text style={styles.itemSub}>
+                    {formatDate(r.paymentDate)} • {formatPaymentMethod(r.paymentMethod)}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={[styles.payAmt, typography.tabular]}>{formatINR(r.amountPaid)}</Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.slateMuted} />
+                </View>
+              </Pressable>
+            ))
+          )}
+        </EditorialCard>
+      </ScrollView>
+
+      {/* Status Update Modal */}
+      <Modal visible={statusModalOpen} transparent animationType="fade" onRequestClose={() => setStatusModalOpen(false)}>
+        <Pressable style={styles.backdrop} onPress={() => setStatusModalOpen(false)}>
+          <Pressable style={styles.modalCard} onPress={() => undefined}>
+            <Text style={typography.h2}>Update Student Status</Text>
+            <View style={{ marginTop: 12 }}>
+              <OptionPicker
+                label="Enrollment Status"
+                value={selectedStatus}
+                onSelect={(v) => setSelectedStatus(v as StudentStatus)}
+                options={[
+                  { label: 'Active', value: 'ACTIVE' },
+                  { label: 'Inactive', value: 'INACTIVE' },
+                  { label: 'Completed', value: 'COMPLETED' },
+                  { label: 'Left', value: 'LEFT' },
+                ]}
+              />
+            </View>
+            <View style={styles.modalBtns}>
+              <Button title="Cancel" variant="secondary" compact onPress={() => setStatusModalOpen(false)} style={{ flex: 1 }} />
+              <Button
+                title="Save"
+                compact
+                loading={statusMutation.isPending}
+                onPress={() => statusMutation.mutate(selectedStatus)}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Fee Adjustment Modal */}
+      <Modal visible={Boolean(adjustAssignmentId)} transparent animationType="slide" onRequestClose={() => setAdjustAssignmentId(null)}>
+        <Pressable style={styles.backdrop} onPress={() => setAdjustAssignmentId(null)}>
+          <Pressable style={styles.modalCard} onPress={() => undefined}>
+            <Text style={typography.h2}>Fee Discount & Adjustment</Text>
+            <Text style={styles.muted}>Updates payable balance and writes an audit entry.</Text>
+            <View style={{ marginTop: 12 }}>
+              <FormField label="Discount (INR)" keyboardType="numeric" value={discountInput} onChangeText={setDiscountInput} />
+              <FormField label="Scholarship (INR)" keyboardType="numeric" value={scholarshipInput} onChangeText={setScholarshipInput} />
+              <FormField label="Additional Charges (INR)" keyboardType="numeric" value={chargesInput} onChangeText={setChargesInput} />
+              <FormField label="Reason / Notes" value={notesInput} onChangeText={setNotesInput} />
+            </View>
+            <View style={styles.modalBtns}>
+              <Button title="Cancel" variant="secondary" compact onPress={() => setAdjustAssignmentId(null)} style={{ flex: 1 }} />
+              <Button
+                title="Apply"
+                compact
+                loading={adjustMutation.isPending}
+                onPress={() => adjustMutation.mutate()}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+    </View>
+  );
+}
+
+function InfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.infoRow}>
+      <Text style={styles.infoLabel}>{label}</Text>
+      <Text style={styles.infoVal}>{value}</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
+  body: { padding: spacing.base, paddingBottom: 36 },
+  card: { marginBottom: spacing.base },
+  headerAction: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: colors.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  branchTag: { fontSize: 12, fontWeight: '600', color: colors.slate },
+  financeRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
+  finCol: { flex: 1 },
+  finLabel: { fontSize: 11.5, color: colors.slateMuted },
+  finVal: { fontSize: 16.5, fontWeight: '700', color: colors.ink, marginTop: 2 },
+  sectionTitle: { fontSize: 15, fontWeight: '700', color: colors.primary, marginBottom: 10 },
+  muted: { fontSize: 13, color: colors.slateMuted },
+  infoRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 7,
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceAlt,
+    gap: 12,
+  },
+  infoLabel: { fontSize: 12.5, color: colors.slateMuted, width: 110 },
+  infoVal: { flex: 1, fontSize: 13, fontWeight: '600', color: colors.ink, textAlign: 'right' },
+  itemBlock: {
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceAlt,
+    paddingTop: 10,
+    marginTop: 10,
+  },
+  itemHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
+  itemTitle: { fontSize: 14, fontWeight: '600', color: colors.ink },
+  itemSub: { fontSize: 12, color: colors.slateMuted, marginTop: 2 },
+  ledgerGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 8 },
+  ledgerMeta: { fontSize: 12, color: colors.slate },
+  itemActions: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  payRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceAlt,
+    gap: 10,
+  },
+  payAmt: { fontSize: 14.5, fontWeight: '700', color: colors.ink },
+  receiptLink: { fontSize: 12, fontWeight: '700', color: colors.primary },
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15,23,42,0.45)',
+    justifyContent: 'center',
+    padding: spacing.base,
+  },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+  },
+  modalBtns: { flexDirection: 'row', gap: 10, marginTop: 8 },
+});

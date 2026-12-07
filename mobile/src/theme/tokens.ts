@@ -1,0 +1,108 @@
+export const colors = {
+  primary: '#238C73',
+  primaryDark: '#1A6B57',
+  primaryBrand: '#4BBE9D',
+  primarySoft: '#EAF7F3',
+  primaryBorder: '#BCE8DC',
+  accent: '#F5A600',
+  accentDark: '#B87400',
+  accentSoft: '#FFF8E6',
+  accentBorder: '#FDE09B',
+  ink: '#202A32',
+  slate: '#475258',
+  slateMuted: '#737D83',
+  slateLight: '#97A0A5',
+  bg: '#F7F8F6',
+  surface: '#FFFFFF',
+  surfaceAlt: '#EFF1EE',
+  border: '#E3E6E2',
+  borderStrong: '#CFD5D1',
+  paid: '#1E8268',
+  paidBg: '#ECF9F5',
+  paidBorder: '#B7E7D9',
+  partial: '#B87400',
+  partialBg: '#FFF8E6',
+  partialBorder: '#FDE09B',
+  overdue: '#B91C1C',
+  overdueBg: '#FEF2F2',
+  overdueBorder: '#FECACA',
+  info: '#1D6E8C',
+  infoBg: '#EFF8FC',
+  infoBorder: '#BCE3F2',
+  white: '#FFFFFF',
+} as const;
+
+export const spacing = {
+  xs: 4,
+  sm: 8,
+  md: 12,
+  base: 16,
+  lg: 20,
+  xl: 24,
+  xxl: 32,
+} as const;
+
+export const radius = {
+  sm: 6,
+  md: 8,
+  lg: 12,
+  xl: 16,
+} as const;
+
+export const typography = {
+  display: {
+    fontSize: 26,
+    lineHeight: 32,
+    fontWeight: '700' as const,
+    color: colors.ink,
+    letterSpacing: -0.4,
+  },
+  h1: {
+    fontSize: 21,
+    lineHeight: 28,
+    fontWeight: '700' as const,
+    color: colors.ink,
+    letterSpacing: -0.25,
+  },
+  h2: {
+    fontSize: 17,
+    lineHeight: 23,
+    fontWeight: '700' as const,
+    color: colors.ink,
+  },
+  h3: {
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '600' as const,
+    color: colors.ink,
+  },
+  body: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '400' as const,
+    color: colors.ink,
+  },
+  bodyMedium: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '500' as const,
+    color: colors.ink,
+  },
+  caption: {
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '500' as const,
+    color: colors.slateMuted,
+  },
+  overline: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '700' as const,
+    letterSpacing: 0.7,
+    textTransform: 'uppercase' as const,
+    color: colors.slateMuted,
+  },
+  tabular: {
+    fontVariant: ['tabular-nums'] as ('tabular-nums')[],
+  },
+} as const;

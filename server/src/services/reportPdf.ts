@@ -1,0 +1,850 @@
+import { FeeStatus, type AcademySettings, type Branch } from '@prisma/client';
+import {
+  formatIndianCurrency,
+  formatPdfDate,
+  LakshyaPdfBuilder,
+  PDF_COLORS,
+  type PdfKpiCard,
+  type PdfMetaItem,
+} from './pdfDesignSystem.js';
+
+export type SupportedPdfReportType =
+  | 'financial'
+  | 'collections'
+  | 'student_wise'
+  | 'students'
+  | 'batch'
+  | 'pending'
+  | 'overdue'
+  | 'discounts'
+  | 'refunds'
+  | 'staff';
+
+export interface ReportPdfPayment {
+  id: string;
+  amount: unknown;
+  paymentDate: Date;
+  paymentMethod: string;
+  referenceNumber: string | null;
+  isRefund: boolean;
+  isCorrection: boolean;
+  correctionReason: string | null;
+  notes: string | null;
+  student: {
+    studentCode: string;
+    fullName: string;
+    course: { name: string };
+    batch: { id: string; name: string; code: string };
+  };
+  branch: { id: string; name: string };
+  receipt: { id: string; receiptNumber: string } | null;
+}
+
+export interface ReportPdfAssignment {
+  id: string;
+  title: string;
+  baseAmount: unknown;
+  discountAmount: unknown;
+  scholarshipAmount: unknown;
+  totalPayable: unknown;
+  paidAmount: unknown;
+  remainingAmount: unknown;
+  status: FeeStatus;
+  dueDate: Date;
+  student: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+    mobile: string;
+    branch: { id: string; name: string };
+    course: { name: string };
+    academicClass: { name: string };
+    batch: { id: string; name: string; code: string };
+  };
+}
+
+export interface ReportPdfBatch {
+  id: string;
+  code: string;
+  name: string;
+  course: { name: string };
+}
+
+export interface StaffReportRecord {
+  fullName: string;
+  email: string;
+  mobile: string | null;
+  roleType: string;
+  isActive: boolean;
+  branch: { name: string } | null;
+  teacherProfile?: {
+    employeeCode: string;
+    subjects: string[];
+    batches: { batch: { name: string } }[];
+  } | null;
+}
+
+export interface StudentProfilePdfInput {
+  student: {
+    studentCode: string;
+    fullName: string;
+    fatherName: string | null;
+    motherName: string | null;
+    mobile: string;
+    alternateMobile: string | null;
+    email: string | null;
+    address: string | null;
+    status: string;
+    admissionDate: Date;
+    branch: Branch;
+    course: { name: string };
+    academicClass: { name: string };
+    batch: { name: string; code: string; timing: string };
+    academicYear: { name: string };
+    parents: { relation: string; parent: { fullName: string; mobile: string } }[];
+    feeAssignments: {
+      title: string;
+      baseAmount: unknown;
+      discountAmount: unknown;
+      scholarshipAmount: unknown;
+      totalPayable: unknown;
+      paidAmount: unknown;
+      remainingAmount: unknown;
+      status: FeeStatus;
+      dueDate: Date;
+    }[];
+    payments: {
+      amount: unknown;
+      paymentDate: Date;
+      paymentMethod: string;
+      referenceNumber: string | null;
+      status: string;
+      isRefund: boolean;
+      receipt: { receiptNumber: string } | null;
+    }[];
+  };
+  settings: AcademySettings;
+}
+
+const REPORT_TITLES: Record<SupportedPdfReportType, { title: string; subtitle: string }> = {
+  financial: { title: 'Financial Report', subtitle: 'Comprehensive Institutional Fee Summary' },
+  collections: { title: 'Payment History Report', subtitle: 'Verified Fee Receipts & Transactions' },
+  student_wise: { title: 'Student-Wise Fee Report', subtitle: 'Student Ledger & Balance Breakdown' },
+  students: { title: 'Student-Wise Fee Report', subtitle: 'Student Ledger & Balance Breakdown' },
+  batch: { title: 'Batch-Wise Fee Report', subtitle: 'Batch Collection & Outstanding Summary' },
+  pending: { title: 'Pending Fees Report', subtitle: 'Students with Outstanding Balances' },
+  overdue: { title: 'Overdue Fees Report', subtitle: 'Past-Due Student Fee Ledgers' },
+  discounts: { title: 'Discount & Scholarship Report', subtitle: 'Approved Concessions & Net Payables' },
+  refunds: { title: 'Refund Report', subtitle: 'Processed Fee Refunds & Reversals' },
+  staff: { title: 'Staff & Faculty Report', subtitle: 'Authorized Academy Accounts & Roles' },
+};
+
+function buildBranchHeaderLines(settings: AcademySettings, branch?: Branch | null) {
+  const branchLine = branch
+    ? [branch.name, branch.address, branch.city, branch.pincode].filter(Boolean).join(', ')
+    : settings.address || undefined;
+  const contactLine = [
+    branch?.phone || settings.phone ? `Phone: ${branch?.phone || settings.phone}` : null,
+    branch?.email || settings.email ? `Email: ${branch?.email || settings.email}` : null,
+    settings.gstNumber ? `GSTIN: ${settings.gstNumber}` : null,
+  ]
+    .filter(Boolean)
+    .join('  •  ');
+  return { branchLine, contactLine };
+}
+
+export function buildReportPdfFilename(reportType: SupportedPdfReportType): string {
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const labelMap: Record<SupportedPdfReportType, string> = {
+    financial: 'Financial_Report',
+    collections: 'Payment_History_Report',
+    student_wise: 'Student_Wise_Fee_Report',
+    students: 'Student_Wise_Fee_Report',
+    batch: 'Batch_Wise_Report',
+    pending: 'Pending_Fees_Report',
+    overdue: 'Overdue_Fees_Report',
+    discounts: 'Discount_Report',
+    refunds: 'Refund_Report',
+    staff: 'Staff_Report',
+  };
+  return `Lakshya_Academy_${labelMap[reportType]}_${dateTag}.pdf`;
+}
+
+export async function buildFinancialAndModuleReportPdf(params: {
+  reportType: SupportedPdfReportType;
+  settings: AcademySettings;
+  branch?: Branch | null;
+  batchLabel?: string;
+  paymentMethod?: string;
+  fromDate?: string;
+  toDate?: string;
+  payments: ReportPdfPayment[];
+  assignments: ReportPdfAssignment[];
+  batches: ReportPdfBatch[];
+}): Promise<Buffer> {
+  const {
+    reportType,
+    settings,
+    branch,
+    batchLabel,
+    paymentMethod,
+    fromDate,
+    toDate,
+    payments,
+    assignments,
+    batches,
+  } = params;
+
+  const academyName = settings.academyName || 'Lakshya Academy';
+  const metaInfo = REPORT_TITLES[reportType] ?? REPORT_TITLES.financial;
+  const { branchLine, contactLine } = buildBranchHeaderLines(settings, branch);
+  const periodLabel = fromDate || toDate ? `${fromDate || 'Start'} to ${toDate || 'Today'}` : 'All Available Dates';
+
+  const metadata: PdfMetaItem[] = [
+    { label: 'Reporting Period', value: periodLabel },
+    { label: 'Branch Scope', value: branch ? branch.name : 'All Branches' },
+  ];
+  if (batchLabel) metadata.push({ label: 'Batch Filter', value: batchLabel });
+  if (paymentMethod && paymentMethod !== 'ALL') {
+    metadata.push({ label: 'Payment Method', value: paymentMethod.replace(/_/g, ' ') });
+  }
+
+  const builder = new LakshyaPdfBuilder(
+    {
+      academyName,
+      tagline: settings.tagline || 'HERE WE CREATE AWAKENED MINDS',
+      branchLine,
+      contactLine,
+      documentTitle: metaInfo.title,
+      documentSubtitle: metaInfo.subtitle,
+      generatedAt: new Date(),
+      metadata,
+    },
+    `${academyName} - ${metaInfo.title}`
+  );
+
+  const inr = (v: unknown) => formatIndianCurrency(v, builder.fonts.supportsRupee, 2);
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+  const positivePayments = payments.filter((p) => !p.isRefund && Number(p.amount) > 0);
+  const refundPayments = payments.filter((p) => p.isRefund || Number(p.amount) < 0);
+
+  const totalExpected = assignments.reduce((s, a) => s + Number(a.totalPayable), 0);
+  const totalCollected = payments.reduce((s, p) => s + Number(p.amount), 0);
+  const totalPending = assignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
+  const totalDiscounts = assignments.reduce(
+    (s, a) => s + Number(a.discountAmount) + Number(a.scholarshipAmount),
+    0
+  );
+  const totalRefunded = refundPayments.reduce((s, p) => s + Math.abs(Number(p.amount)), 0);
+  const monthlyCollected = payments
+    .filter((p) => p.paymentDate >= startOfMonth)
+    .reduce((s, p) => s + Number(p.amount), 0);
+
+  const pendingAssignments = assignments.filter((a) => Number(a.remainingAmount) > 0);
+  const overdueAssignments = pendingAssignments.filter(
+    (a) => a.status === FeeStatus.OVERDUE || new Date(a.dueDate) < startOfToday
+  );
+  const totalOverdue = overdueAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
+
+  const batchSummaryRows = batches
+    .map((b) => {
+      const ba = assignments.filter((a) => a.student.batch.id === b.id);
+      const bp = payments.filter((p) => p.student.batch.id === b.id);
+      return {
+        batchCode: b.code,
+        batchName: b.name,
+        courseName: b.course.name,
+        studentCount: new Set(ba.map((a) => a.student.id)).size,
+        payable: ba.reduce((s, a) => s + Number(a.totalPayable), 0),
+        collected: bp.reduce((s, p) => s + Number(p.amount), 0),
+        pending: ba.reduce((s, a) => s + Number(a.remainingAmount), 0),
+        discounts: ba.reduce((s, a) => s + Number(a.discountAmount) + Number(a.scholarshipAmount), 0),
+      };
+    })
+    .filter((b) => b.studentCount > 0 || b.collected !== 0 || b.payable > 0);
+
+  const methodMap = new Map<string, { method: string; amount: number; count: number }>();
+  for (const p of positivePayments) {
+    const existing = methodMap.get(p.paymentMethod) ?? { method: p.paymentMethod, amount: 0, count: 0 };
+    existing.amount += Number(p.amount);
+    existing.count += 1;
+    methodMap.set(p.paymentMethod, existing);
+  }
+  const methodRows = Array.from(methodMap.values()).sort((a, b) => b.amount - a.amount);
+  const positiveSum = methodRows.reduce((s, m) => s + m.amount, 0);
+
+  // Render tailored document body per reportType
+  if (reportType === 'financial') {
+    builder.drawKpiRow([
+      {
+        label: 'Total Expected Fees',
+        value: inr(totalExpected),
+        sublabel: `${assignments.length} fee ledger(s)`,
+        tone: 'primary',
+      },
+      {
+        label: 'Total Fees Collected',
+        value: inr(totalCollected),
+        sublabel: `${payments.length} verified transaction(s)`,
+        tone: 'paid',
+      },
+      {
+        label: 'Total Pending Fees',
+        value: inr(totalPending),
+        sublabel: `${pendingAssignments.length} pending account(s)`,
+        tone: totalPending > 0 ? 'saffron' : 'neutral',
+      },
+    ]);
+
+    builder.drawSectionHeading('1. Financial Overview', 'Key reconciled indicators for the selected scope');
+    builder.drawKeyValueCard(
+      'Institutional Ledger Snapshot',
+      [
+        { label: 'This Month Collection', value: inr(monthlyCollected) },
+        { label: 'Overdue Dues', value: `${inr(totalOverdue)} (${overdueAssignments.length} ledgers)` },
+        { label: 'Discounts & Grants', value: inr(totalDiscounts) },
+        { label: 'Total Refunded', value: inr(totalRefunded) },
+        { label: 'Active Batches', value: String(batchSummaryRows.length) },
+        { label: 'Collection Rate', value: totalExpected > 0 ? `${Math.round((Math.max(0, totalCollected) / totalExpected) * 100)}%` : '0%' },
+      ],
+      2
+    );
+
+    if (payments.length > 0) {
+      builder.drawSectionHeading('2. Recent Transactions', 'Verified payments and receipts in chronological order');
+      builder.drawTable({
+        columns: [
+          { key: 'date', label: 'DATE', width: 72 },
+          { key: 'student', label: 'STUDENT ID & NAME', width: 175, bold: true },
+          { key: 'method', label: 'PAYMENT METHOD', width: 95 },
+          { key: 'receipt', label: 'RECEIPT NO.', width: 88 },
+          { key: 'amount', label: 'AMOUNT', width: 85, align: 'right', bold: true, colorKey: 'amountColor' },
+        ],
+        rows: payments.map((p) => {
+          const amt = Number(p.amount);
+          return {
+            date: formatPdfDate(p.paymentDate),
+            student: `${p.student.studentCode} • ${p.student.fullName}`,
+            method: p.paymentMethod.replace(/_/g, ' '),
+            receipt: p.receipt?.receiptNumber || '—',
+            amount: inr(amt),
+            amountColor: amt < 0 || p.isRefund ? PDF_COLORS.overdue : PDF_COLORS.paid,
+          };
+        }),
+        totalsRow: {
+          date: 'TOTAL',
+          student: `${payments.length} transaction(s)`,
+          method: '',
+          receipt: '',
+          amount: inr(totalCollected),
+        },
+      });
+    } else {
+      builder.drawSectionHeading('2. Recent Transactions');
+      builder.drawEmptyNotice('No verified transactions found for the selected reporting period.');
+    }
+
+    if (batchSummaryRows.length > 0) {
+      builder.drawSectionHeading('3. Collection by Batch', 'Fee receivables and collections grouped by batch');
+      builder.drawTable({
+        columns: [
+          { key: 'batch', label: 'BATCH', width: 134, bold: true },
+          { key: 'course', label: 'COURSE', width: 88 },
+          { key: 'students', label: 'STUDENTS', width: 58, align: 'center' },
+          { key: 'payable', label: 'PAYABLE', width: 78, align: 'right' },
+          { key: 'collected', label: 'COLLECTED', width: 79, align: 'right', bold: true, colorKey: 'collectedColor' },
+          { key: 'pending', label: 'PENDING', width: 78, align: 'right', colorKey: 'pendingColor' },
+        ],
+        rows: batchSummaryRows.map((b) => ({
+          batch: `${b.batchName} (${b.batchCode})`,
+          course: b.courseName,
+          students: String(b.studentCount),
+          payable: inr(b.payable),
+          collected: inr(b.collected),
+          collectedColor: PDF_COLORS.paid,
+          pending: inr(b.pending),
+          pendingColor: b.pending > 0 ? PDF_COLORS.saffronDark : PDF_COLORS.muted,
+        })),
+        totalsRow: {
+          batch: 'ALL BATCHES TOTAL',
+          course: '',
+          students: String(batchSummaryRows.reduce((s, b) => s + b.studentCount, 0)),
+          payable: inr(batchSummaryRows.reduce((s, b) => s + b.payable, 0)),
+          collected: inr(batchSummaryRows.reduce((s, b) => s + b.collected, 0)),
+          pending: inr(batchSummaryRows.reduce((s, b) => s + b.pending, 0)),
+        },
+      });
+    }
+
+    if (pendingAssignments.length > 0) {
+      builder.drawSectionHeading('4. Pending Fees Summary', 'Students with outstanding fee balances');
+      builder.drawTable({
+        columns: [
+          { key: 'student', label: 'STUDENT ID & NAME', width: 170, bold: true },
+          { key: 'batch', label: 'BATCH', width: 115 },
+          { key: 'dueDate', label: 'DUE DATE', width: 70 },
+          { key: 'paid', label: 'PAID', width: 78, align: 'right' },
+          { key: 'pending', label: 'PENDING', width: 82, align: 'right', bold: true, colorKey: 'pendingColor' },
+        ],
+        rows: pendingAssignments.map((a) => ({
+          student: `${a.student.studentCode} • ${a.student.fullName}`,
+          batch: a.student.batch.name,
+          dueDate: formatPdfDate(a.dueDate),
+          paid: inr(a.paidAmount),
+          pending: inr(a.remainingAmount),
+          pendingColor:
+            a.status === FeeStatus.OVERDUE || new Date(a.dueDate) < startOfToday
+              ? PDF_COLORS.overdue
+              : PDF_COLORS.saffronDark,
+        })),
+        totalsRow: {
+          student: `TOTAL (${pendingAssignments.length} students)`,
+          batch: '',
+          dueDate: '',
+          paid: inr(pendingAssignments.reduce((s, a) => s + Number(a.paidAmount), 0)),
+          pending: inr(totalPending),
+        },
+      });
+    }
+
+    if (methodRows.length > 0) {
+      builder.drawSectionHeading('5. Payment Method Breakdown', 'Verified inflow distribution across payment channels');
+      builder.drawTable({
+        columns: [
+          { key: 'method', label: 'PAYMENT METHOD', width: 225, bold: true },
+          { key: 'count', label: 'TRANSACTIONS', width: 90, align: 'center' },
+          { key: 'share', label: 'SHARE', width: 80, align: 'right' },
+          { key: 'amount', label: 'AMOUNT COLLECTED', width: 120, align: 'right', bold: true, colorKey: 'amountColor' },
+        ],
+        rows: methodRows.map((m) => ({
+          method: m.method.replace(/_/g, ' '),
+          count: String(m.count),
+          share: positiveSum > 0 ? `${((m.amount / positiveSum) * 100).toFixed(1)}%` : '0%',
+          amount: inr(m.amount),
+          amountColor: PDF_COLORS.primaryDark,
+        })),
+        totalsRow: {
+          method: 'TOTAL VERIFIED INFLOW',
+          count: String(positivePayments.length),
+          share: '100.0%',
+          amount: inr(positiveSum),
+        },
+      });
+    }
+  } else if (reportType === 'collections') {
+    builder.drawKpiRow([
+      { label: 'Total Collected', value: inr(totalCollected), sublabel: `${payments.length} transaction(s)`, tone: 'paid' },
+      { label: 'Payment Channels', value: String(methodRows.length), sublabel: 'Active modes in period', tone: 'primary' },
+      { label: 'Refunds Issued', value: inr(totalRefunded), sublabel: `${refundPayments.length} refund(s)`, tone: totalRefunded > 0 ? 'overdue' : 'neutral' },
+    ]);
+
+    builder.drawSectionHeading('Payment History Register', 'Complete payment & receipt transaction log');
+    builder.drawTable({
+      columns: [
+        { key: 'date', label: 'DATE', width: 70 },
+        { key: 'student', label: 'STUDENT ID & NAME', width: 165, bold: true },
+        { key: 'method', label: 'METHOD', width: 90 },
+        { key: 'receipt', label: 'RECEIPT NO.', width: 95 },
+        { key: 'amount', label: 'AMOUNT', width: 95, align: 'right', bold: true, colorKey: 'amountColor' },
+      ],
+      rows: payments.map((p) => ({
+        date: formatPdfDate(p.paymentDate),
+        student: `${p.student.studentCode} • ${p.student.fullName}`,
+        method: p.paymentMethod.replace(/_/g, ' '),
+        receipt: p.receipt?.receiptNumber || p.referenceNumber || '—',
+        amount: inr(p.amount),
+        amountColor: Number(p.amount) < 0 || p.isRefund ? PDF_COLORS.overdue : PDF_COLORS.paid,
+      })),
+      totalsRow: {
+        date: 'TOTAL',
+        student: `${payments.length} record(s)`,
+        method: '',
+        receipt: '',
+        amount: inr(totalCollected),
+      },
+      emptyMessage: 'No payment transactions matched the selected filters.',
+    });
+  } else if (reportType === 'student_wise' || reportType === 'students') {
+    builder.drawKpiRow([
+      { label: 'Total Payable', value: inr(totalExpected), sublabel: `${assignments.length} student ledgers`, tone: 'primary' },
+      { label: 'Total Paid', value: inr(assignments.reduce((s, a) => s + Number(a.paidAmount), 0)), sublabel: 'Credited to student ledgers', tone: 'paid' },
+      { label: 'Total Remaining', value: inr(totalPending), sublabel: `${pendingAssignments.length} pending`, tone: totalPending > 0 ? 'saffron' : 'neutral' },
+    ]);
+
+    builder.drawSectionHeading('Student-Wise Fee Ledger', 'Payable, concession, paid, and remaining fee balances');
+    builder.drawTable({
+      columns: [
+        { key: 'student', label: 'STUDENT ID & NAME', width: 138, bold: true },
+        { key: 'batch', label: 'BATCH & COURSE', width: 96 },
+        { key: 'payable', label: 'PAYABLE', width: 74, align: 'right' },
+        { key: 'paid', label: 'PAID', width: 74, align: 'right', colorKey: 'paidColor' },
+        { key: 'pending', label: 'PENDING', width: 75, align: 'right', bold: true, colorKey: 'pendingColor' },
+        { key: 'status', label: 'STATUS', width: 58, align: 'center' },
+      ],
+      rows: assignments.map((a) => ({
+        student: `${a.student.studentCode} • ${a.student.fullName}`,
+        batch: `${a.student.batch.name}\n${a.student.course.name}`,
+        payable: inr(a.totalPayable),
+        paid: inr(a.paidAmount),
+        paidColor: PDF_COLORS.paid,
+        pending: inr(a.remainingAmount),
+        pendingColor: Number(a.remainingAmount) > 0 ? PDF_COLORS.overdue : PDF_COLORS.muted,
+        status: a.status,
+      })),
+      totalsRow: {
+        student: `TOTAL (${assignments.length} ledgers)`,
+        batch: '',
+        payable: inr(totalExpected),
+        paid: inr(assignments.reduce((s, a) => s + Number(a.paidAmount), 0)),
+        pending: inr(totalPending),
+        status: '',
+      },
+      emptyMessage: 'No student fee assignments found for the selected criteria.',
+    });
+  } else if (reportType === 'batch') {
+    const batchPayable = batchSummaryRows.reduce((s, b) => s + b.payable, 0);
+    const batchCollected = batchSummaryRows.reduce((s, b) => s + b.collected, 0);
+    const batchPending = batchSummaryRows.reduce((s, b) => s + b.pending, 0);
+    builder.drawKpiRow([
+      { label: 'Active Batches', value: String(batchSummaryRows.length), sublabel: 'With fee activity', tone: 'primary' },
+      { label: 'Batch Collected', value: inr(batchCollected), sublabel: `Of ${inr(batchPayable)} payable`, tone: 'paid' },
+      { label: 'Batch Pending', value: inr(batchPending), sublabel: 'Outstanding batch dues', tone: batchPending > 0 ? 'saffron' : 'neutral' },
+    ]);
+
+    builder.drawSectionHeading('Batch-Wise Collection Breakdown', 'Academic batches compared by total payable, collected, and pending dues');
+    builder.drawTable({
+      columns: [
+        { key: 'batch', label: 'BATCH CODE & NAME', width: 134, bold: true },
+        { key: 'course', label: 'COURSE', width: 88 },
+        { key: 'students', label: 'STUDENTS', width: 58, align: 'center' },
+        { key: 'payable', label: 'PAYABLE', width: 78, align: 'right' },
+        { key: 'collected', label: 'COLLECTED', width: 79, align: 'right', bold: true, colorKey: 'collectedColor' },
+        { key: 'pending', label: 'PENDING', width: 78, align: 'right', colorKey: 'pendingColor' },
+      ],
+      rows: batchSummaryRows.map((b) => ({
+        batch: `${b.batchName} (${b.batchCode})`,
+        course: b.courseName,
+        students: String(b.studentCount),
+        payable: inr(b.payable),
+        collected: inr(b.collected),
+        collectedColor: PDF_COLORS.paid,
+        pending: inr(b.pending),
+        pendingColor: b.pending > 0 ? PDF_COLORS.saffronDark : PDF_COLORS.muted,
+      })),
+      totalsRow: {
+        batch: 'TOTAL',
+        course: '',
+        students: String(batchSummaryRows.reduce((s, b) => s + b.studentCount, 0)),
+        payable: inr(batchPayable),
+        collected: inr(batchCollected),
+        pending: inr(batchPending),
+      },
+      emptyMessage: 'No batch fee data available for the selected filters.',
+    });
+  } else if (reportType === 'pending' || reportType === 'overdue') {
+    const isOverdue = reportType === 'overdue';
+    const list = isOverdue ? overdueAssignments : pendingAssignments;
+    const totalDue = list.reduce((s, a) => s + Number(a.remainingAmount), 0);
+
+    builder.drawKpiRow([
+      {
+        label: isOverdue ? 'Total Overdue Fees' : 'Total Pending Fees',
+        value: inr(totalDue),
+        sublabel: `${list.length} student ledger(s)`,
+        tone: isOverdue ? 'overdue' : 'saffron',
+      },
+      {
+        label: 'Payable Value (Affected)',
+        value: inr(list.reduce((s, a) => s + Number(a.totalPayable), 0)),
+        sublabel: 'Total billed on open ledgers',
+        tone: 'primary',
+      },
+      {
+        label: 'Paid So Far',
+        value: inr(list.reduce((s, a) => s + Number(a.paidAmount), 0)),
+        sublabel: 'Collected toward open dues',
+        tone: 'paid',
+      },
+    ]);
+
+    builder.drawSectionHeading(
+      isOverdue ? 'Overdue Fee Ledgers' : 'Pending Fee Ledgers',
+      isOverdue ? 'Installments past due date requiring follow-up' : 'All open student fee balances'
+    );
+    builder.drawTable({
+      columns: [
+        { key: 'student', label: 'STUDENT ID & NAME', width: 142, bold: true },
+        { key: 'mobile', label: 'MOBILE', width: 72 },
+        { key: 'batch', label: 'BATCH', width: 84 },
+        { key: 'dueDate', label: 'DUE DATE', width: 65 },
+        { key: 'paid', label: 'PAID', width: 74, align: 'right' },
+        { key: 'pending', label: 'PENDING', width: 78, align: 'right', bold: true, colorKey: 'pendingColor' },
+      ],
+      rows: list.map((a) => ({
+        student: `${a.student.studentCode} • ${a.student.fullName}`,
+        mobile: a.student.mobile,
+        batch: a.student.batch.name,
+        dueDate: formatPdfDate(a.dueDate),
+        paid: inr(a.paidAmount),
+        pending: inr(a.remainingAmount),
+        pendingColor: isOverdue ? PDF_COLORS.overdue : PDF_COLORS.saffronDark,
+      })),
+      totalsRow: {
+        student: `TOTAL (${list.length} accounts)`,
+        mobile: '',
+        batch: '',
+        dueDate: '',
+        paid: inr(list.reduce((s, a) => s + Number(a.paidAmount), 0)),
+        pending: inr(totalDue),
+      },
+      emptyMessage: isOverdue ? 'No overdue fee ledgers found.' : 'No pending fee dues found.',
+    });
+  } else if (reportType === 'discounts') {
+    const discountList = assignments.filter(
+      (a) => Number(a.discountAmount) + Number(a.scholarshipAmount) > 0
+    );
+    const sumDiscount = discountList.reduce((s, a) => s + Number(a.discountAmount), 0);
+    const sumScholarship = discountList.reduce((s, a) => s + Number(a.scholarshipAmount), 0);
+
+    builder.drawKpiRow([
+      { label: 'Total Concessions', value: inr(sumDiscount + sumScholarship), sublabel: `${discountList.length} student(s)`, tone: 'primary' },
+      { label: 'Fee Discounts', value: inr(sumDiscount), sublabel: 'Direct fee waivers', tone: 'saffron' },
+      { label: 'Scholarships', value: inr(sumScholarship), sublabel: 'Merit & aid grants', tone: 'paid' },
+    ]);
+
+    builder.drawSectionHeading('Discounts & Scholarships Register', 'Students with approved concessions');
+    builder.drawTable({
+      columns: [
+        { key: 'student', label: 'STUDENT ID & NAME', width: 136, bold: true },
+        { key: 'batch', label: 'BATCH', width: 75 },
+        { key: 'base', label: 'BASE FEE', width: 76, align: 'right' },
+        { key: 'discount', label: 'DISCOUNT', width: 74, align: 'right' },
+        { key: 'scholarship', label: 'SCHOLARSHIP', width: 76, align: 'right' },
+        { key: 'payable', label: 'NET PAYABLE', width: 78, align: 'right', bold: true },
+      ],
+      rows: discountList.map((a) => ({
+        student: `${a.student.studentCode} • ${a.student.fullName}`,
+        batch: a.student.batch.name,
+        base: inr(a.baseAmount),
+        discount: inr(a.discountAmount),
+        scholarship: inr(a.scholarshipAmount),
+        payable: inr(a.totalPayable),
+      })),
+      totalsRow: {
+        student: `TOTAL (${discountList.length} students)`,
+        batch: '',
+        base: inr(discountList.reduce((s, a) => s + Number(a.baseAmount), 0)),
+        discount: inr(sumDiscount),
+        scholarship: inr(sumScholarship),
+        payable: inr(discountList.reduce((s, a) => s + Number(a.totalPayable), 0)),
+      },
+      emptyMessage: 'No discounts or scholarships recorded for the selected filters.',
+    });
+  } else if (reportType === 'refunds') {
+    builder.drawKpiRow([
+      { label: 'Total Refunded', value: inr(totalRefunded), sublabel: `${refundPayments.length} refund transaction(s)`, tone: 'overdue' },
+      { label: 'Gross Collections', value: inr(positiveSum), sublabel: `${positivePayments.length} verified receipts`, tone: 'paid' },
+      { label: 'Net Collections', value: inr(totalCollected), sublabel: 'After refunds & adjustments', tone: 'primary' },
+    ]);
+
+    builder.drawSectionHeading('Refund & Reversal Register', 'Verified refund entries processed by administration');
+    builder.drawTable({
+      columns: [
+        { key: 'date', label: 'DATE', width: 70 },
+        { key: 'student', label: 'STUDENT ID & NAME', width: 155, bold: true },
+        { key: 'method', label: 'METHOD', width: 80 },
+        { key: 'reason', label: 'REASON / REFERENCE', width: 130 },
+        { key: 'amount', label: 'REFUND AMOUNT', width: 80, align: 'right', bold: true, colorKey: 'amountColor' },
+      ],
+      rows: refundPayments.map((p) => ({
+        date: formatPdfDate(p.paymentDate),
+        student: `${p.student.studentCode} • ${p.student.fullName}`,
+        method: p.paymentMethod.replace(/_/g, ' '),
+        reason: p.correctionReason || p.notes || p.referenceNumber || '—',
+        amount: inr(Math.abs(Number(p.amount))),
+        amountColor: PDF_COLORS.overdue,
+      })),
+      totalsRow: {
+        date: 'TOTAL',
+        student: `${refundPayments.length} refund(s)`,
+        method: '',
+        reason: '',
+        amount: inr(totalRefunded),
+      },
+      emptyMessage: 'No refund transactions recorded in the selected reporting period.',
+    });
+  }
+
+  return builder.finalize(`Official ${metaInfo.title}`);
+}
+
+export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput): Promise<Buffer> {
+  const { student, settings } = input;
+  const academyName = settings.academyName || 'Lakshya Academy';
+  const { branchLine, contactLine } = buildBranchHeaderLines(settings, student.branch);
+
+  const builder = new LakshyaPdfBuilder(
+    {
+      academyName,
+      tagline: settings.tagline || 'HERE WE CREATE AWAKENED MINDS',
+      branchLine,
+      contactLine,
+      documentTitle: 'STUDENT PROFILE & LEDGER',
+      documentNumber: student.studentCode,
+      statusBadge: {
+        label: student.status,
+        tone: student.status === 'ACTIVE' ? 'paid' : student.status === 'LEFT' || student.status === 'INACTIVE' ? 'overdue' : 'neutral',
+      },
+      generatedAt: new Date(),
+      metadata: [
+        { label: 'Course', value: student.course.name },
+        { label: 'Batch', value: `${student.batch.name} (${student.batch.code})` },
+        { label: 'Academic Year', value: student.academicYear.name },
+      ],
+    },
+    `${academyName} - Student Profile ${student.studentCode}`
+  );
+
+  const inr = (v: unknown) => formatIndianCurrency(v, builder.fonts.supportsRupee, 2);
+
+  const guardian =
+    student.fatherName ||
+    student.parents[0]?.parent.fullName ||
+    undefined;
+  const parentPhone = student.parents[0]?.parent.mobile || undefined;
+
+  const profileItems: PdfMetaItem[] = [
+    { label: 'Full Name', value: student.fullName },
+    { label: 'Student ID', value: student.studentCode },
+    { label: 'Mobile Number', value: student.mobile },
+    { label: 'Class & Course', value: `${student.academicClass.name} • ${student.course.name}` },
+    { label: 'Batch & Timing', value: `${student.batch.name} (${student.batch.timing})` },
+    { label: 'Admission Date', value: formatPdfDate(student.admissionDate) },
+  ];
+  if (guardian) profileItems.push({ label: 'Parent / Guardian', value: guardian });
+  if (parentPhone && parentPhone !== student.mobile) profileItems.push({ label: 'Guardian Mobile', value: parentPhone });
+  if (student.motherName) profileItems.push({ label: "Mother's Name", value: student.motherName });
+  if (student.email) profileItems.push({ label: 'Email', value: student.email });
+  if (student.address) profileItems.push({ label: 'Address', value: student.address });
+
+  builder.drawKeyValueCard('Student & Guardian Information', profileItems, 2);
+
+  const totalPayable = student.feeAssignments.reduce((s, a) => s + Number(a.totalPayable), 0);
+  const totalPaid = student.feeAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
+  const totalRemaining = student.feeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
+
+  builder.drawKpiRow([
+    { label: 'Total Fee Payable', value: inr(totalPayable), sublabel: `${student.feeAssignments.length} fee assignment(s)`, tone: 'primary' },
+    { label: 'Total Fees Paid', value: inr(totalPaid), sublabel: `${student.payments.length} recorded payment(s)`, tone: 'paid' },
+    { label: 'Balance Remaining', value: inr(totalRemaining), sublabel: totalRemaining > 0 ? 'Outstanding dues' : 'Settled in full', tone: totalRemaining > 0 ? 'saffron' : 'paid' },
+  ]);
+
+  builder.drawSectionHeading('Fee Assignments & Installments');
+  builder.drawTable({
+    columns: [
+      { key: 'title', label: 'INSTALLMENT / FEE ITEM', width: 148, bold: true },
+      { key: 'dueDate', label: 'DUE DATE', width: 66 },
+      { key: 'payable', label: 'PAYABLE', width: 78, align: 'right' },
+      { key: 'paid', label: 'PAID', width: 76, align: 'right', colorKey: 'paidColor' },
+      { key: 'remaining', label: 'BALANCE', width: 78, align: 'right', bold: true, colorKey: 'remColor' },
+      { key: 'status', label: 'STATUS', width: 69, align: 'center' },
+    ],
+    rows: student.feeAssignments.map((a) => ({
+      title: a.title,
+      dueDate: formatPdfDate(a.dueDate),
+      payable: inr(a.totalPayable),
+      paid: inr(a.paidAmount),
+      paidColor: PDF_COLORS.paid,
+      remaining: inr(a.remainingAmount),
+      remColor: Number(a.remainingAmount) > 0 ? PDF_COLORS.overdue : PDF_COLORS.muted,
+      status: a.status,
+    })),
+    totalsRow: {
+      title: 'LEDGER TOTAL',
+      dueDate: '',
+      payable: inr(totalPayable),
+      paid: inr(totalPaid),
+      remaining: inr(totalRemaining),
+      status: '',
+    },
+    emptyMessage: 'No fee assignments have been created for this student.',
+  });
+
+  builder.drawSectionHeading('Payment & Receipt History');
+  builder.drawTable({
+    columns: [
+      { key: 'date', label: 'DATE', width: 68 },
+      { key: 'receipt', label: 'RECEIPT NO.', width: 98, bold: true },
+      { key: 'method', label: 'METHOD', width: 88 },
+      { key: 'ref', label: 'REFERENCE ID', width: 110 },
+      { key: 'status', label: 'STATUS', width: 69, align: 'center' },
+      { key: 'amount', label: 'AMOUNT', width: 82, align: 'right', bold: true, colorKey: 'amtColor' },
+    ],
+    rows: student.payments.map((p) => ({
+      date: formatPdfDate(p.paymentDate),
+      receipt: p.receipt?.receiptNumber || '—',
+      method: p.paymentMethod.replace(/_/g, ' '),
+      ref: p.referenceNumber || '—',
+      status: p.status,
+      amount: inr(p.amount),
+      amtColor: p.isRefund || Number(p.amount) < 0 ? PDF_COLORS.overdue : PDF_COLORS.paid,
+    })),
+    emptyMessage: 'No payment transactions recorded for this student yet.',
+  });
+
+  return builder.finalize('Official Student Academic & Fee Profile');
+}
+
+export async function buildStaffReportPdfBuffer(params: {
+  staff: StaffReportRecord[];
+  settings: AcademySettings;
+  branch?: Branch | null;
+}): Promise<Buffer> {
+  const { staff, settings, branch } = params;
+  const academyName = settings.academyName || 'Lakshya Academy';
+  const { branchLine, contactLine } = buildBranchHeaderLines(settings, branch);
+
+  const builder = new LakshyaPdfBuilder(
+    {
+      academyName,
+      tagline: settings.tagline || 'HERE WE CREATE AWAKENED MINDS',
+      branchLine,
+      contactLine,
+      documentTitle: 'Staff & Faculty Directory',
+      documentSubtitle: `${staff.length} Authorized Account(s)`,
+      generatedAt: new Date(),
+      metadata: [
+        { label: 'Branch Scope', value: branch ? branch.name : 'All Branches' },
+        { label: 'Total Accounts', value: String(staff.length) },
+        { label: 'Active Accounts', value: String(staff.filter((u) => u.isActive).length) },
+      ],
+    },
+    `${academyName} - Staff & Faculty Report`
+  );
+
+  builder.drawSectionHeading('Authorized Staff, Faculty & Administrators', 'Only active and provisioned institutional accounts are permitted access');
+  builder.drawTable({
+    columns: [
+      { key: 'name', label: 'FULL NAME & CODE', width: 125, bold: true },
+      { key: 'role', label: 'ROLE', width: 80 },
+      { key: 'branch', label: 'BRANCH', width: 85 },
+      { key: 'contact', label: 'EMAIL & MOBILE', width: 165 },
+      { key: 'status', label: 'STATUS', width: 60, align: 'center', bold: true, colorKey: 'statusColor' },
+    ],
+    rows: staff.map((u) => ({
+      name: u.teacherProfile?.employeeCode ? `${u.fullName}\n${u.teacherProfile.employeeCode}` : u.fullName,
+      role: u.roleType.replace(/_/g, ' '),
+      branch: u.branch?.name || 'All Branches',
+      contact: u.mobile ? `${u.email}\n${u.mobile}` : u.email,
+      status: u.isActive ? 'ACTIVE' : 'DISABLED',
+      statusColor: u.isActive ? PDF_COLORS.paid : PDF_COLORS.overdue,
+    })),
+    emptyMessage: 'No staff or faculty accounts found for the selected scope.',
+  });
+
+  return builder.finalize('Official Staff & Faculty Directory');
+}

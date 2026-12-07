@@ -1,0 +1,460 @@
+import React, { useEffect, useState } from 'react';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { router } from 'expo-router';
+import { Controller, useForm } from 'react-hook-form';
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { z } from 'zod';
+import { ApiError, apiRequest } from '@/api/client';
+import { Button } from '@/components/ui/Button';
+import { EditorialCard } from '@/components/ui/EditorialCard';
+import { FormField } from '@/components/ui/FormField';
+import { OptionPicker } from '@/components/ui/OptionPicker';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { useAuthStore } from '@/store/authStore';
+import { colors, radius, spacing, typography } from '@/theme/tokens';
+import type { BatchItem, BranchItem, ClassItem, CourseItem } from '@/types/api';
+import { formatINR } from '@/utils/format';
+
+const schema = z.object({
+  fullName: z.string().min(2, 'Full name is required'),
+  fatherName: z.string().min(2, "Father's name is required"),
+  motherName: z.string().optional(),
+  mobile: z.string().regex(/^\+?\d{10,15}$/, 'Enter a valid 10-15 digit mobile number'),
+  alternateMobile: z.string().optional(),
+  email: z.string().email('Enter a valid email').optional().or(z.literal('')),
+  dob: z.string().optional(),
+  gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
+  address: z.string().min(4, 'Address is required'),
+  admissionDate: z.string().min(8, 'Admission date (YYYY-MM-DD) is required'),
+  branchId: z.string().min(1, 'Branch is required'),
+  courseId: z.string().min(1, 'Course is required'),
+  classId: z.string().min(1, 'Class is required'),
+  batchId: z.string().min(1, 'Batch is required'),
+  totalCourseFees: z.string().min(1, 'Total course fees required'),
+  discount: z.string().optional(),
+  initialPaymentAmount: z.string().optional(),
+  initialPaymentMethod: z.enum(['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE']),
+  status: z.enum(['ACTIVE', 'INACTIVE', 'COMPLETED', 'LEFT']),
+});
+
+type FormValues = z.infer<typeof schema>;
+
+export default function NewStudentScreen() {
+  const queryClient = useQueryClient();
+  const user = useAuthStore((s) => s.user);
+  const [serverError, setServerError] = useState<string | null>(null);
+
+  const branchesQuery = useQuery({
+    queryKey: ['branches'],
+    queryFn: () => apiRequest<BranchItem[]>('/api/branches'),
+  });
+  const coursesQuery = useQuery({
+    queryKey: ['courses'],
+    queryFn: () => apiRequest<CourseItem[]>('/api/academics/courses'),
+  });
+  const classesQuery = useQuery({
+    queryKey: ['classes'],
+    queryFn: () => apiRequest<ClassItem[]>('/api/academics/classes'),
+  });
+  const batchesQuery = useQuery({
+    queryKey: ['batches'],
+    queryFn: () => apiRequest<BatchItem[]>('/api/academics/batches'),
+  });
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const {
+    control,
+    handleSubmit,
+    watch,
+    setValue,
+    formState: { errors },
+  } = useForm<FormValues>({
+    resolver: zodResolver(schema),
+    defaultValues: {
+      fullName: '',
+      fatherName: '',
+      motherName: '',
+      mobile: '',
+      alternateMobile: '',
+      email: '',
+      dob: '',
+      gender: 'MALE',
+      address: '',
+      admissionDate: todayStr,
+      branchId: user?.branch?.id || '',
+      courseId: '',
+      classId: '',
+      batchId: '',
+      totalCourseFees: '0',
+      discount: '0',
+      initialPaymentAmount: '0',
+      initialPaymentMethod: 'CASH',
+      status: 'ACTIVE',
+    },
+  });
+
+  const selectedBranchId = watch('branchId');
+  const selectedCourseId = watch('courseId');
+  const selectedBatchId = watch('batchId');
+  const totalFeeNum = Number(watch('totalCourseFees') || 0);
+  const discountNum = Number(watch('discount') || 0);
+  const finalPayable = Math.max(0, totalFeeNum - discountNum);
+
+  useEffect(() => {
+    if (!selectedBranchId && branchesQuery.data?.length) {
+      setValue('branchId', branchesQuery.data[0].id);
+    }
+  }, [branchesQuery.data, selectedBranchId, setValue]);
+
+  useEffect(() => {
+    const batch = batchesQuery.data?.find((b) => b.id === selectedBatchId);
+    if (batch) {
+      setValue('courseId', batch.courseId);
+      setValue('classId', batch.classId);
+      setValue('totalCourseFees', String(batch.defaultFee ?? 0));
+    }
+  }, [selectedBatchId, batchesQuery.data, setValue]);
+
+  const mutation = useMutation({
+    mutationFn: (values: FormValues) => {
+      const initialAmt = Number(values.initialPaymentAmount || 0);
+      return apiRequest<{ id: string; studentCode: string }>('/api/students', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: values.fullName.trim(),
+          fatherName: values.fatherName.trim(),
+          motherName: values.motherName?.trim() || undefined,
+          mobile: values.mobile.trim(),
+          alternateMobile: values.alternateMobile?.trim() || undefined,
+          email: values.email?.trim() || '',
+          dob: values.dob?.trim() || undefined,
+          gender: values.gender,
+          address: values.address.trim(),
+          admissionDate: values.admissionDate,
+          branchId: values.branchId,
+          courseId: values.courseId,
+          classId: values.classId,
+          batchId: values.batchId,
+          totalCourseFees: Number(values.totalCourseFees || 0),
+          discount: Number(values.discount || 0),
+          status: values.status,
+          parentName: values.fatherName.trim(),
+          parentMobile: values.mobile.trim(),
+          ...(initialAmt > 0
+            ? {
+                initialPayment: {
+                  amount: initialAmt,
+                  paymentMethod: values.initialPaymentMethod,
+                },
+              }
+            : {}),
+        }),
+      });
+    },
+    onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: ['students'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      Alert.alert(
+        'Student Registered',
+        `Student ID ${created.studentCode} created successfully.`,
+        [{ text: 'View Profile', onPress: () => router.replace(`/(tabs)/students/${created.id}`) }]
+      );
+    },
+    onError: (err) => {
+      setServerError(err instanceof ApiError ? err.message : 'Failed to register student');
+    },
+  });
+
+  const filteredBatches = (batchesQuery.data ?? []).filter(
+    (b) => !selectedBranchId || b.branchId === selectedBranchId
+  );
+  const filteredClasses = (classesQuery.data ?? []).filter(
+    (c) => (!selectedBranchId || c.branchId === selectedBranchId) && (!selectedCourseId || c.courseId === selectedCourseId)
+  );
+
+  return (
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScreenHeader title="New Student Admission" subtitle="Auto-generates unique LA-2026 ID" showBack />
+      <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+        {serverError ? (
+          <View style={styles.errBox}>
+            <Text style={styles.errText}>{serverError}</Text>
+          </View>
+        ) : null}
+
+        <EditorialCard style={styles.card}>
+          <Text style={styles.sectionTitle}>1. Personal & Guardian Details</Text>
+          <Controller
+            control={control}
+            name="fullName"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Full Name" required value={value} onChangeText={onChange} error={errors.fullName?.message} />
+            )}
+          />
+          <Controller
+            control={control}
+            name="fatherName"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Father's Name" required value={value} onChangeText={onChange} error={errors.fatherName?.message} />
+            )}
+          />
+          <Controller
+            control={control}
+            name="motherName"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Mother's Name (Optional)" value={value ?? ''} onChangeText={onChange} />
+            )}
+          />
+          <Controller
+            control={control}
+            name="mobile"
+            render={({ field: { onChange, value } }) => (
+              <FormField
+                label="Mobile Number"
+                required
+                keyboardType="phone-pad"
+                value={value}
+                onChangeText={onChange}
+                error={errors.mobile?.message}
+              />
+            )}
+          />
+          <Controller
+            control={control}
+            name="alternateMobile"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Alternate Mobile (Optional)" keyboardType="phone-pad" value={value ?? ''} onChangeText={onChange} />
+            )}
+          />
+          <Controller
+            control={control}
+            name="email"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Email (Optional)" keyboardType="email-address" autoCapitalize="none" value={value ?? ''} onChangeText={onChange} error={errors.email?.message} />
+            )}
+          />
+          <Controller
+            control={control}
+            name="dob"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Date of Birth (YYYY-MM-DD, Optional)" placeholder="2009-05-14" value={value ?? ''} onChangeText={onChange} />
+            )}
+          />
+          <Controller
+            control={control}
+            name="gender"
+            render={({ field: { onChange, value } }) => (
+              <OptionPicker
+                label="Gender"
+                value={value}
+                onSelect={onChange}
+                options={[
+                  { label: 'Male', value: 'MALE' },
+                  { label: 'Female', value: 'FEMALE' },
+                  { label: 'Other', value: 'OTHER' },
+                ]}
+              />
+            )}
+          />
+          <Controller
+            control={control}
+            name="address"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Address" required multiline value={value} onChangeText={onChange} error={errors.address?.message} />
+            )}
+          />
+        </EditorialCard>
+
+        <EditorialCard style={styles.card}>
+          <Text style={styles.sectionTitle}>2. Academic Enrollment</Text>
+          <Controller
+            control={control}
+            name="admissionDate"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Admission Date (YYYY-MM-DD)" required value={value} onChangeText={onChange} error={errors.admissionDate?.message} />
+            )}
+          />
+          <Controller
+            control={control}
+            name="branchId"
+            render={({ field: { onChange, value } }) => (
+              <OptionPicker
+                label="Branch"
+                required
+                value={value}
+                onSelect={onChange}
+                options={(branchesQuery.data ?? []).map((b) => ({ label: b.name, value: b.id }))}
+                error={errors.branchId?.message}
+              />
+            )}
+          />
+          <Controller
+            control={control}
+            name="batchId"
+            render={({ field: { onChange, value } }) => (
+              <OptionPicker
+                label="Batch"
+                required
+                value={value}
+                onSelect={onChange}
+                options={filteredBatches.map((b) => ({
+                  label: `${b.name} (${b.code})`,
+                  subtitle: `${b.course.name} • Default Fee ${formatINR(b.defaultFee)}`,
+                  value: b.id,
+                }))}
+                error={errors.batchId?.message}
+              />
+            )}
+          />
+          <Controller
+            control={control}
+            name="courseId"
+            render={({ field: { onChange, value } }) => (
+              <OptionPicker
+                label="Course"
+                required
+                value={value}
+                onSelect={onChange}
+                options={(coursesQuery.data ?? []).map((c) => ({ label: c.name, value: c.id }))}
+                error={errors.courseId?.message}
+              />
+            )}
+          />
+          <Controller
+            control={control}
+            name="classId"
+            render={({ field: { onChange, value } }) => (
+              <OptionPicker
+                label="Class / Level"
+                required
+                value={value}
+                onSelect={onChange}
+                options={filteredClasses.map((c) => ({ label: c.name, value: c.id }))}
+                error={errors.classId?.message}
+              />
+            )}
+          />
+          <Controller
+            control={control}
+            name="status"
+            render={({ field: { onChange, value } }) => (
+              <OptionPicker
+                label="Student Status"
+                value={value}
+                onSelect={onChange}
+                options={[
+                  { label: 'Active', value: 'ACTIVE' },
+                  { label: 'Inactive', value: 'INACTIVE' },
+                  { label: 'Completed', value: 'COMPLETED' },
+                  { label: 'Left', value: 'LEFT' },
+                ]}
+              />
+            )}
+          />
+        </EditorialCard>
+
+        <EditorialCard style={styles.card}>
+          <Text style={styles.sectionTitle}>3. Fee Breakdown & Initial Payment</Text>
+          <Controller
+            control={control}
+            name="totalCourseFees"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Total Course Fees (INR)" required keyboardType="numeric" value={value} onChangeText={onChange} error={errors.totalCourseFees?.message} />
+            )}
+          />
+          <Controller
+            control={control}
+            name="discount"
+            render={({ field: { onChange, value } }) => (
+              <FormField label="Approved Discount (INR)" keyboardType="numeric" value={value ?? '0'} onChangeText={onChange} />
+            )}
+          />
+
+          <View style={styles.payableBanner}>
+            <Text style={styles.payableLabel}>Final Payable Fees</Text>
+            <Text style={[styles.payableVal, typography.tabular]}>{formatINR(finalPayable)}</Text>
+          </View>
+
+          <Controller
+            control={control}
+            name="initialPaymentAmount"
+            render={({ field: { onChange, value } }) => (
+              <FormField
+                label="Initial Payment Received Now (Optional, INR)"
+                keyboardType="numeric"
+                value={value ?? '0'}
+                onChangeText={onChange}
+                hint="Leave 0 if fee will be collected later."
+              />
+            )}
+          />
+          <Controller
+            control={control}
+            name="initialPaymentMethod"
+            render={({ field: { onChange, value } }) => (
+              <OptionPicker
+                label="Initial Payment Mode"
+                value={value}
+                onSelect={onChange}
+                options={[
+                  { label: 'Cash', value: 'CASH' },
+                  { label: 'UPI', value: 'UPI' },
+                  { label: 'Bank Transfer', value: 'BANK_TRANSFER' },
+                  { label: 'Cheque', value: 'CHEQUE' },
+                ]}
+              />
+            )}
+          />
+        </EditorialCard>
+
+        <Button
+          title="Register Student"
+          loading={mutation.isPending}
+          onPress={handleSubmit((vals) => {
+            setServerError(null);
+            mutation.mutate(vals);
+          })}
+          style={{ marginTop: 6, marginBottom: 30 }}
+        />
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1, backgroundColor: colors.bg },
+  body: { padding: spacing.base },
+  card: { marginBottom: spacing.base },
+  sectionTitle: { fontSize: 15, fontWeight: '700', color: colors.primary, marginBottom: 12 },
+  errBox: {
+    backgroundColor: colors.overdueBg,
+    borderWidth: 1,
+    borderColor: colors.overdueBorder,
+    borderRadius: radius.md,
+    padding: 12,
+    marginBottom: spacing.md,
+  },
+  errText: { color: colors.overdue, fontSize: 13, fontWeight: '500' },
+  payableBanner: {
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.md,
+    padding: 12,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  payableLabel: { fontSize: 13, fontWeight: '600', color: colors.primary },
+  payableVal: { fontSize: 18, fontWeight: '700', color: colors.primary },
+});

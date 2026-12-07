@@ -1,0 +1,264 @@
+import { FeeFrequency, FeeType, RoleType } from '@prisma/client';
+import { z } from 'zod';
+import { prisma } from '../config/prisma.js';
+import { authenticate } from '../middleware/auth.js';
+import { requirePermission, requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
+import { validateBody } from '../middleware/validate.js';
+import { recordAuditLog } from '../services/auditLog.js';
+import { computeFeeLedger, recalculateAssignmentTx } from '../services/feeCalculator.js';
+import { createRouter } from '../utils/createRouter.js';
+
+const router = createRouter();
+
+const feeStructureSchema = z.object({
+  name: z.string().min(2),
+  feeType: z.nativeEnum(FeeType),
+  frequency: z.nativeEnum(FeeFrequency),
+  amount: z.coerce.number().positive(),
+  lateFeeAmount: z.coerce.number().min(0).default(0),
+  dueDayOfMonth: z.coerce.number().int().min(1).max(28).default(10),
+  branchId: z.string().nullable().optional(),
+  courseId: z.string().nullable().optional(),
+  classId: z.string().nullable().optional(),
+  academicYearId: z.string().min(1),
+});
+
+const assignFeeSchema = z.object({
+  studentId: z.string().min(1),
+  feeStructureId: z.string().optional().nullable(),
+  academicYearId: z.string().optional(),
+  title: z.string().min(2),
+  feeType: z.nativeEnum(FeeType),
+  frequency: z.nativeEnum(FeeFrequency),
+  baseAmount: z.coerce.number().min(0),
+  additionalCharges: z.coerce.number().min(0).default(0),
+  discountAmount: z.coerce.number().min(0).default(0),
+  scholarshipAmount: z.coerce.number().min(0).default(0),
+  lateFeeAmount: z.coerce.number().min(0).default(0),
+  dueDate: z.string(),
+  notes: z.string().optional(),
+});
+
+const updateAssignmentAdjustmentsSchema = z.object({
+  additionalCharges: z.coerce.number().min(0).optional(),
+  discountAmount: z.coerce.number().min(0).optional(),
+  scholarshipAmount: z.coerce.number().min(0).optional(),
+  lateFeeAmount: z.coerce.number().min(0).optional(),
+  dueDate: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+router.get(
+  '/structures',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN, RoleType.STAFF),
+  async (req, res) => {
+    const branchId = resolveBranchFilter(req.user!, req.query.branchId as string | undefined);
+    const structures = await prisma.feeStructure.findMany({
+      where: branchId ? { OR: [{ branchId }, { branchId: null }] } : {},
+      include: {
+        branch: { select: { name: true } },
+        course: { select: { name: true } },
+        academicClass: { select: { name: true } },
+        academicYear: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    res.json(structures);
+  }
+);
+
+router.post(
+  '/structures',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  validateBody(feeStructureSchema),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof feeStructureSchema>;
+    const branchId =
+      req.user!.roleType === RoleType.BRANCH_ADMIN ? req.user!.branchId : body.branchId ?? null;
+
+    const created = await prisma.feeStructure.create({
+      data: { ...body, branchId },
+    });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId,
+      action: 'FEE_STRUCTURE_CREATED',
+      entityType: 'FeeStructure',
+      entityId: created.id,
+      description: `Configured fee structure: ${created.name} (INR ${Number(created.amount)})`,
+      ipAddress: req.ip,
+    });
+
+    res.status(201).json(created);
+  }
+);
+
+router.get(
+  '/assignments',
+  authenticate,
+  requirePermission('canCollectFees'),
+  async (req, res) => {
+    const { branchId, batchId, status, search } = req.query as Record<string, string | undefined>;
+    const scopedBranchId = resolveBranchFilter(req.user!, branchId);
+
+    const where: Record<string, unknown> = {};
+    if (status && status !== 'ALL') where.status = status;
+
+    const studentFilter: Record<string, unknown> = {};
+    if (scopedBranchId) studentFilter.branchId = scopedBranchId;
+    if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
+    if (search) {
+      studentFilter.OR = [
+        { fullName: { contains: search, mode: 'insensitive' } },
+        { studentCode: { contains: search, mode: 'insensitive' } },
+        { mobile: { contains: search } },
+      ];
+    }
+    if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+
+    const assignments = await prisma.studentFeeAssignment.findMany({
+      where,
+      include: {
+        student: {
+          select: {
+            id: true,
+            studentCode: true,
+            fullName: true,
+            mobile: true,
+            branch: { select: { id: true, name: true } },
+            course: { select: { name: true } },
+            academicClass: { select: { name: true } },
+            batch: { select: { id: true, name: true } },
+          },
+        },
+        academicYear: { select: { name: true } },
+      },
+      orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
+    });
+
+    res.json(assignments);
+  }
+);
+
+router.post(
+  '/assignments',
+  authenticate,
+  requirePermission('canApplyDiscounts'),
+  validateBody(assignFeeSchema),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof assignFeeSchema>;
+    const student = await prisma.student.findUniqueOrThrow({ where: { id: body.studentId } });
+
+    if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && student.branchId !== req.user!.branchId) {
+      res.status(403).json({ error: 'Cannot assign fee to student outside your branch' });
+      return;
+    }
+
+    const year = body.academicYearId
+      ? await prisma.academicYear.findUniqueOrThrow({ where: { id: body.academicYearId } })
+      : await prisma.academicYear.findFirstOrThrow({ where: { isCurrent: true } });
+
+    const due = new Date(body.dueDate);
+    const computed = computeFeeLedger({
+      baseAmount: body.baseAmount,
+      additionalCharges: body.additionalCharges,
+      discountAmount: body.discountAmount,
+      scholarshipAmount: body.scholarshipAmount,
+      lateFeeAmount: body.lateFeeAmount,
+      verifiedPaymentsTotal: 0,
+      dueDate: due,
+    });
+
+    const created = await prisma.studentFeeAssignment.create({
+      data: {
+        studentId: body.studentId,
+        feeStructureId: body.feeStructureId ?? null,
+        academicYearId: year.id,
+        title: body.title,
+        feeType: body.feeType,
+        frequency: body.frequency,
+        baseAmount: body.baseAmount,
+        additionalCharges: body.additionalCharges,
+        discountAmount: body.discountAmount,
+        scholarshipAmount: body.scholarshipAmount,
+        lateFeeAmount: body.lateFeeAmount,
+        totalPayable: computed.totalPayable,
+        paidAmount: 0,
+        remainingAmount: computed.remainingAmount,
+        status: computed.status,
+        dueDate: due,
+        notes: body.notes ?? null,
+      },
+    });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId: student.branchId,
+      action: 'FEE_ASSIGNED',
+      entityType: 'StudentFeeAssignment',
+      entityId: created.id,
+      description: `Assigned ${created.title} (Payable INR ${computed.totalPayable}) to ${student.fullName}`,
+      ipAddress: req.ip,
+    });
+
+    res.status(201).json(created);
+  }
+);
+
+router.patch(
+  '/assignments/:id',
+  authenticate,
+  requirePermission('canApplyDiscounts'),
+  validateBody(updateAssignmentAdjustmentsSchema),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const body = req.body as z.infer<typeof updateAssignmentAdjustmentsSchema>;
+    const existing = await prisma.studentFeeAssignment.findUniqueOrThrow({
+      where: { id },
+      include: { student: true },
+    });
+
+    if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && existing.student.branchId !== req.user!.branchId) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.studentFeeAssignment.update({
+        where: { id: existing.id },
+        data: {
+          additionalCharges: body.additionalCharges ?? undefined,
+          discountAmount: body.discountAmount ?? undefined,
+          scholarshipAmount: body.scholarshipAmount ?? undefined,
+          lateFeeAmount: body.lateFeeAmount ?? undefined,
+          dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
+          notes: body.notes ?? undefined,
+        },
+      });
+      return recalculateAssignmentTx(tx, existing.id);
+    });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId: existing.student.branchId,
+      action: 'FEE_ADJUSTMENT_UPDATED',
+      entityType: 'StudentFeeAssignment',
+      entityId: updated.id,
+      description: `Updated discounts/charges/late fee on ${existing.student.fullName}'s fee ledger`,
+      ipAddress: req.ip,
+    });
+
+    res.json(updated);
+  }
+);
+
+export default router;

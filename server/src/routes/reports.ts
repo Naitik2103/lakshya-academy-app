@@ -1,0 +1,501 @@
+import { FeeStatus, PaymentMethod, PaymentRecordStatus, RoleType } from '@prisma/client';
+import * as XLSX from 'xlsx';
+import { prisma } from '../config/prisma.js';
+import { authenticate } from '../middleware/auth.js';
+import { requirePermission, resolveBranchFilter } from '../middleware/rbac.js';
+import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
+import {
+  buildFinancialAndModuleReportPdf,
+  buildReportPdfFilename,
+  buildStaffReportPdfBuffer,
+  type SupportedPdfReportType,
+} from '../services/reportPdf.js';
+import { createRouter } from '../utils/createRouter.js';
+
+const router = createRouter();
+
+function buildDateFilter(fromDate?: string, toDate?: string) {
+  if (!fromDate && !toDate) return undefined;
+  const range: { gte?: Date; lte?: Date } = {};
+  if (fromDate) range.gte = new Date(fromDate);
+  if (toDate) {
+    const end = new Date(toDate);
+    end.setHours(23, 59, 59, 999);
+    range.lte = end;
+  }
+  return range;
+}
+
+async function queryReportData(params: {
+  user: NonNullable<Express.Request['user']>;
+  branchId?: string;
+  classId?: string;
+  batchId?: string;
+  paymentMethod?: string;
+  fromDate?: string;
+  toDate?: string;
+}) {
+  const scopedBranchId = resolveBranchFilter(params.user, params.branchId);
+  const dateRange = buildDateFilter(params.fromDate, params.toDate);
+
+  const paymentWhere: Record<string, unknown> = {
+    status: { in: [PaymentRecordStatus.VERIFIED, PaymentRecordStatus.REFUNDED] },
+  };
+  if (scopedBranchId) paymentWhere.branchId = scopedBranchId;
+  if (params.paymentMethod && params.paymentMethod !== 'ALL') {
+    paymentWhere.paymentMethod = params.paymentMethod as PaymentMethod;
+  }
+  if (dateRange) paymentWhere.paymentDate = dateRange;
+
+  if (params.classId && params.classId !== 'ALL') {
+    paymentWhere.student = { ...(paymentWhere.student as object), classId: params.classId };
+  }
+  if (params.batchId && params.batchId !== 'ALL') {
+    paymentWhere.student = { ...(paymentWhere.student as object), batchId: params.batchId };
+  }
+
+  const assignmentWhere: Record<string, unknown> = {};
+  const studentFilter: Record<string, unknown> = {};
+  if (scopedBranchId) studentFilter.branchId = scopedBranchId;
+  if (params.classId && params.classId !== 'ALL') studentFilter.classId = params.classId;
+  if (params.batchId && params.batchId !== 'ALL') studentFilter.batchId = params.batchId;
+  if (Object.keys(studentFilter).length > 0) assignmentWhere.student = studentFilter;
+
+  const [payments, assignments, branches, batches] = await Promise.all([
+    prisma.feePayment.findMany({
+      where: paymentWhere,
+      include: {
+        student: {
+          select: {
+            id: true,
+            studentCode: true,
+            fullName: true,
+            mobile: true,
+            course: { select: { name: true } },
+            academicClass: { select: { name: true } },
+            batch: { select: { id: true, name: true, code: true } },
+          },
+        },
+        branch: { select: { id: true, name: true, code: true } },
+        receipt: { select: { id: true, receiptNumber: true } },
+      },
+      orderBy: { paymentDate: 'desc' },
+    }),
+    prisma.studentFeeAssignment.findMany({
+      where: assignmentWhere,
+      include: {
+        student: {
+          select: {
+            id: true,
+            studentCode: true,
+            fullName: true,
+            mobile: true,
+            branch: { select: { id: true, name: true } },
+            course: { select: { name: true } },
+            academicClass: { select: { name: true } },
+            batch: { select: { id: true, name: true, code: true } },
+          },
+        },
+      },
+      orderBy: { dueDate: 'asc' },
+    }),
+    prisma.branch.findMany({ where: scopedBranchId ? { id: scopedBranchId } : {} }),
+    prisma.batch.findMany({
+      where: {
+        ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+        ...(params.batchId && params.batchId !== 'ALL' ? { id: params.batchId } : {}),
+      },
+      include: { course: { select: { name: true } } },
+    }),
+  ]);
+
+  return { payments, assignments, branches, batches };
+}
+
+router.get(
+  '/summary',
+  authenticate,
+  requirePermission('canViewReports'),
+  async (req, res) => {
+    const { branchId, classId, batchId, paymentMethod, fromDate, toDate } = req.query as Record<
+      string,
+      string | undefined
+    >;
+
+    const { payments, assignments, branches, batches } = await queryReportData({
+      user: req.user!,
+      branchId,
+      classId,
+      batchId,
+      paymentMethod,
+      fromDate,
+      toDate,
+    });
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfWeek = new Date(startOfToday);
+    startOfWeek.setDate(startOfToday.getDate() - 6);
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const startOfYear = new Date(now.getFullYear(), 0, 1);
+
+    const positivePayments = payments.filter((p) => !p.isRefund && Number(p.amount) > 0);
+    const refundPayments = payments.filter((p) => p.isRefund || Number(p.amount) < 0);
+
+    const dailyCollection = payments
+      .filter((p) => p.paymentDate >= startOfToday)
+      .reduce((s, p) => s + Number(p.amount), 0);
+    const weeklyCollection = payments
+      .filter((p) => p.paymentDate >= startOfWeek)
+      .reduce((s, p) => s + Number(p.amount), 0);
+    const monthlyCollection = payments
+      .filter((p) => p.paymentDate >= startOfMonth)
+      .reduce((s, p) => s + Number(p.amount), 0);
+    const yearlyCollection = payments
+      .filter((p) => p.paymentDate >= startOfYear)
+      .reduce((s, p) => s + Number(p.amount), 0);
+    const totalFilteredCollection = payments.reduce((s, p) => s + Number(p.amount), 0);
+    const totalRefunded = refundPayments.reduce((s, p) => s + Math.abs(Number(p.amount)), 0);
+
+    const totalExpected = assignments.reduce((s, a) => s + Number(a.totalPayable), 0);
+    const totalPending = assignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
+    const overdueItems = assignments.filter(
+      (a) =>
+        Number(a.remainingAmount) > 0 &&
+        (a.status === FeeStatus.OVERDUE || new Date(a.dueDate) < startOfToday)
+    );
+    const totalOverdue = overdueItems.reduce((s, a) => s + Number(a.remainingAmount), 0);
+    const totalDiscounts = assignments.reduce(
+      (s, a) => s + Number(a.discountAmount) + Number(a.scholarshipAmount),
+      0
+    );
+
+    const methodMap = new Map<string, { method: string; amount: number; count: number }>();
+    for (const p of positivePayments) {
+      const cur = methodMap.get(p.paymentMethod) ?? { method: p.paymentMethod, amount: 0, count: 0 };
+      cur.amount += Number(p.amount);
+      cur.count += 1;
+      methodMap.set(p.paymentMethod, cur);
+    }
+
+    const branchRevenue = branches.map((b) => ({
+      branchId: b.id,
+      branchName: b.name,
+      collected: payments.filter((p) => p.branchId === b.id).reduce((s, p) => s + Number(p.amount), 0),
+      pending: assignments
+        .filter((a) => a.student.branch.id === b.id)
+        .reduce((s, a) => s + Number(a.remainingAmount), 0),
+    }));
+
+    const batchWise = batches.map((b) => {
+      const batchAssignments = assignments.filter((a) => a.student.batch.id === b.id);
+      const batchPayments = payments.filter((p) => p.student.batch.id === b.id);
+      return {
+        batchId: b.id,
+        batchName: b.name,
+        code: b.code,
+        courseName: b.course.name,
+        studentCount: new Set(batchAssignments.map((a) => a.student.id)).size,
+        totalPayable: batchAssignments.reduce((s, a) => s + Number(a.totalPayable), 0),
+        collected: batchPayments.reduce((s, p) => s + Number(p.amount), 0),
+        pending: batchAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0),
+        discounts: batchAssignments.reduce(
+          (s, a) => s + Number(a.discountAmount) + Number(a.scholarshipAmount),
+          0
+        ),
+      };
+    });
+
+    const dateTrendMap = new Map<string, number>();
+    for (const p of payments) {
+      const key = p.paymentDate.toISOString().slice(0, 10);
+      dateTrendMap.set(key, (dateTrendMap.get(key) ?? 0) + Number(p.amount));
+    }
+    const collectionTimeline = Array.from(dateTrendMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, amount]) => ({ date, amount }));
+
+    const studentWise = assignments.map((a) => ({
+      assignmentId: a.id,
+      studentId: a.student.id,
+      studentCode: a.student.studentCode,
+      studentName: a.student.fullName,
+      mobile: a.student.mobile,
+      branchName: a.student.branch.name,
+      courseName: a.student.course.name,
+      className: a.student.academicClass.name,
+      batchName: a.student.batch.name,
+      baseAmount: Number(a.baseAmount),
+      totalPayable: Number(a.totalPayable),
+      discountAmount: Number(a.discountAmount),
+      scholarshipAmount: Number(a.scholarshipAmount),
+      paidAmount: Number(a.paidAmount),
+      remainingAmount: Number(a.remainingAmount),
+      status: a.status,
+      dueDate: a.dueDate,
+    }));
+
+    const pendingReport = studentWise.filter((s) => s.remainingAmount > 0);
+    const overdueReport = overdueItems.map((a) => ({
+      assignmentId: a.id,
+      studentId: a.student.id,
+      studentCode: a.student.studentCode,
+      studentName: a.student.fullName,
+      mobile: a.student.mobile,
+      batchName: a.student.batch.name,
+      courseName: a.student.course.name,
+      remainingAmount: Number(a.remainingAmount),
+      dueDate: a.dueDate,
+    }));
+    const discountReport = studentWise.filter((s) => s.discountAmount + s.scholarshipAmount > 0);
+
+    res.json({
+      totals: {
+        dailyCollection,
+        weeklyCollection,
+        monthlyCollection,
+        yearlyCollection,
+        totalFilteredCollection,
+        totalExpected,
+        totalPending,
+        totalOverdue,
+        totalDiscounts,
+        totalRefunded,
+        transactionCount: payments.length,
+      },
+      byMethod: Array.from(methodMap.values()),
+      branchRevenue,
+      batchWise,
+      collectionTimeline,
+      studentWise,
+      pendingReport,
+      overdueReport,
+      discountReport,
+      refundReport: refundPayments,
+      transactions: payments,
+    });
+  }
+);
+
+router.get(
+  '/export/xlsx',
+  authenticate,
+  requirePermission('canExportData'),
+  async (req, res) => {
+    const {
+      reportType = 'collections',
+      branchId,
+      classId,
+      batchId,
+      paymentMethod,
+      fromDate,
+      toDate,
+    } = req.query as Record<string, string | undefined>;
+
+    const { payments, assignments, batches } = await queryReportData({
+      user: req.user!,
+      branchId,
+      classId,
+      batchId,
+      paymentMethod,
+      fromDate,
+      toDate,
+    });
+
+    const wb = XLSX.utils.book_new();
+    let sheetName = 'Financial Report';
+    let rows: Record<string, unknown>[] = [];
+
+    if (reportType === 'pending' || reportType === 'overdue') {
+      const now = new Date();
+      const filtered = assignments.filter((a) => {
+        if (Number(a.remainingAmount) <= 0) return false;
+        if (reportType === 'overdue') {
+          return a.status === FeeStatus.OVERDUE || new Date(a.dueDate) < now;
+        }
+        return true;
+      });
+      sheetName = reportType === 'overdue' ? 'Overdue Fees' : 'Pending Fees';
+      rows = filtered.map((a) => ({
+        'Student ID': a.student.studentCode,
+        'Student Name': a.student.fullName,
+        Mobile: a.student.mobile,
+        Course: a.student.course.name,
+        Batch: a.student.batch.name,
+        'Due Date': a.dueDate.toISOString().slice(0, 10),
+        'Total Payable (INR)': Number(a.totalPayable),
+        'Paid (INR)': Number(a.paidAmount),
+        'Pending (INR)': Number(a.remainingAmount),
+        Status: a.status,
+      }));
+    } else if (reportType === 'batch') {
+      sheetName = 'Batch Fee Report';
+      rows = batches.map((b) => {
+        const ba = assignments.filter((a) => a.student.batch.id === b.id);
+        const bp = payments.filter((p) => p.student.batch.id === b.id);
+        return {
+          'Batch Code': b.code,
+          'Batch Name': b.name,
+          Course: b.course.name,
+          Students: new Set(ba.map((a) => a.student.id)).size,
+          'Total Payable (INR)': ba.reduce((s, a) => s + Number(a.totalPayable), 0),
+          'Collected (INR)': bp.reduce((s, p) => s + Number(p.amount), 0),
+          'Pending (INR)': ba.reduce((s, a) => s + Number(a.remainingAmount), 0),
+        };
+      });
+    } else if (reportType === 'discounts') {
+      sheetName = 'Discounts Report';
+      rows = assignments
+        .filter((a) => Number(a.discountAmount) + Number(a.scholarshipAmount) > 0)
+        .map((a) => ({
+          'Student ID': a.student.studentCode,
+          'Student Name': a.student.fullName,
+          Batch: a.student.batch.name,
+          'Base Fee (INR)': Number(a.baseAmount),
+          'Discount (INR)': Number(a.discountAmount),
+          'Scholarship (INR)': Number(a.scholarshipAmount),
+          'Final Payable (INR)': Number(a.totalPayable),
+        }));
+    } else if (reportType === 'refunds') {
+      sheetName = 'Refund Report';
+      rows = payments
+        .filter((p) => p.isRefund || Number(p.amount) < 0)
+        .map((p) => ({
+          Date: p.paymentDate.toISOString().slice(0, 10),
+          'Student ID': p.student.studentCode,
+          'Student Name': p.student.fullName,
+          Method: p.paymentMethod.replace(/_/g, ' '),
+          Reference: p.referenceNumber || '-',
+          'Refund Amount (INR)': Math.abs(Number(p.amount)),
+          Reason: p.correctionReason || p.notes || '-',
+        }));
+    } else {
+      sheetName = 'Collections';
+      rows = payments.map((p) => ({
+        Date: p.paymentDate.toISOString().slice(0, 10),
+        'Receipt Number': p.receipt?.receiptNumber || '-',
+        'Student ID': p.student.studentCode,
+        'Student Name': p.student.fullName,
+        Course: p.student.course.name,
+        Batch: p.student.batch.name,
+        Branch: p.branch.name,
+        Method: p.paymentMethod.replace(/_/g, ' '),
+        Reference: p.referenceNumber || '-',
+        'Amount (INR)': Number(p.amount),
+        Type: p.isRefund ? 'Refund' : p.isCorrection ? 'Correction' : 'Payment',
+      }));
+    }
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    res.setHeader('Content-Disposition', `attachment; filename="lakshya-${reportType}-report.xlsx"`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.send(buf);
+  }
+);
+
+router.get(
+  '/export/pdf',
+  authenticate,
+  requirePermission('canViewReports'),
+  async (req, res) => {
+    const {
+      reportType: rawReportType,
+      branchId,
+      classId,
+      batchId,
+      paymentMethod,
+      fromDate,
+      toDate,
+    } = req.query as Record<string, string | undefined>;
+
+    const validTypes: SupportedPdfReportType[] = [
+      'financial',
+      'collections',
+      'student_wise',
+      'students',
+      'batch',
+      'pending',
+      'overdue',
+      'discounts',
+      'refunds',
+      'staff',
+    ];
+    const reportType: SupportedPdfReportType = validTypes.includes(rawReportType as SupportedPdfReportType)
+      ? (rawReportType as SupportedPdfReportType)
+      : 'financial';
+
+    const settings = await getAcademySettingsOrDefault();
+    const scopedBranchId = resolveBranchFilter(req.user!, branchId);
+    const activeBranch = scopedBranchId
+      ? await prisma.branch.findUnique({ where: { id: scopedBranchId } })
+      : null;
+
+    if (reportType === 'staff') {
+      if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.roleType !== RoleType.BRANCH_ADMIN) {
+        res.status(403).json({ error: 'Only Administrators can export staff reports' });
+        return;
+      }
+      const staff = await prisma.user.findMany({
+        where: {
+          roleType: { in: [RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN, RoleType.STAFF, RoleType.TEACHER] },
+          ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+        },
+        include: {
+          branch: { select: { name: true } },
+          teacherProfile: {
+            include: {
+              batches: { include: { batch: { select: { name: true } } } },
+            },
+          },
+        },
+        orderBy: [{ roleType: 'asc' }, { fullName: 'asc' }],
+      });
+      const staffPdf = await buildStaffReportPdfBuffer({
+        staff,
+        settings,
+        branch: activeBranch,
+      });
+      const filename = buildReportPdfFilename('staff');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(staffPdf);
+      return;
+    }
+
+    const { payments, assignments, batches } = await queryReportData({
+      user: req.user!,
+      branchId,
+      classId,
+      batchId,
+      paymentMethod,
+      fromDate,
+      toDate,
+    });
+
+    const selectedBatch =
+      batchId && batchId !== 'ALL' ? batches.find((b) => b.id === batchId) : undefined;
+
+    const pdfBuffer = await buildFinancialAndModuleReportPdf({
+      reportType,
+      settings,
+      branch: activeBranch,
+      batchLabel: selectedBatch ? `${selectedBatch.name} (${selectedBatch.code})` : undefined,
+      paymentMethod,
+      fromDate,
+      toDate,
+      payments,
+      assignments,
+      batches,
+    });
+
+    const filename = buildReportPdfFilename(reportType);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(pdfBuffer);
+  }
+);
+
+export default router;
