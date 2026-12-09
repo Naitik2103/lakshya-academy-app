@@ -55,22 +55,39 @@ export interface BranchItem {
   phone: string;
   email: string;
   isActive: boolean;
+  _count?: { students: number; teachers: number; batches: number };
+  stats?: {
+    students: number;
+    teachers: number;
+    batches: number;
+    totalCollected: number;
+    totalPending: number;
+  };
 }
 
 export interface CourseItem {
   id: string;
   code: string;
   name: string;
+  description?: string | null;
   defaultFee: number | string;
   durationMonths: number;
   branchId: string | null;
+  isActive: boolean;
+  branch?: { id: string; name: string } | null;
+  _count?: { students: number; batches: number; classes: number };
 }
 
 export interface ClassItem {
   id: string;
   name: string;
+  level?: string | null;
   courseId: string;
   branchId: string;
+  isActive: boolean;
+  course?: { id: string; name: string };
+  branch?: { id: string; name: string };
+  _count?: { batches: number; students: number };
 }
 
 export interface AcademicYearItem {

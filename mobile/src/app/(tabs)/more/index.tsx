@@ -32,6 +32,12 @@ export default function MoreMenuScreen() {
       route: '/(tabs)/more/notifications',
     },
     isAdmin() && {
+      title: 'Academic Setup',
+      subtitle: 'Manage branches, courses, classes & batches',
+      icon: 'school-outline' as const,
+      route: '/(tabs)/more/academic-setup',
+    },
+    isAdmin() && {
       title: 'Staff & Audit Logs',
       subtitle: 'Create staff accounts, permissions & financial audit trail',
       icon: 'shield-checkmark-outline' as const,

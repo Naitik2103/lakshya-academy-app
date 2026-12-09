@@ -24,6 +24,10 @@ interface OptionPickerProps {
   placeholder?: string;
   required?: boolean;
   error?: string;
+  emptyMessage?: string;
+  emptyActionLabel?: string;
+  onEmptyAction?: () => void;
+  disabled?: boolean;
 }
 
 export function OptionPicker({
@@ -34,6 +38,10 @@ export function OptionPicker({
   placeholder = 'Select option',
   required,
   error,
+  emptyMessage = 'No options available',
+  emptyActionLabel,
+  onEmptyAction,
+  disabled = false,
 }: OptionPickerProps) {
   const [open, setOpen] = useState(false);
   const selected = options.find((o) => o.value === value);
@@ -45,8 +53,15 @@ export function OptionPicker({
         {required ? <Text style={styles.req}> *</Text> : null}
       </Text>
       <Pressable
-        onPress={() => setOpen(true)}
-        style={[styles.trigger, Boolean(error) && styles.errorBorder]}
+        onPress={() => {
+          if (!disabled) setOpen(true);
+        }}
+        disabled={disabled}
+        style={[
+          styles.trigger,
+          Boolean(error) && styles.errorBorder,
+          disabled && styles.triggerDisabled,
+        ]}
       >
         <Text style={[styles.triggerText, !selected && styles.placeholder]} numberOfLines={1}>
           {selected ? selected.label : placeholder}
@@ -87,7 +102,22 @@ export function OptionPicker({
                   </Pressable>
                 );
               }}
-              ListEmptyComponent={<Text style={styles.empty}>No options available</Text>}
+              ListEmptyComponent={
+                <View style={styles.emptyWrap}>
+                  <Text style={styles.empty}>{emptyMessage}</Text>
+                  {emptyActionLabel && onEmptyAction ? (
+                    <Pressable
+                      onPress={() => {
+                        setOpen(false);
+                        onEmptyAction();
+                      }}
+                      style={styles.emptyBtn}
+                    >
+                      <Text style={styles.emptyBtnText}>{emptyActionLabel}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              }
             />
           </Pressable>
         </Pressable>
@@ -113,6 +143,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   errorBorder: { borderColor: colors.overdue },
+  triggerDisabled: { opacity: 0.6, backgroundColor: colors.surfaceAlt },
   triggerText: { flex: 1, fontSize: 14, color: colors.ink },
   placeholder: { color: colors.slateLight },
   errorText: { marginTop: 4, fontSize: 12, color: colors.overdue, fontWeight: '500' },
@@ -149,5 +180,15 @@ const styles = StyleSheet.create({
   optionLabel: { fontSize: 14, fontWeight: '500', color: colors.ink },
   optionLabelSelected: { fontWeight: '700', color: colors.primaryDark },
   optionSub: { fontSize: 12, color: colors.slateMuted, marginTop: 2 },
-  empty: { padding: spacing.lg, textAlign: 'center', color: colors.slateMuted },
+  emptyWrap: { padding: spacing.lg, alignItems: 'center', gap: 10 },
+  empty: { textAlign: 'center', color: colors.slateMuted, fontSize: 13.5 },
+  emptyBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radius.md,
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+  },
+  emptyBtnText: { fontSize: 13, fontWeight: '700', color: colors.primaryDark },
 });

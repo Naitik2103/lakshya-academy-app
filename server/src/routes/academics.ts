@@ -24,6 +24,7 @@ const classSchema = z.object({
   level: z.string().optional(),
   courseId: z.string().min(1),
   branchId: z.string().min(1),
+  isActive: z.boolean().optional(),
 });
 
 const batchSchema = z.object({
@@ -69,11 +70,27 @@ router.post(
     const body = req.body as z.infer<typeof courseSchema>;
     const branchId =
       req.user!.roleType === RoleType.BRANCH_ADMIN ? req.user!.branchId : body.branchId ?? null;
+    const normalizedCode = body.code.trim().toUpperCase();
+
+    const duplicate = await prisma.course.findUnique({ where: { code: normalizedCode } });
+    if (duplicate) {
+      res.status(409).json({ error: 'Course code already exists' });
+      return;
+    }
+
+    if (branchId) {
+      const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+      if (!branch) {
+        res.status(404).json({ error: 'Selected branch not found' });
+        return;
+      }
+    }
 
     const course = await prisma.course.create({
       data: {
         ...body,
-        code: body.code.toUpperCase(),
+        code: normalizedCode,
+        name: body.name.trim(),
         branchId,
       },
     });
@@ -102,13 +119,100 @@ router.put(
   async (req, res) => {
     const id = String(req.params.id);
     const body = req.body as Partial<z.infer<typeof courseSchema>>;
+
+    const existing = await prisma.course.findUnique({ where: { id } });
+    if (!existing) {
+      res.status(404).json({ error: 'Course not found' });
+      return;
+    }
+
+    if (
+      req.user!.roleType === RoleType.BRANCH_ADMIN &&
+      existing.branchId !== req.user!.branchId
+    ) {
+      res.status(403).json({ error: 'Cannot edit course outside your assigned branch' });
+      return;
+    }
+
+    const nextCode = body.code ? body.code.trim().toUpperCase() : undefined;
+    if (nextCode && nextCode !== existing.code) {
+      const duplicate = await prisma.course.findUnique({ where: { code: nextCode } });
+      if (duplicate) {
+        res.status(409).json({ error: 'Course code already exists' });
+        return;
+      }
+    }
+
+    const nextBranchId =
+      req.user!.roleType === RoleType.BRANCH_ADMIN
+        ? existing.branchId
+        : body.branchId !== undefined
+        ? body.branchId
+        : existing.branchId;
+
     const updated = await prisma.course.update({
       where: { id },
       data: {
         ...body,
-        ...(body.code ? { code: body.code.toUpperCase() } : {}),
+        ...(body.name ? { name: body.name.trim() } : {}),
+        ...(nextCode ? { code: nextCode } : {}),
+        branchId: nextBranchId,
       },
     });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId: updated.branchId,
+      action: 'COURSE_UPDATED',
+      entityType: 'Course',
+      entityId: updated.id,
+      description: `Updated course ${updated.name} (${updated.code})`,
+      ipAddress: req.ip,
+    });
+
+    res.json(updated);
+  }
+);
+
+router.patch(
+  '/courses/:id/toggle-status',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const existing = await prisma.course.findUnique({ where: { id } });
+    if (!existing) {
+      res.status(404).json({ error: 'Course not found' });
+      return;
+    }
+
+    if (
+      req.user!.roleType === RoleType.BRANCH_ADMIN &&
+      existing.branchId !== req.user!.branchId
+    ) {
+      res.status(403).json({ error: 'Cannot modify course outside your assigned branch' });
+      return;
+    }
+
+    const updated = await prisma.course.update({
+      where: { id: existing.id },
+      data: { isActive: !existing.isActive },
+    });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId: updated.branchId,
+      action: updated.isActive ? 'COURSE_ACTIVATED' : 'COURSE_DEACTIVATED',
+      entityType: 'Course',
+      entityId: updated.id,
+      description: `${updated.isActive ? 'Activated' : 'Deactivated'} course ${updated.name} (${updated.code})`,
+      ipAddress: req.ip,
+    });
+
     res.json(updated);
   }
 );
@@ -137,10 +241,175 @@ router.post(
     const branchId =
       req.user!.roleType === RoleType.BRANCH_ADMIN ? req.user!.branchId! : body.branchId;
 
+    const [branch, course] = await Promise.all([
+      prisma.branch.findUnique({ where: { id: branchId } }),
+      prisma.course.findUnique({ where: { id: body.courseId } }),
+    ]);
+
+    if (!branch) {
+      res.status(404).json({ error: 'Selected branch not found' });
+      return;
+    }
+    if (!course) {
+      res.status(404).json({ error: 'Selected course not found' });
+      return;
+    }
+    if (course.branchId && course.branchId !== branchId) {
+      res.status(400).json({ error: 'Selected course belongs to a different branch' });
+      return;
+    }
+
     const created = await prisma.academicClass.create({
-      data: { ...body, branchId },
+      data: {
+        name: body.name.trim(),
+        level: body.level?.trim() || undefined,
+        courseId: body.courseId,
+        branchId,
+        isActive: body.isActive ?? true,
+      },
+      include: {
+        course: { select: { id: true, name: true } },
+        branch: { select: { id: true, name: true } },
+        _count: { select: { batches: true, students: true } },
+      },
     });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId,
+      action: 'CLASS_CREATED',
+      entityType: 'AcademicClass',
+      entityId: created.id,
+      description: `Created class ${created.name} under ${course.name}`,
+      ipAddress: req.ip,
+    });
+
     res.status(201).json(created);
+  }
+);
+
+router.put(
+  '/classes/:id',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  validateBody(classSchema.partial()),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const body = req.body as Partial<z.infer<typeof classSchema>>;
+
+    const existing = await prisma.academicClass.findUnique({ where: { id } });
+    if (!existing) {
+      res.status(404).json({ error: 'Class not found' });
+      return;
+    }
+
+    if (
+      req.user!.roleType === RoleType.BRANCH_ADMIN &&
+      existing.branchId !== req.user!.branchId
+    ) {
+      res.status(403).json({ error: 'Cannot edit class outside your assigned branch' });
+      return;
+    }
+
+    const nextBranchId =
+      req.user!.roleType === RoleType.BRANCH_ADMIN ? existing.branchId : body.branchId ?? existing.branchId;
+    const nextCourseId = body.courseId ?? existing.courseId;
+
+    const [branch, course] = await Promise.all([
+      prisma.branch.findUnique({ where: { id: nextBranchId } }),
+      prisma.course.findUnique({ where: { id: nextCourseId } }),
+    ]);
+
+    if (!branch) {
+      res.status(404).json({ error: 'Selected branch not found' });
+      return;
+    }
+    if (!course) {
+      res.status(404).json({ error: 'Selected course not found' });
+      return;
+    }
+    if (course.branchId && course.branchId !== nextBranchId) {
+      res.status(400).json({ error: 'Selected course belongs to a different branch' });
+      return;
+    }
+
+    const updated = await prisma.academicClass.update({
+      where: { id },
+      data: {
+        ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+        ...(body.level !== undefined ? { level: body.level?.trim() || null } : {}),
+        ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+        branchId: nextBranchId,
+        courseId: nextCourseId,
+      },
+      include: {
+        course: { select: { id: true, name: true } },
+        branch: { select: { id: true, name: true } },
+        _count: { select: { batches: true, students: true } },
+      },
+    });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId: updated.branchId,
+      action: 'CLASS_UPDATED',
+      entityType: 'AcademicClass',
+      entityId: updated.id,
+      description: `Updated class ${updated.name}`,
+      ipAddress: req.ip,
+    });
+
+    res.json(updated);
+  }
+);
+
+router.patch(
+  '/classes/:id/toggle-status',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const existing = await prisma.academicClass.findUnique({ where: { id } });
+    if (!existing) {
+      res.status(404).json({ error: 'Class not found' });
+      return;
+    }
+
+    if (
+      req.user!.roleType === RoleType.BRANCH_ADMIN &&
+      existing.branchId !== req.user!.branchId
+    ) {
+      res.status(403).json({ error: 'Cannot modify class outside your assigned branch' });
+      return;
+    }
+
+    const updated = await prisma.academicClass.update({
+      where: { id: existing.id },
+      data: { isActive: !existing.isActive },
+      include: {
+        course: { select: { id: true, name: true } },
+        branch: { select: { id: true, name: true } },
+        _count: { select: { batches: true, students: true } },
+      },
+    });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId: updated.branchId,
+      action: updated.isActive ? 'CLASS_ACTIVATED' : 'CLASS_DEACTIVATED',
+      entityType: 'AcademicClass',
+      entityId: updated.id,
+      description: `${updated.isActive ? 'Activated' : 'Deactivated'} class ${updated.name}`,
+      ipAddress: req.ip,
+    });
+
+    res.json(updated);
   }
 );
 
@@ -342,6 +611,36 @@ router.get('/batches/:id', authenticate, async (req, res) => {
   });
 });
 
+async function validateBatchRelations(params: {
+  branchId: string;
+  courseId: string;
+  classId: string;
+  academicYearId: string;
+}): Promise<{ status: number; error: string } | null> {
+  const [branch, course, academicClass, academicYear] = await Promise.all([
+    prisma.branch.findUnique({ where: { id: params.branchId } }),
+    prisma.course.findUnique({ where: { id: params.courseId } }),
+    prisma.academicClass.findUnique({ where: { id: params.classId } }),
+    prisma.academicYear.findUnique({ where: { id: params.academicYearId } }),
+  ]);
+
+  if (!branch) return { status: 404, error: 'Selected branch not found' };
+  if (!course) return { status: 404, error: 'Selected course not found' };
+  if (!academicClass) return { status: 404, error: 'Selected class not found' };
+  if (!academicYear) return { status: 404, error: 'Selected academic year not found' };
+
+  if (course.branchId && course.branchId !== params.branchId) {
+    return { status: 400, error: 'Selected course belongs to a different branch' };
+  }
+  if (academicClass.branchId !== params.branchId) {
+    return { status: 400, error: 'Selected class belongs to a different branch' };
+  }
+  if (academicClass.courseId !== params.courseId) {
+    return { status: 400, error: 'Selected class does not belong to the selected course' };
+  }
+  return null;
+}
+
 router.post(
   '/batches',
   authenticate,
@@ -353,12 +652,30 @@ router.post(
       req.user!.roleType === RoleType.BRANCH_ADMIN || (req.user!.roleType === RoleType.STAFF && req.user!.branchId)
         ? req.user!.branchId!
         : body.branchId;
+    const normalizedCode = body.code.trim().toUpperCase();
+
+    const duplicate = await prisma.batch.findUnique({ where: { code: normalizedCode } });
+    if (duplicate) {
+      res.status(409).json({ error: 'Batch code already exists' });
+      return;
+    }
+
+    const relationErr = await validateBatchRelations({
+      branchId,
+      courseId: body.courseId,
+      classId: body.classId,
+      academicYearId: body.academicYearId,
+    });
+    if (relationErr) {
+      res.status(relationErr.status).json({ error: relationErr.error });
+      return;
+    }
 
     const batch = await prisma.batch.create({
       data: {
-        code: body.code.toUpperCase(),
-        name: body.name,
-        timing: body.timing,
+        code: normalizedCode,
+        name: body.name.trim(),
+        timing: body.timing.trim(),
         capacity: body.capacity,
         courseId: body.courseId,
         classId: body.classId,
@@ -406,11 +723,36 @@ router.put(
       return;
     }
 
+    const nextCode = body.code ? body.code.trim().toUpperCase() : undefined;
+    if (nextCode && nextCode !== existing.code) {
+      const duplicate = await prisma.batch.findUnique({ where: { code: nextCode } });
+      if (duplicate) {
+        res.status(409).json({ error: 'Batch code already exists' });
+        return;
+      }
+    }
+
+    const nextBranchId =
+      req.user!.roleType === RoleType.BRANCH_ADMIN ? existing.branchId : body.branchId ?? existing.branchId;
+    const relationErr = await validateBatchRelations({
+      branchId: nextBranchId,
+      courseId: body.courseId ?? existing.courseId,
+      classId: body.classId ?? existing.classId,
+      academicYearId: body.academicYearId ?? existing.academicYearId,
+    });
+    if (relationErr) {
+      res.status(relationErr.status).json({ error: relationErr.error });
+      return;
+    }
+
     const updated = await prisma.batch.update({
       where: { id },
       data: {
         ...body,
-        ...(body.code ? { code: body.code.toUpperCase() } : {}),
+        branchId: nextBranchId,
+        ...(body.name ? { name: body.name.trim() } : {}),
+        ...(body.timing ? { timing: body.timing.trim() } : {}),
+        ...(nextCode ? { code: nextCode } : {}),
         ...(body.startDate !== undefined ? { startDate: body.startDate ? new Date(body.startDate) : null } : {}),
         ...(body.endDate !== undefined ? { endDate: body.endDate ? new Date(body.endDate) : null } : {}),
       },
@@ -425,6 +767,47 @@ router.put(
       entityType: 'Batch',
       entityId: updated.id,
       description: `Updated batch ${updated.name} (${updated.code})`,
+      ipAddress: req.ip,
+    });
+
+    res.json(updated);
+  }
+);
+
+router.patch(
+  '/batches/:id/toggle-status',
+  authenticate,
+  requirePermission('canManageBatches'),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const existing = await prisma.batch.findUnique({ where: { id } });
+    if (!existing) {
+      res.status(404).json({ error: 'Batch not found' });
+      return;
+    }
+    if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && existing.branchId !== req.user!.branchId) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    const nextActive = !existing.isActive;
+    const updated = await prisma.batch.update({
+      where: { id },
+      data: {
+        isActive: nextActive,
+        ...(nextActive && existing.isArchived ? { isArchived: false, archivedAt: null } : {}),
+      },
+    });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      userRole: req.user!.roleType,
+      branchId: updated.branchId,
+      action: nextActive ? 'BATCH_ACTIVATED' : 'BATCH_DEACTIVATED',
+      entityType: 'Batch',
+      entityId: updated.id,
+      description: `${nextActive ? 'Activated' : 'Deactivated'} batch ${updated.name} (${updated.code})`,
       ipAddress: req.ip,
     });
 

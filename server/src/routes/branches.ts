@@ -187,11 +187,26 @@ router.put(
     const id = String(req.params.id);
     const data = req.body as Partial<z.infer<typeof branchSchema>>;
 
+    const current = await prisma.branch.findUnique({ where: { id } });
+    if (!current) {
+      res.status(404).json({ error: 'Branch not found' });
+      return;
+    }
+
+    const nextCode = data.code ? data.code.toUpperCase() : undefined;
+    if (nextCode && nextCode !== current.code) {
+      const duplicate = await prisma.branch.findUnique({ where: { code: nextCode } });
+      if (duplicate) {
+        res.status(409).json({ error: 'Branch code already exists' });
+        return;
+      }
+    }
+
     const branch = await prisma.branch.update({
       where: { id },
       data: {
         ...data,
-        ...(data.code ? { code: data.code.toUpperCase() } : {}),
+        ...(nextCode ? { code: nextCode } : {}),
       },
     });
 

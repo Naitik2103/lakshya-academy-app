@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { router, useLocalSearchParams } from 'expo-router';
+import { type Href, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Controller, useForm } from 'react-hook-form';
 import {
   Alert,
@@ -42,7 +42,7 @@ type FormValues = z.infer<typeof schema>;
 export default function BatchFormScreen() {
   const { editId } = useLocalSearchParams<{ editId?: string }>();
   const queryClient = useQueryClient();
-  const user = useAuthStore((s) => s.user);
+  const { user, isAdmin } = useAuthStore();
   const [serverError, setServerError] = useState<string | null>(null);
 
   const branchesQuery = useQuery({
@@ -66,6 +66,15 @@ export default function BatchFormScreen() {
     queryFn: () => apiRequest<BatchItem>(`/api/academics/batches/${editId}`),
     enabled: Boolean(editId),
   });
+
+  useFocusEffect(
+    useCallback(() => {
+      void queryClient.invalidateQueries({ queryKey: ['branches'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses'] });
+      void queryClient.invalidateQueries({ queryKey: ['classes'] });
+      void queryClient.invalidateQueries({ queryKey: ['academic-years'] });
+    }, [queryClient])
+  );
 
   const {
     control,
@@ -112,10 +121,16 @@ export default function BatchFormScreen() {
 
   const branchId = watch('branchId');
   const courseId = watch('courseId');
+  const classId = watch('classId');
+
+  const activeBranches = (branchesQuery.data ?? []).filter(
+    (b) => b.isActive || b.id === branchId
+  );
 
   useEffect(() => {
-    if (!editId && !branchId && branchesQuery.data?.length) {
-      setValue('branchId', branchesQuery.data[0].id);
+    const firstActiveBranch = (branchesQuery.data ?? []).find((b) => b.isActive);
+    if (!editId && !branchId && firstActiveBranch) {
+      setValue('branchId', firstActiveBranch.id);
     }
   }, [editId, branchId, branchesQuery.data, setValue]);
 
@@ -154,6 +169,10 @@ export default function BatchFormScreen() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['branches'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses'] });
+      void queryClient.invalidateQueries({ queryKey: ['classes'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       if (editId) void queryClient.invalidateQueries({ queryKey: ['batch', editId] });
       Alert.alert('Saved', editId ? 'Batch updated.' : 'New batch created.', [
         { text: 'OK', onPress: () => router.back() },
@@ -164,9 +183,20 @@ export default function BatchFormScreen() {
     },
   });
 
-  const filteredClasses = (classesQuery.data ?? []).filter(
-    (c) => (!branchId || c.branchId === branchId) && (!courseId || c.courseId === courseId)
+  const filteredCourses = (coursesQuery.data ?? []).filter(
+    (c) => (c.isActive || c.id === courseId) && (!branchId || !c.branchId || c.branchId === branchId)
   );
+  const filteredClasses = (classesQuery.data ?? []).filter(
+    (c) =>
+      (c.isActive || c.id === classId) &&
+      (!branchId || c.branchId === branchId) &&
+      (!courseId || c.courseId === courseId)
+  );
+  const missingPrereqs =
+    !branchesQuery.isLoading &&
+    !coursesQuery.isLoading &&
+    !classesQuery.isLoading &&
+    (activeBranches.length === 0 || filteredCourses.length === 0 || filteredClasses.length === 0);
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -175,6 +205,23 @@ export default function BatchFormScreen() {
         {serverError ? (
           <View style={styles.errBox}>
             <Text style={styles.errText}>{serverError}</Text>
+          </View>
+        ) : null}
+
+        {missingPrereqs && !editId ? (
+          <View style={styles.setupBanner}>
+            <Text style={styles.setupBannerText}>
+              To create a batch, ensure an active Branch, Course, and Class / Level exist for your selection.
+            </Text>
+            {isAdmin() ? (
+              <Button
+                title="Open Academic Setup"
+                variant="secondary"
+                compact
+                onPress={() => router.push('/(tabs)/more/academic-setup' as Href)}
+                style={{ marginTop: 8 }}
+              />
+            ) : null}
           </View>
         ) : null}
 
@@ -201,9 +248,26 @@ export default function BatchFormScreen() {
                 label="Branch"
                 required
                 value={value}
-                onSelect={onChange}
-                options={(branchesQuery.data ?? []).map((b) => ({ label: b.name, value: b.id }))}
+                onSelect={(val) => {
+                  onChange(val);
+                  const courseStillValid = (coursesQuery.data ?? []).some(
+                    (c) => c.id === courseId && c.isActive && (!c.branchId || c.branchId === val)
+                  );
+                  if (!courseStillValid) {
+                    setValue('courseId', '');
+                    setValue('classId', '');
+                  } else {
+                    const classStillValid = (classesQuery.data ?? []).some(
+                      (cl) => cl.id === classId && cl.isActive && cl.branchId === val && cl.courseId === courseId
+                    );
+                    if (!classStillValid) setValue('classId', '');
+                  }
+                }}
+                options={activeBranches.map((b) => ({ label: `${b.name} (${b.code})`, value: b.id }))}
                 error={errors.branchId?.message}
+                emptyMessage="No active branches found. Create a branch in Academic Setup first."
+                emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
+                onEmptyAction={() => router.push('/(tabs)/more/academic-setup' as Href)}
               />
             )}
           />
@@ -219,9 +283,21 @@ export default function BatchFormScreen() {
                   onChange(val);
                   const course = coursesQuery.data?.find((c) => c.id === val);
                   if (course && !editId) setValue('defaultFee', String(course.defaultFee));
+                  const classStillValid = (classesQuery.data ?? []).some(
+                    (cl) => cl.id === classId && cl.isActive && cl.branchId === branchId && cl.courseId === val
+                  );
+                  if (!classStillValid) setValue('classId', '');
                 }}
-                options={(coursesQuery.data ?? []).map((c) => ({ label: c.name, value: c.id }))}
+                options={filteredCourses.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))}
+                disabled={!branchId}
                 error={errors.courseId?.message}
+                emptyMessage={
+                  branchId
+                    ? 'No active courses available for this branch.'
+                    : 'Select a branch first.'
+                }
+                emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
+                onEmptyAction={() => router.push('/(tabs)/more/academic-setup' as Href)}
               />
             )}
           />
@@ -230,12 +306,23 @@ export default function BatchFormScreen() {
             name="classId"
             render={({ field: { onChange, value } }) => (
               <OptionPicker
-                label="Class"
+                label="Class / Level"
                 required
                 value={value}
                 onSelect={onChange}
-                options={filteredClasses.map((c) => ({ label: c.name, value: c.id }))}
+                options={filteredClasses.map((c) => ({
+                  label: c.level ? `${c.name} (${c.level})` : c.name,
+                  value: c.id,
+                }))}
+                disabled={!branchId || !courseId}
                 error={errors.classId?.message}
+                emptyMessage={
+                  !courseId
+                    ? 'Select a course first.'
+                    : 'No active classes found for this branch and course.'
+                }
+                emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
+                onEmptyAction={() => router.push('/(tabs)/more/academic-setup' as Href)}
               />
             )}
           />
@@ -316,4 +403,13 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   errText: { color: colors.overdue, fontSize: 13 },
+  setupBanner: {
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    borderRadius: radius.md,
+    padding: 12,
+    marginBottom: spacing.md,
+  },
+  setupBannerText: { color: colors.accentDark, fontSize: 12.5, fontWeight: '500' },
 });
