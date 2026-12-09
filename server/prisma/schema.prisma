@@ -7,13 +7,605 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Role {
+  id          String           @id @default(cuid())
+  name        RoleType         @unique
+  label       String
+  description String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  permissions RolePermission[]
+  users       User[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  code        String           @unique
+  module      String
+  description String
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String     @id @default(cuid())
+  roleId       String
+  permissionId String
+  enabled      Boolean    @default(true)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model Branch {
+  id            String               @id @default(cuid())
+  code          String               @unique
+  name          String
+  address       String
+  city          String
+  state         String
+  pincode       String
+  phone         String
+  email         String
+  isActive      Boolean              @default(true)
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  activityLogs  ActivityLog[]
+  batches       Batch[]
+  classes       AcademicClass[]
+  courses       Course[]
+  payments      FeePayment[]
+  feeStructures FeeStructure[]
+  paymentLinks  PaymentLink[]
+  transactions  PaymentTransaction[]
+  receipts      Receipt[]
+  students      Student[]
+  teachers      Teacher[]
+  users         User[]
+
+  @@map("branches")
+}
+
+model User {
+  id                   String               @id @default(cuid())
+  email                String               @unique
+  mobile               String?              @unique
+  passwordHash         String
+  fullName             String
+  avatarUrl            String?
+  roleId               String
+  roleType             RoleType
+  branchId             String?
+  isActive             Boolean              @default(true)
+  resetTokenHash       String?
+  resetTokenExp        DateTime?
+  lastLoginAt          DateTime?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+  googleSub            String?              @unique
+  staffPermissions     Json?
+  activityLogs         ActivityLog[]
+  pushTokens           DevicePushToken[]
+  recordedPayments     FeePayment[]         @relation("RecordedBy")
+  notifications        Notification[]
+  parentProfile        Parent?
+  paymentLinks         PaymentLink[]        @relation("PaymentLinkCreator")
+  payment_transactions PaymentTransaction[]
+  studentProfile       Student?
+  teacherProfile       Teacher?
+  sessions             UserSession[]
+  branch               Branch?              @relation(fields: [branchId], references: [id])
+  role                 Role                 @relation(fields: [roleId], references: [id])
+
+  @@index([roleType])
+  @@index([branchId])
+  @@map("users")
+}
+
+model UserSession {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenId    String    @unique
+  deviceInfo String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_sessions")
+}
+
+model AcademicYear {
+  id             String                 @id @default(cuid())
+  name           String                 @unique
+  startDate      DateTime
+  endDate        DateTime
+  isCurrent      Boolean                @default(false)
+  isActive       Boolean                @default(true)
+  createdAt      DateTime               @default(now())
+  batches        Batch[]
+  feeStructures  FeeStructure[]
+  feeAssignments StudentFeeAssignment[]
+  students       Student[]
+
+  @@map("academic_years")
+}
+
+model Course {
+  id             String          @id @default(cuid())
+  code           String          @unique
+  name           String
+  description    String?
+  durationMonths Int             @default(12)
+  defaultFee     Decimal         @db.Decimal(12, 2)
+  branchId       String?
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  batches        Batch[]
+  classes        AcademicClass[]
+  branch         Branch?         @relation(fields: [branchId], references: [id])
+  feeStructures  FeeStructure[]
+  students       Student[]
+
+  @@index([branchId])
+  @@map("courses")
+}
+
+model AcademicClass {
+  id             String         @id @default(cuid())
+  name           String
+  level          String?
+  courseId       String
+  branchId       String
+  isActive       Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  batches        Batch[]
+  branch         Branch         @relation(fields: [branchId], references: [id])
+  course         Course         @relation(fields: [courseId], references: [id])
+  feeStructures  FeeStructure[]
+  students       Student[]
+  teacherBatches TeacherBatch[]
+
+  @@index([courseId])
+  @@index([branchId])
+  @@map("classes")
+}
+
+model Batch {
+  id             String         @id @default(cuid())
+  code           String         @unique
+  name           String
+  timing         String
+  capacity       Int            @default(40)
+  courseId       String
+  classId        String
+  branchId       String
+  academicYearId String
+  isActive       Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  archivedAt     DateTime?
+  defaultFee     Decimal?       @db.Decimal(12, 2)
+  endDate        DateTime?
+  isArchived     Boolean        @default(false)
+  startDate      DateTime?
+  academicYear   AcademicYear   @relation(fields: [academicYearId], references: [id])
+  branch         Branch         @relation(fields: [branchId], references: [id])
+  academicClass  AcademicClass  @relation(fields: [classId], references: [id])
+  course         Course         @relation(fields: [courseId], references: [id])
+  students       Student[]
+  teachers       TeacherBatch[]
+
+  @@index([branchId])
+  @@index([courseId])
+  @@map("batches")
+}
+
+model Teacher {
+  id                  String         @id @default(cuid())
+  userId              String         @unique
+  employeeCode        String         @unique
+  branchId            String
+  subjects            String[]
+  qualification       String?
+  experienceYears     Int            @default(0)
+  joiningDate         DateTime       @default(now())
+  canManageAttendance Boolean        @default(true)
+  canViewFees         Boolean        @default(false)
+  canExportData       Boolean        @default(false)
+  isActive            Boolean        @default(true)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  batches             TeacherBatch[]
+  branch              Branch         @relation(fields: [branchId], references: [id])
+  user                User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([branchId])
+  @@map("teachers")
+}
+
+model TeacherBatch {
+  id            String         @id @default(cuid())
+  teacherId     String
+  batchId       String
+  classId       String?
+  subject       String?
+  batch         Batch          @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  academicClass AcademicClass? @relation(fields: [classId], references: [id])
+  teacher       Teacher        @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@unique([teacherId, batchId])
+  @@map("teacher_batches")
+}
+
+model Student {
+  id              String                 @id @default(cuid())
+  studentCode     String                 @unique
+  userId          String?                @unique
+  fullName        String
+  dob             DateTime?
+  gender          Gender                 @default(OTHER)
+  mobile          String
+  email           String?
+  avatarUrl       String?
+  address         String?
+  branchId        String
+  courseId        String
+  classId         String
+  batchId         String
+  academicYearId  String
+  admissionDate   DateTime               @default(now())
+  totalCourseFees Decimal                @db.Decimal(12, 2)
+  discount        Decimal                @default(0) @db.Decimal(12, 2)
+  feeFrequency    FeeFrequency           @default(QUARTERLY)
+  isActive        Boolean                @default(true)
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  alternateMobile String?
+  fatherName      String?
+  motherName      String?
+  status          StudentStatus          @default(ACTIVE)
+  payments        FeePayment[]
+  notifications   Notification[]
+  paymentLinks    PaymentLink[]
+  transactions    PaymentTransaction[]
+  receipts        Receipt[]
+  feeAssignments  StudentFeeAssignment[]
+  parents         StudentParent[]
+  academicYear    AcademicYear           @relation(fields: [academicYearId], references: [id])
+  batch           Batch                  @relation(fields: [batchId], references: [id])
+  branch          Branch                 @relation(fields: [branchId], references: [id])
+  academicClass   AcademicClass          @relation(fields: [classId], references: [id])
+  course          Course                 @relation(fields: [courseId], references: [id])
+  user            User?                  @relation(fields: [userId], references: [id])
+
+  @@index([branchId])
+  @@index([courseId])
+  @@index([batchId])
+  @@index([fullName])
+  @@map("students")
+}
+
+model Parent {
+  id         String          @id @default(cuid())
+  userId     String?         @unique
+  fullName   String
+  mobile     String          @unique
+  email      String?
+  occupation String?
+  address    String?
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+  user       User?           @relation(fields: [userId], references: [id])
+  children   StudentParent[]
+
+  @@map("parents")
+}
+
+model StudentParent {
+  id        String  @id @default(cuid())
+  studentId String
+  parentId  String
+  relation  String  @default("Parent")
+  isPrimary Boolean @default(true)
+  parent    Parent  @relation(fields: [parentId], references: [id], onDelete: Cascade)
+  student   Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, parentId])
+  @@map("student_parents")
+}
+
+model FeeStructure {
+  id             String                 @id @default(cuid())
+  name           String
+  feeType        FeeType
+  frequency      FeeFrequency
+  amount         Decimal                @db.Decimal(12, 2)
+  lateFeeAmount  Decimal                @default(0) @db.Decimal(12, 2)
+  dueDayOfMonth  Int                    @default(10)
+  branchId       String?
+  courseId       String?
+  classId        String?
+  academicYearId String
+  isActive       Boolean                @default(true)
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+  academicYear   AcademicYear           @relation(fields: [academicYearId], references: [id])
+  branch         Branch?                @relation(fields: [branchId], references: [id])
+  academicClass  AcademicClass?         @relation(fields: [classId], references: [id])
+  course         Course?                @relation(fields: [courseId], references: [id])
+  assignments    StudentFeeAssignment[]
+
+  @@index([branchId])
+  @@index([courseId])
+  @@map("fee_structures")
+}
+
+model StudentFeeAssignment {
+  id                String        @id @default(cuid())
+  studentId         String
+  feeStructureId    String?
+  academicYearId    String
+  title             String
+  feeType           FeeType       @default(COURSE)
+  frequency         FeeFrequency  @default(QUARTERLY)
+  baseAmount        Decimal       @db.Decimal(12, 2)
+  additionalCharges Decimal       @default(0) @db.Decimal(12, 2)
+  discountAmount    Decimal       @default(0) @db.Decimal(12, 2)
+  scholarshipAmount Decimal       @default(0) @db.Decimal(12, 2)
+  lateFeeAmount     Decimal       @default(0) @db.Decimal(12, 2)
+  totalPayable      Decimal       @db.Decimal(12, 2)
+  paidAmount        Decimal       @default(0) @db.Decimal(12, 2)
+  remainingAmount   Decimal       @db.Decimal(12, 2)
+  status            FeeStatus     @default(PENDING)
+  dueDate           DateTime
+  notes             String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  payments          FeePayment[]
+  paymentLinks      PaymentLink[]
+  academicYear      AcademicYear  @relation(fields: [academicYearId], references: [id])
+  feeStructure      FeeStructure? @relation(fields: [feeStructureId], references: [id])
+  student           Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId])
+  @@index([status])
+  @@index([dueDate])
+  @@map("student_fee_assignments")
+}
+
+model FeePayment {
+  id                 String               @id @default(cuid())
+  studentId          String
+  feeAssignmentId    String
+  branchId           String
+  amount             Decimal              @db.Decimal(12, 2)
+  paymentDate        DateTime             @default(now())
+  paymentMethod      PaymentMethod
+  referenceNumber    String?
+  status             PaymentRecordStatus  @default(VERIFIED)
+  notes              String?
+  recordedByUserId   String?
+  isCorrection       Boolean              @default(false)
+  correctedPaymentId String?
+  correctionReason   String?
+  createdAt          DateTime             @default(now())
+  idempotencyKey     String?              @unique
+  isRefund           Boolean              @default(false)
+  branch             Branch               @relation(fields: [branchId], references: [id])
+  correctedPayment   FeePayment?          @relation("PaymentCorrections", fields: [correctedPaymentId], references: [id])
+  corrections        FeePayment[]         @relation("PaymentCorrections")
+  feeAssignment      StudentFeeAssignment @relation(fields: [feeAssignmentId], references: [id])
+  recordedBy         User?                @relation("RecordedBy", fields: [recordedByUserId], references: [id])
+  student            Student              @relation(fields: [studentId], references: [id])
+  transaction        PaymentTransaction?
+  receipt            Receipt?
+
+  @@index([studentId])
+  @@index([branchId])
+  @@index([paymentDate])
+  @@index([status])
+  @@map("fee_payments")
+}
+
+model PaymentTransaction {
+  id                 String              @id @default(cuid())
+  feePaymentId       String?             @unique
+  studentId          String
+  feeAssignmentId    String?
+  branchId           String
+  gateway            String              @default("RAZORPAY")
+  gatewayOrderId     String              @unique
+  gatewayPaymentId   String?             @unique
+  gatewaySignature   String?
+  amount             Decimal             @db.Decimal(12, 2)
+  currency           String              @default("INR")
+  status             PaymentRecordStatus @default(PENDING_VERIFICATION)
+  methodDetail       String?
+  rawPayload         Json?
+  verifiedAt         DateTime?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  failureReason      String?
+  idempotencyKey     String?             @unique
+  initiatedByUserId  String?
+  verificationSource String?
+  cancelledAt        DateTime?
+  branch             Branch              @relation(fields: [branchId], references: [id])
+  feePayment         FeePayment?         @relation(fields: [feePaymentId], references: [id])
+  users              User?               @relation(fields: [initiatedByUserId], references: [id])
+  student            Student             @relation(fields: [studentId], references: [id])
+
+  @@index([studentId])
+  @@index([branchId])
+  @@index([status])
+  @@map("payment_transactions")
+}
+
+model Receipt {
+  id               String     @id @default(cuid())
+  receiptNumber    String     @unique
+  feePaymentId     String     @unique
+  studentId        String
+  branchId         String
+  studentName      String
+  studentCode      String
+  className        String
+  courseName       String
+  amountPaid       Decimal    @db.Decimal(12, 2)
+  paymentMethod    String
+  previousBalance  Decimal    @db.Decimal(12, 2)
+  remainingBalance Decimal    @db.Decimal(12, 2)
+  transactionRef   String?
+  paymentDate      DateTime
+  issuedBy         String
+  createdAt        DateTime   @default(now())
+  amountInWords    String?
+  batchName        String?
+  previouslyPaid   Decimal?   @db.Decimal(12, 2)
+  totalCourseFees  Decimal?   @db.Decimal(12, 2)
+  branch           Branch     @relation(fields: [branchId], references: [id])
+  feePayment       FeePayment @relation(fields: [feePaymentId], references: [id])
+  student          Student    @relation(fields: [studentId], references: [id])
+
+  @@index([studentId])
+  @@index([branchId])
+  @@index([paymentDate])
+  @@map("receipts")
+}
+
+model CodeSequence {
+  key          String   @id
+  currentValue Int      @default(0)
+  updatedAt    DateTime @updatedAt
+
+  @@map("code_sequences")
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  studentId String?
+  type      NotificationType
+  title     String
+  message   String
+  isRead    Boolean          @default(false)
+  readAt    DateTime?
+  metadata  Json?
+  createdAt DateTime         @default(now())
+  dedupeKey String?          @unique
+  student   Student?         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model DevicePushToken {
+  id            String   @id @default(cuid())
+  userId        String
+  expoPushToken String   @unique
+  platform      String
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_push_tokens")
+}
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  userName    String?
+  userRole    String?
+  branchId    String?
+  action      String
+  entityType  String
+  entityId    String?
+  description String
+  metadata    Json?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+  branch      Branch?  @relation(fields: [branchId], references: [id])
+  user        User?    @relation(fields: [userId], references: [id])
+
+  @@index([branchId])
+  @@index([entityType])
+  @@index([createdAt])
+  @@map("activity_logs")
+}
+
+model AcademySettings {
+  id                      String   @id @default("default")
+  academyName             String   @default("Lakshya Academy")
+  tagline                 String   @default("HERE WE CREATE AWAKENED MINDS")
+  logoUrl                 String?
+  email                   String   @default("")
+  phone                   String   @default("")
+  website                 String   @default("")
+  address                 String   @default("")
+  gstNumber               String?
+  receiptPrefix           String   @default("LA")
+  receiptFooterNote       String   @default("This is a system-generated official fee receipt from Lakshya Academy.")
+  authorizedSignatory     String   @default("Controller of Finance & Admissions")
+  defaultLateFee          Decimal  @default(250) @db.Decimal(12, 2)
+  reminderDaysBefore      Int      @default(5)
+  reminderOnDueDate       Boolean  @default(true)
+  reminderDaysAfter       Int      @default(3)
+  enableSmsReminders      Boolean  @default(false)
+  enableWhatsappReminders Boolean  @default(false)
+  updatedAt               DateTime @updatedAt
+  defaultCurrency         String   @default("INR")
+  receiptFormat           String   @default("ACADEMIC_YEAR_SLASH")
+
+  @@map("academy_settings")
+}
+
+model PaymentLink {
+  id              String               @id @default(cuid())
+  tokenHash       String               @unique
+  studentId       String
+  feeAssignmentId String
+  branchId        String
+  createdByUserId String?
+  suggestedAmount Decimal?             @db.Decimal(12, 2)
+  allowPartial    Boolean              @default(true)
+  status          PaymentLinkStatus    @default(ACTIVE)
+  expiresAt       DateTime
+  otpHash         String?
+  otpExpiresAt    DateTime?
+  otpAttempts     Int                  @default(0)
+  otpVerifiedAt   DateTime?
+  usedAt          DateTime?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  encryptedToken  String?
+  branch          Branch               @relation(fields: [branchId], references: [id])
+  createdBy       User?                @relation("PaymentLinkCreator", fields: [createdByUserId], references: [id])
+  feeAssignment   StudentFeeAssignment @relation(fields: [feeAssignmentId], references: [id], onDelete: Cascade)
+  student         Student              @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([studentId])
+  @@map("payment_links")
+}
+
 enum RoleType {
   SUPER_ADMIN
   BRANCH_ADMIN
-  STAFF
   TEACHER
   STUDENT
   PARENT
+  STAFF
 }
 
 enum StudentStatus {
@@ -68,587 +660,23 @@ enum PaymentRecordStatus {
   FAILED
   REVERSED
   REFUNDED
+  CANCELLED
 }
 
 enum NotificationType {
   PAYMENT_SUCCESS
-  PAYMENT_FAILED
   RECEIPT_GENERATED
   UPCOMING_DUE
   PENDING_FEE
   OVERDUE_FEE
-  ADMISSION_CONFIRMED
   ADMIN_UPDATE
+  PAYMENT_FAILED
+  ADMISSION_CONFIRMED
 }
 
-model Role {
-  id          String           @id @default(cuid())
-  name        RoleType         @unique
-  label       String
-  description String?
-  users       User[]
-  permissions RolePermission[]
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
-
-  @@map("roles")
-}
-
-model Permission {
-  id          String           @id @default(cuid())
-  code        String           @unique
-  module      String
-  description String
-  roles       RolePermission[]
-
-  @@map("permissions")
-}
-
-model RolePermission {
-  id           String     @id @default(cuid())
-  roleId       String
-  permissionId String
-  enabled      Boolean    @default(true)
-  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
-  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
-
-  @@unique([roleId, permissionId])
-  @@map("role_permissions")
-}
-
-model Branch {
-  id            String                 @id @default(cuid())
-  code          String                 @unique
-  name          String
-  address       String
-  city          String
-  state         String
-  pincode       String
-  phone         String
-  email         String
-  isActive      Boolean                @default(true)
-  createdAt     DateTime               @default(now())
-  updatedAt     DateTime               @updatedAt
-  users         User[]
-  courses       Course[]
-  classes       AcademicClass[]
-  batches       Batch[]
-  teachers      Teacher[]
-  students      Student[]
-  feeStructures FeeStructure[]
-  payments      FeePayment[]
-  transactions  PaymentTransaction[]
-  receipts      Receipt[]
-  activityLogs  ActivityLog[]
-
-  @@map("branches")
-}
-
-model User {
-  id               String            @id @default(cuid())
-  email            String            @unique
-  mobile           String?           @unique
-  googleSub        String?           @unique
-  passwordHash     String
-  fullName         String
-  avatarUrl        String?
-  roleId           String
-  roleType         RoleType
-  branchId         String?
-  staffPermissions Json?
-  isActive         Boolean           @default(true)
-  resetTokenHash   String?
-  resetTokenExp    DateTime?
-  lastLoginAt      DateTime?
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
-
-  role             Role              @relation(fields: [roleId], references: [id])
-  branch           Branch?           @relation(fields: [branchId], references: [id])
-  teacherProfile   Teacher?
-  studentProfile   Student?
-  parentProfile    Parent?
-  recordedPayments FeePayment[]      @relation("RecordedBy")
-  notifications    Notification[]
-  activityLogs     ActivityLog[]
-  sessions         UserSession[]
-  pushTokens       DevicePushToken[]
-
-  @@index([roleType])
-  @@index([branchId])
-  @@map("users")
-}
-
-model UserSession {
-  id         String    @id @default(cuid())
-  userId     String
-  tokenId    String    @unique
-  deviceInfo String?
-  expiresAt  DateTime
-  revokedAt  DateTime?
-  createdAt  DateTime  @default(now())
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
-  @@map("user_sessions")
-}
-
-model AcademicYear {
-  id             String                 @id @default(cuid())
-  name           String                 @unique
-  startDate      DateTime
-  endDate        DateTime
-  isCurrent      Boolean                @default(false)
-  isActive       Boolean                @default(true)
-  createdAt      DateTime               @default(now())
-  batches        Batch[]
-  students       Student[]
-  feeStructures  FeeStructure[]
-  feeAssignments StudentFeeAssignment[]
-
-  @@map("academic_years")
-}
-
-model Course {
-  id             String          @id @default(cuid())
-  code           String          @unique
-  name           String
-  description    String?
-  durationMonths Int             @default(12)
-  defaultFee     Decimal         @db.Decimal(12, 2)
-  branchId       String?
-  isActive       Boolean         @default(true)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-
-  branch        Branch?         @relation(fields: [branchId], references: [id])
-  classes       AcademicClass[]
-  batches       Batch[]
-  students      Student[]
-  feeStructures FeeStructure[]
-
-  @@index([branchId])
-  @@map("courses")
-}
-
-model AcademicClass {
-  id            String         @id @default(cuid())
-  name          String
-  level         String?
-  courseId      String
-  branchId      String
-  isActive      Boolean        @default(true)
-  createdAt     DateTime       @default(now())
-
-  course        Course         @relation(fields: [courseId], references: [id])
-  branch        Branch         @relation(fields: [branchId], references: [id])
-  batches       Batch[]
-  students      Student[]
-  feeStructures FeeStructure[]
-  teacherBatches TeacherBatch[]
-
-  @@index([courseId])
-  @@index([branchId])
-  @@map("classes")
-}
-
-model Batch {
-  id             String         @id @default(cuid())
-  code           String         @unique
-  name           String
-  timing         String
-  capacity       Int            @default(40)
-  courseId       String
-  classId        String
-  branchId       String
-  academicYearId String
-  startDate      DateTime?
-  endDate        DateTime?
-  defaultFee     Decimal?       @db.Decimal(12, 2)
-  isActive       Boolean        @default(true)
-  isArchived     Boolean        @default(false)
-  archivedAt     DateTime?
-  createdAt      DateTime       @default(now())
-
-  course       Course         @relation(fields: [courseId], references: [id])
-  academicClass AcademicClass @relation(fields: [classId], references: [id])
-  branch       Branch         @relation(fields: [branchId], references: [id])
-  academicYear AcademicYear   @relation(fields: [academicYearId], references: [id])
-  students     Student[]
-  teachers     TeacherBatch[]
-
-  @@index([branchId])
-  @@index([courseId])
-  @@map("batches")
-}
-
-model Teacher {
-  id              String         @id @default(cuid())
-  userId          String         @unique
-  employeeCode    String         @unique
-  branchId        String
-  subjects        String[]
-  qualification   String?
-  experienceYears Int            @default(0)
-  joiningDate     DateTime       @default(now())
-  canManageAttendance Boolean    @default(true)
-  canViewFees     Boolean        @default(false)
-  canExportData   Boolean        @default(false)
-  isActive        Boolean        @default(true)
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
-
-  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  branch  Branch         @relation(fields: [branchId], references: [id])
-  batches TeacherBatch[]
-
-  @@index([branchId])
-  @@map("teachers")
-}
-
-model TeacherBatch {
-  id        String         @id @default(cuid())
-  teacherId String
-  batchId   String
-  classId   String?
-  subject   String?
-
-  teacher       Teacher        @relation(fields: [teacherId], references: [id], onDelete: Cascade)
-  batch         Batch          @relation(fields: [batchId], references: [id], onDelete: Cascade)
-  academicClass AcademicClass? @relation(fields: [classId], references: [id])
-
-  @@unique([teacherId, batchId])
-  @@map("teacher_batches")
-}
-
-model Student {
-  id              String                 @id @default(cuid())
-  studentCode     String                 @unique
-  userId          String?                @unique
-  fullName        String
-  fatherName      String?
-  motherName      String?
-  dob             DateTime?
-  gender          Gender                 @default(OTHER)
-  mobile          String
-  alternateMobile String?
-  email           String?
-  avatarUrl       String?
-  address         String?
-  branchId        String
-  courseId        String
-  classId         String
-  batchId         String
-  academicYearId  String
-  admissionDate   DateTime               @default(now())
-  totalCourseFees Decimal                @db.Decimal(12, 2)
-  discount        Decimal                @default(0) @db.Decimal(12, 2)
-  feeFrequency    FeeFrequency           @default(QUARTERLY)
-  status          StudentStatus          @default(ACTIVE)
-  isActive        Boolean                @default(true)
-  createdAt       DateTime               @default(now())
-  updatedAt       DateTime               @updatedAt
-
-  user           User?                  @relation(fields: [userId], references: [id])
-  branch         Branch                 @relation(fields: [branchId], references: [id])
-  course         Course                 @relation(fields: [courseId], references: [id])
-  academicClass  AcademicClass          @relation(fields: [classId], references: [id])
-  batch          Batch                  @relation(fields: [batchId], references: [id])
-  academicYear   AcademicYear           @relation(fields: [academicYearId], references: [id])
-  parents        StudentParent[]
-  feeAssignments StudentFeeAssignment[]
-  payments       FeePayment[]
-  transactions   PaymentTransaction[]
-  receipts       Receipt[]
-  notifications  Notification[]
-
-  @@index([branchId])
-  @@index([courseId])
-  @@index([batchId])
-  @@index([fullName])
-  @@map("students")
-}
-
-model Parent {
-  id         String          @id @default(cuid())
-  userId     String?         @unique
-  fullName   String
-  mobile     String          @unique
-  email      String?
-  occupation String?
-  address    String?
-  createdAt  DateTime        @default(now())
-  updatedAt  DateTime        @updatedAt
-
-  user     User?           @relation(fields: [userId], references: [id])
-  children StudentParent[]
-
-  @@map("parents")
-}
-
-model StudentParent {
-  id        String  @id @default(cuid())
-  studentId String
-  parentId  String
-  relation  String  @default("Parent")
-  isPrimary Boolean @default(true)
-
-  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  parent  Parent  @relation(fields: [parentId], references: [id], onDelete: Cascade)
-
-  @@unique([studentId, parentId])
-  @@map("student_parents")
-}
-
-model FeeStructure {
-  id             String                 @id @default(cuid())
-  name           String
-  feeType        FeeType
-  frequency      FeeFrequency
-  amount         Decimal                @db.Decimal(12, 2)
-  lateFeeAmount  Decimal                @default(0) @db.Decimal(12, 2)
-  dueDayOfMonth  Int                    @default(10)
-  branchId       String?
-  courseId       String?
-  classId        String?
-  academicYearId String
-  isActive       Boolean                @default(true)
-  createdAt      DateTime               @default(now())
-  updatedAt      DateTime               @updatedAt
-
-  branch       Branch?                @relation(fields: [branchId], references: [id])
-  course       Course?                @relation(fields: [courseId], references: [id])
-  academicClass AcademicClass?        @relation(fields: [classId], references: [id])
-  academicYear AcademicYear           @relation(fields: [academicYearId], references: [id])
-  assignments  StudentFeeAssignment[]
-
-  @@index([branchId])
-  @@index([courseId])
-  @@map("fee_structures")
-}
-
-model StudentFeeAssignment {
-  id                String       @id @default(cuid())
-  studentId         String
-  feeStructureId    String?
-  academicYearId    String
-  title             String
-  feeType           FeeType      @default(COURSE)
-  frequency         FeeFrequency @default(QUARTERLY)
-  baseAmount        Decimal      @db.Decimal(12, 2)
-  additionalCharges Decimal      @default(0) @db.Decimal(12, 2)
-  discountAmount    Decimal      @default(0) @db.Decimal(12, 2)
-  scholarshipAmount Decimal      @default(0) @db.Decimal(12, 2)
-  lateFeeAmount     Decimal      @default(0) @db.Decimal(12, 2)
-  totalPayable      Decimal      @db.Decimal(12, 2)
-  paidAmount        Decimal      @default(0) @db.Decimal(12, 2)
-  remainingAmount   Decimal      @db.Decimal(12, 2)
-  status            FeeStatus    @default(PENDING)
-  dueDate           DateTime
-  notes             String?
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
-
-  student      Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  feeStructure FeeStructure? @relation(fields: [feeStructureId], references: [id])
-  academicYear AcademicYear  @relation(fields: [academicYearId], references: [id])
-  payments     FeePayment[]
-
-  @@index([studentId])
-  @@index([status])
-  @@index([dueDate])
-  @@map("student_fee_assignments")
-}
-
-model FeePayment {
-  id                 String              @id @default(cuid())
-  studentId          String
-  feeAssignmentId    String
-  branchId           String
-  amount             Decimal             @db.Decimal(12, 2)
-  paymentDate        DateTime            @default(now())
-  paymentMethod      PaymentMethod
-  referenceNumber    String?
-  idempotencyKey     String?             @unique
-  status             PaymentRecordStatus @default(VERIFIED)
-  notes              String?
-  recordedByUserId   String?
-  isCorrection       Boolean             @default(false)
-  isRefund           Boolean             @default(false)
-  correctedPaymentId String?
-  correctionReason   String?
-  createdAt          DateTime            @default(now())
-
-  student          Student              @relation(fields: [studentId], references: [id])
-  feeAssignment    StudentFeeAssignment @relation(fields: [feeAssignmentId], references: [id])
-  branch           Branch               @relation(fields: [branchId], references: [id])
-  recordedBy       User?                @relation("RecordedBy", fields: [recordedByUserId], references: [id])
-  correctedPayment FeePayment?          @relation("PaymentCorrections", fields: [correctedPaymentId], references: [id])
-  corrections      FeePayment[]         @relation("PaymentCorrections")
-  transaction      PaymentTransaction?
-  receipt          Receipt?
-
-  @@index([studentId])
-  @@index([branchId])
-  @@index([paymentDate])
-  @@index([status])
-  @@map("fee_payments")
-}
-
-model PaymentTransaction {
-  id               String              @id @default(cuid())
-  feePaymentId     String?             @unique
-  studentId        String
-  feeAssignmentId  String?
-  branchId         String
-  gateway          String              @default("RAZORPAY")
-  gatewayOrderId   String              @unique
-  gatewayPaymentId String?             @unique
-  gatewaySignature String?
-  idempotencyKey   String?             @unique
-  amount           Decimal             @db.Decimal(12, 2)
-  currency         String              @default("INR")
-  status           PaymentRecordStatus @default(PENDING_VERIFICATION)
-  methodDetail     String?
-  failureReason    String?
-  rawPayload       Json?
-  verifiedAt       DateTime?
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
-
-  feePayment FeePayment? @relation(fields: [feePaymentId], references: [id])
-  student    Student     @relation(fields: [studentId], references: [id])
-  branch     Branch      @relation(fields: [branchId], references: [id])
-
-  @@index([studentId])
-  @@index([branchId])
-  @@index([status])
-  @@map("payment_transactions")
-}
-
-model Receipt {
-  id               String   @id @default(cuid())
-  receiptNumber    String   @unique
-  feePaymentId     String   @unique
-  studentId        String
-  branchId         String
-  studentName      String
-  studentCode      String
-  className        String
-  courseName       String
-  batchName        String?
-  totalCourseFees  Decimal? @db.Decimal(12, 2)
-  previouslyPaid   Decimal? @db.Decimal(12, 2)
-  amountPaid       Decimal  @db.Decimal(12, 2)
-  amountInWords    String?
-  paymentMethod    String
-  previousBalance  Decimal  @db.Decimal(12, 2)
-  remainingBalance Decimal  @db.Decimal(12, 2)
-  transactionRef   String?
-  paymentDate      DateTime
-  issuedBy         String
-  createdAt        DateTime @default(now())
-
-  feePayment FeePayment @relation(fields: [feePaymentId], references: [id])
-  student    Student    @relation(fields: [studentId], references: [id])
-  branch     Branch     @relation(fields: [branchId], references: [id])
-
-  @@index([studentId])
-  @@index([branchId])
-  @@index([paymentDate])
-  @@map("receipts")
-}
-
-model CodeSequence {
-  key          String   @id
-  currentValue Int      @default(0)
-  updatedAt    DateTime @updatedAt
-
-  @@map("code_sequences")
-}
-
-model Notification {
-  id        String           @id @default(cuid())
-  userId    String
-  studentId String?
-  type      NotificationType
-  title     String
-  message   String
-  dedupeKey String?          @unique
-  isRead    Boolean          @default(false)
-  readAt    DateTime?
-  metadata  Json?
-  createdAt DateTime         @default(now())
-
-  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  student Student? @relation(fields: [studentId], references: [id], onDelete: Cascade)
-
-  @@index([userId, isRead])
-  @@index([createdAt])
-  @@map("notifications")
-}
-
-model DevicePushToken {
-  id            String   @id @default(cuid())
-  userId        String
-  expoPushToken String   @unique
-  platform      String
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
-  @@map("device_push_tokens")
-}
-
-model ActivityLog {
-  id          String   @id @default(cuid())
-  userId      String?
-  userName    String?
-  userRole    String?
-  branchId    String?
-  action      String
-  entityType  String
-  entityId    String?
-  description String
-  metadata    Json?
-  ipAddress   String?
-  createdAt   DateTime @default(now())
-
-  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
-  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
-
-  @@index([branchId])
-  @@index([entityType])
-  @@index([createdAt])
-  @@map("activity_logs")
-}
-
-model AcademySettings {
-  id                      String   @id @default("default")
-  academyName             String   @default("Lakshya Academy")
-  tagline                 String   @default("Precision Learning & Academic Excellence")
-  logoUrl                 String?
-  email                   String   @default("admissions@lakshyaacademy.edu.in")
-  phone                   String   @default("+91 20 2553 8400")
-  website                 String   @default("https://lakshyaacademy.edu.in")
-  address                 String   @default("4th Floor, Academic Chambers, FC Road, Pune 411004")
-  gstNumber               String?
-  defaultCurrency         String   @default("INR")
-  receiptPrefix           String   @default("LA")
-  receiptFormat           String   @default("ACADEMIC_YEAR_SLASH")
-  receiptFooterNote       String   @default("This is a system-generated official fee receipt from Lakshya Academy.")
-  authorizedSignatory     String   @default("Controller of Finance & Admissions")
-  defaultLateFee          Decimal  @default(250) @db.Decimal(12, 2)
-  reminderDaysBefore      Int      @default(5)
-  reminderOnDueDate       Boolean  @default(true)
-  reminderDaysAfter       Int      @default(3)
-  enableSmsReminders      Boolean  @default(false)
-  enableWhatsappReminders Boolean  @default(false)
-  updatedAt               DateTime @updatedAt
-
-  @@map("academy_settings")
+enum PaymentLinkStatus {
+  ACTIVE
+  USED
+  EXPIRED
+  REVOKED
 }

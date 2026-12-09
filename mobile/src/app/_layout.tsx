@@ -56,6 +56,7 @@ function AuthGate() {
   useEffect(() => {
     if (!isHydrated) return;
     const inAuthGroup = segments[0] === '(auth)';
+    const isDedicatedPayLink = inAuthGroup && segments[1] === 'pay-link';
 
     if (!token || !user) {
       if (!inAuthGroup) {
@@ -64,7 +65,7 @@ function AuthGate() {
       return;
     }
 
-    if (inAuthGroup) {
+    if (inAuthGroup && !isDedicatedPayLink) {
       router.replace('/(tabs)');
     }
     void registerDevicePushTokenIfSupported();

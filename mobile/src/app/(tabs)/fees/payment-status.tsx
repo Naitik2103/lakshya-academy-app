@@ -2,10 +2,11 @@ import React from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ApiError, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
+import { LakshyaLogo } from '@/components/ui/LakshyaLogo';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
@@ -18,8 +19,27 @@ interface OrderStatusResponse {
   paymentId: string | null;
   amount: number;
   status: PaymentRecordStatus;
+  methodDetail: string | null;
   failureReason: string | null;
   verifiedAt: string | null;
+  cancelledAt: string | null;
+  gatewayMode: 'razorpay_api' | 'sandbox_simulation';
+  mode: 'test' | 'live';
+  student: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+    batchName: string;
+    courseName: string;
+    academicYear: string;
+  };
+  assignment: {
+    id: string;
+    title: string;
+    totalPayable: number;
+    paidAmount: number;
+    remainingAmount: number;
+  } | null;
   receipt: ReceiptItem | null;
 }
 
@@ -29,6 +49,9 @@ export default function PaymentStatusScreen() {
     studentId?: string;
     assignmentId?: string;
     mode?: string;
+    gatewayMode?: string;
+    preferredMethod?: string;
+    qrDataUrl?: string;
     simPaymentId?: string;
     simSignature?: string;
     error?: string;
@@ -39,7 +62,7 @@ export default function PaymentStatusScreen() {
     queryKey: ['razorpay-order-status', params.orderId],
     queryFn: () => apiRequest<OrderStatusResponse>(`/api/payments/razorpay/order/${params.orderId}/status`),
     enabled: Boolean(params.orderId),
-    refetchInterval: (q) => (q.state.data?.status === 'PENDING_VERIFICATION' ? 4000 : false),
+    refetchInterval: (q) => (q.state.data?.status === 'PENDING_VERIFICATION' ? 2000 : false),
   });
 
   const testVerifyMutation = useMutation({
@@ -50,7 +73,7 @@ export default function PaymentStatusScreen() {
           orderId: params.orderId,
           paymentId: params.simPaymentId,
           signature: params.simSignature,
-          methodDetail: 'Razorpay Test Verification',
+          methodDetail: params.preferredMethod || 'UPI (Razorpay Test)',
         }),
       }),
     onSuccess: () => {
@@ -59,6 +82,57 @@ export default function PaymentStatusScreen() {
     },
     onError: (err) => {
       Alert.alert('Verification Failed', err instanceof ApiError ? err.message : 'Unable to verify signature');
+    },
+  });
+
+  const simScenarioMutation = useMutation({
+    mutationFn: (scenario: 'fail' | 'delayed_webhook' | 'duplicate_callback') =>
+      apiRequest<{ idempotentProtected?: boolean; scheduled?: boolean; message?: string }>(
+        '/api/payments/razorpay/test/simulate',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            orderId: params.orderId,
+            scenario,
+            methodDetail: params.preferredMethod || 'UPI QR (Test Mode)',
+            delayMs: 3500,
+          }),
+        }
+      ),
+    onSuccess: (res, scenario) => {
+      void queryClient.invalidateQueries();
+      void statusQuery.refetch();
+      if (scenario === 'delayed_webhook') {
+        Alert.alert(
+          'Delayed Webhook Scheduled',
+          res.message || 'Signed payment.captured webhook will arrive in ~3.5s. Screen polls automatically.'
+        );
+      } else if (scenario === 'duplicate_callback') {
+        Alert.alert(
+          'Idempotency Verified',
+          res.idempotentProtected
+            ? 'Two back-to-back payment callbacks processed cleanly with 1 single payment & 1 receipt.'
+            : 'Processed.'
+        );
+      }
+    },
+    onError: (err) => {
+      Alert.alert('Simulation Error', err instanceof ApiError ? err.message : 'Unable to simulate scenario');
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/payments/razorpay/cancel', {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: params.orderId,
+          reason: 'User cancelled Razorpay checkout',
+        }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries();
+      void statusQuery.refetch();
     },
   });
 
@@ -72,98 +146,197 @@ export default function PaymentStatusScreen() {
   }
 
   const data = statusQuery.data;
-  const status = data?.status ?? (params.error ? 'FAILED' : 'PENDING_VERIFICATION');
+  const status: PaymentRecordStatus =
+    data?.status ?? (params.error ? 'FAILED' : 'PENDING_VERIFICATION');
+
+  const isSuccess = status === 'VERIFIED';
+  const isFailed = status === 'FAILED';
+  const isCancelled = status === 'CANCELLED';
+  const isPending = status === 'PENDING_VERIFICATION';
+  const isSandboxTest = (data?.gatewayMode || params.gatewayMode) === 'sandbox_simulation' && (data?.mode || params.mode) === 'test';
 
   return (
     <View style={styles.screen}>
-      <ScreenHeader title="Payment Verification" subtitle={`Order: ${params.orderId}`} showBack />
+      <ScreenHeader title="Payment Status" subtitle={`Order: ${params.orderId}`} showBack />
       <ScrollView contentContainerStyle={styles.body}>
-        <EditorialCard accent={status === 'VERIFIED' ? 'primary' : status === 'FAILED' ? 'overdue' : 'accent'}>
+        <EditorialCard accent={isSuccess ? 'primary' : isFailed ? 'overdue' : 'accent'}>
+          <View style={styles.brandRow}>
+            <LakshyaLogo size={36} bordered borderRadius={8} padding={2} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.studentName}>{data?.student.fullName || 'Student'}</Text>
+              <Text style={styles.studentMeta}>
+                {data?.student.studentCode || ''} {data?.student.batchName ? `• ${data.student.batchName}` : ''}{' '}
+                {data?.student.academicYear ? `• AY ${data.student.academicYear}` : ''}
+              </Text>
+            </View>
+            <StatusBadge label={status} />
+          </View>
+
           <View style={styles.centerHead}>
             <View
               style={[
                 styles.iconCircle,
                 {
-                  backgroundColor:
-                    status === 'VERIFIED'
-                      ? colors.paidBg
-                      : status === 'FAILED'
-                      ? colors.overdueBg
-                      : colors.partialBg,
+                  backgroundColor: isSuccess
+                    ? colors.paidBg
+                    : isFailed
+                    ? colors.overdueBg
+                    : isCancelled
+                    ? colors.surfaceAlt
+                    : colors.partialBg,
                 },
               ]}
             >
               <Ionicons
                 name={
-                  status === 'VERIFIED'
+                  isSuccess
                     ? 'checkmark-circle'
-                    : status === 'FAILED'
+                    : isFailed
                     ? 'close-circle'
+                    : isCancelled
+                    ? 'ban-outline'
                     : 'time-outline'
                 }
                 size={34}
                 color={
-                  status === 'VERIFIED'
+                  isSuccess
                     ? colors.paid
-                    : status === 'FAILED'
+                    : isFailed
                     ? colors.overdue
+                    : isCancelled
+                    ? colors.slate
                     : colors.partial
                 }
               />
             </View>
-            <StatusBadge label={status} />
-            <Text style={[styles.amt, typography.tabular]}>
-              {formatINR(data?.amount ?? 0)}
-            </Text>
+
+            <Text style={[styles.amt, typography.tabular]}>{formatINR(data?.amount ?? 0)}</Text>
+
             <Text style={styles.desc}>
-              {status === 'VERIFIED'
-                ? 'Signature verified on backend and official fee receipt issued.'
-                : status === 'FAILED'
-                ? data?.failureReason || params.error || 'Payment could not be completed.'
-                : 'Waiting for backend signature or Razorpay webhook confirmation. Payments are never credited without server verification.'}
+              {isSuccess
+                ? `Payment verified on backend (${data?.paymentId || 'captured'}). Official receipt issued and fee balance updated.`
+                : isFailed
+                ? data?.failureReason || params.error || 'Payment failed at gateway. No receipt generated and fee balance is unchanged.'
+                : isCancelled
+                ? 'Checkout was cancelled before payment completion. No amount was deducted and no receipt was generated.'
+                : 'Awaiting Razorpay payment confirmation or webhook capture. Receipts are never generated until backend verification succeeds.'}
             </Text>
           </View>
 
-          {status === 'VERIFIED' && data?.receipt ? (
+          {data?.assignment ? (
+            <View style={styles.balanceStrip}>
+              <View style={styles.balCol}>
+                <Text style={styles.balLbl}>Paid Total</Text>
+                <Text style={[styles.balVal, typography.tabular, { color: colors.paid }]}>
+                  {formatINR(data.assignment.paidAmount)}
+                </Text>
+              </View>
+              <View style={styles.balCol}>
+                <Text style={styles.balLbl}>Pending Fee</Text>
+                <Text
+                  style={[
+                    styles.balVal,
+                    typography.tabular,
+                    { color: data.assignment.remainingAmount > 0 ? colors.overdue : colors.paid },
+                  ]}
+                >
+                  {formatINR(data.assignment.remainingAmount)}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
+          {isSuccess && data?.receipt ? (
             <Button
-              title={`View & Share Receipt (${data.receipt.receiptNumber})`}
+              title={`Download & Share Official Receipt (${data.receipt.receiptNumber})`}
+              icon={<Ionicons name="download-outline" size={18} color={colors.white} />}
               onPress={() => router.replace(`/(tabs)/fees/receipts/${data.receipt!.id}`)}
               style={{ marginTop: 16 }}
             />
           ) : null}
 
-          {status === 'PENDING_VERIFICATION' ? (
+          {isPending ? (
             <View style={{ gap: 10, marginTop: 16 }}>
-              <Button title="Refresh Verification Status" variant="secondary" onPress={() => void statusQuery.refetch()} />
+              <Button
+                title="Check & Recover Payment Status"
+                variant="secondary"
+                onPress={() => void statusQuery.refetch()}
+              />
 
-              {params.mode === 'test' && params.simPaymentId && params.simSignature ? (
+              {isSandboxTest ? (
                 <View style={styles.testBox}>
                   <Text style={styles.testLabel}>
-                    Razorpay Test Mode Active on Backend
+                    Razorpay Test Mode Checkout ({params.preferredMethod || 'UPI'})
                   </Text>
                   <Text style={styles.testSub}>
-                    Complete HMAC-SHA256 verification against the test order to validate end-to-end receipt issuance.
+                    Uses real backend HMAC signature & webhook verification on local test order {params.orderId}.
                   </Text>
-                  <Button
-                    title="Complete Backend Test Verification"
-                    variant="accent"
-                    compact
-                    loading={testVerifyMutation.isPending}
-                    onPress={() => testVerifyMutation.mutate()}
-                    style={{ marginTop: 8 }}
-                  />
+
+                  {params.qrDataUrl ? (
+                    <View style={styles.qrCard}>
+                      <Image source={{ uri: params.qrDataUrl }} style={styles.qrImg} />
+                      <Text style={styles.qrCaption}>
+                        Test UPI QR • VPA: lakshyaacademy@okicici
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <View style={{ gap: 8, marginTop: 10 }}>
+                    {params.simPaymentId && params.simSignature ? (
+                      <Button
+                        title="Complete Payment (Verify Success)"
+                        loading={testVerifyMutation.isPending}
+                        onPress={() => testVerifyMutation.mutate()}
+                      />
+                    ) : null}
+                    <Button
+                      title="Test Delayed Webhook (Auto-Verify in 3.5s)"
+                      variant="accent"
+                      compact
+                      loading={simScenarioMutation.isPending}
+                      onPress={() => simScenarioMutation.mutate('delayed_webhook')}
+                    />
+                    <Button
+                      title="Test Duplicate Callback Protection"
+                      variant="secondary"
+                      compact
+                      loading={simScenarioMutation.isPending}
+                      onPress={() => simScenarioMutation.mutate('duplicate_callback')}
+                    />
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <Button
+                        title="Simulate Fail"
+                        variant="danger"
+                        compact
+                        loading={simScenarioMutation.isPending}
+                        onPress={() => simScenarioMutation.mutate('fail')}
+                        style={{ flex: 1 }}
+                      />
+                      <Button
+                        title="Cancel Checkout"
+                        variant="secondary"
+                        compact
+                        loading={cancelMutation.isPending}
+                        onPress={() => cancelMutation.mutate()}
+                        style={{ flex: 1 }}
+                      />
+                    </View>
+                  </View>
                 </View>
               ) : null}
             </View>
           ) : null}
 
-          {status === 'FAILED' ? (
+          {isFailed || isCancelled ? (
             <Button
-              title="Retry Fee Payment"
+              title="Try Payment Again"
               onPress={() =>
                 router.replace({
                   pathname: '/(tabs)/fees/collect',
-                  params: { studentId: params.studentId || '', assignmentId: params.assignmentId || '' },
+                  params: {
+                    studentId: data?.student.id || params.studentId || '',
+                    assignmentId: data?.assignment?.id || params.assignmentId || '',
+                  },
                 })
               }
               style={{ marginTop: 16 }}
@@ -177,7 +350,18 @@ export default function PaymentStatusScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  body: { padding: spacing.base },
+  body: { padding: spacing.base, paddingBottom: 32 },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingBottom: 12,
+    marginBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.surfaceAlt,
+  },
+  studentName: { fontSize: 15, fontWeight: '700', color: colors.ink },
+  studentMeta: { fontSize: 12, color: colors.slateMuted, marginTop: 2 },
   centerHead: { alignItems: 'center', gap: 10 },
   iconCircle: {
     width: 64,
@@ -186,8 +370,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  amt: { fontSize: 24, fontWeight: '700', color: colors.ink },
+  amt: { fontSize: 25, fontWeight: '700', color: colors.ink },
   desc: { fontSize: 13, color: colors.slateMuted, textAlign: 'center', lineHeight: 19 },
+  balanceStrip: {
+    flexDirection: 'row',
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    padding: 12,
+    marginTop: 14,
+    gap: 12,
+  },
+  balCol: { flex: 1 },
+  balLbl: { fontSize: 11.5, color: colors.slateMuted, fontWeight: '600' },
+  balVal: { fontSize: 15, fontWeight: '700', marginTop: 2 },
   testBox: {
     backgroundColor: colors.accentSoft,
     borderWidth: 1,
@@ -195,6 +390,17 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     padding: 12,
   },
-  testLabel: { fontSize: 12.5, fontWeight: '700', color: colors.primary },
+  testLabel: { fontSize: 13, fontWeight: '700', color: colors.primaryDark },
   testSub: { fontSize: 12, color: colors.slate, marginTop: 3, lineHeight: 17 },
+  qrCard: {
+    alignItems: 'center',
+    backgroundColor: colors.white,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    marginTop: 10,
+  },
+  qrImg: { width: 170, height: 170 },
+  qrCaption: { fontSize: 11.5, fontWeight: '600', color: colors.slateMuted, marginTop: 6 },
 });

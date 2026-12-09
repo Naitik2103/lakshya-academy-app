@@ -1,4 +1,5 @@
 import type { AcademySettings, Branch, PaymentRecordStatus, Receipt } from '@prisma/client';
+import QRCode from 'qrcode';
 import { amountToIndianWords } from '../utils/numberToWords.js';
 import {
   formatIndianCurrency,
@@ -25,6 +26,7 @@ export interface ReceiptPdfEnrichment {
     academicYear?: { name: string } | null;
     parents?: { parent: { fullName: string; mobile: string } }[];
   } | null;
+  balancePaymentUrl?: string | null;
 }
 
 function resolveReceiptStatus(
@@ -46,7 +48,7 @@ function resolveReceiptStatus(
     : { label: 'PARTIALLY PAID', tone: 'partial' };
 }
 
-export function buildReceiptPdfBuffer(params: {
+export async function buildReceiptPdfBuffer(params: {
   receipt: Receipt;
   branch?: Branch | null;
   settings: AcademySettings;
@@ -209,8 +211,8 @@ export function buildReceiptPdfBuffer(params: {
 
   builder.y = calloutY + 70;
 
-  // Confirmation & Authorized Signature Section
-  builder.ensureSpace(88);
+  // Confirmation, Official QR Code & Authorized Signature Section
+  builder.ensureSpace(96);
   const sigTop = builder.y;
 
   const stampBg =
@@ -232,35 +234,76 @@ export function buildReceiptPdfBuffer(params: {
       ? PDF_COLORS.overdue
       : PDF_COLORS.saffronDark;
 
-  doc.roundedRect(x, sigTop + 4, 240, 48, 6).fillAndStroke(PDF_COLORS.paperBg, PDF_COLORS.border);
-  doc.roundedRect(x + 10, sigTop + 12, 128, 17, 4).fillAndStroke(stampBg, stampBorder);
-  doc.fillColor(stampColor).font(fonts.bold).fontSize(8).text(`STATUS: ${statusInfo.label}`, x + 10, sigTop + 16, {
-    width: 128,
+  doc.roundedRect(x, sigTop + 4, 178, 56, 6).fillAndStroke(PDF_COLORS.paperBg, PDF_COLORS.border);
+  doc.roundedRect(x + 10, sigTop + 13, 134, 17, 4).fillAndStroke(stampBg, stampBorder);
+  doc.fillColor(stampColor).font(fonts.bold).fontSize(7.8).text(`STATUS: ${statusInfo.label}`, x + 10, sigTop + 17, {
+    width: 134,
     align: 'center',
   });
-  doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(7.8).text(
+  doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(7.6).text(
     `Issued by: ${receipt.issuedBy}`,
     x + 10,
-    sigTop + 34,
-    { width: 220, ellipsis: true }
+    sigTop + 37,
+    { width: 158, ellipsis: true }
   );
 
-  const signLineX = PDF_PAGE.width - PDF_PAGE.marginX - 185;
-  doc.moveTo(signLineX, sigTop + 34).lineTo(signLineX + 185, sigTop + 34).strokeColor(PDF_COLORS.charcoal).lineWidth(0.9).stroke();
-  doc.fillColor(PDF_COLORS.charcoal).font(fonts.bold).fontSize(9).text(
+  // Embedded QR Code (Balance OTP Payment Link for partial dues, or Official Receipt Verification QR)
+  const hasBalanceLink = Number(receipt.remainingBalance) > 0 && Boolean(enrichment?.balancePaymentUrl);
+  const qrPayload = hasBalanceLink
+    ? enrichment!.balancePaymentUrl!
+    : `LAKSHYA-RECEIPT|NO:${receipt.receiptNumber}|ID:${receipt.studentCode}|PAID:${Number(receipt.amountPaid).toFixed(2)}|BAL:${Number(receipt.remainingBalance).toFixed(2)}|STATUS:${statusInfo.label}`;
+  let qrPng: Buffer | null = null;
+  try {
+    qrPng = await QRCode.toBuffer(qrPayload, { width: 120, margin: 1 });
+  } catch {
+    qrPng = null;
+  }
+
+  const qrBoxX = x + 188;
+  const qrBoxW = 152;
+  doc.roundedRect(qrBoxX, sigTop + 4, qrBoxW, 56, 6).fillAndStroke(
+    hasBalanceLink ? PDF_COLORS.softTeal : PDF_COLORS.paperBg,
+    hasBalanceLink ? PDF_COLORS.tealBorder : PDF_COLORS.border
+  );
+  if (qrPng) {
+    doc.image(qrPng, qrBoxX + 6, sigTop + 10, { width: 44, height: 44 });
+  }
+  doc
+    .fillColor(hasBalanceLink ? PDF_COLORS.primaryDark : PDF_COLORS.charcoal)
+    .font(fonts.bold)
+    .fontSize(6.8)
+    .text(hasBalanceLink ? 'PAY BALANCE QR' : 'RECEIPT VERIFY QR', qrBoxX + 55, sigTop + 11, {
+      width: qrBoxW - 60,
+    });
+  doc
+    .fillColor(PDF_COLORS.muted)
+    .font(fonts.regular)
+    .fontSize(6.6)
+    .text(
+      hasBalanceLink
+        ? `Scan to pay remaining ${inr(receipt.remainingBalance)} securely via OTP.`
+        : `Ref ${receipt.receiptNumber} (${receipt.studentCode}) verified.`,
+      qrBoxX + 55,
+      sigTop + 22,
+      { width: qrBoxW - 60, lineGap: 1 }
+    );
+
+  const signLineX = PDF_PAGE.width - PDF_PAGE.marginX - 164;
+  doc.moveTo(signLineX, sigTop + 36).lineTo(signLineX + 164, sigTop + 36).strokeColor(PDF_COLORS.charcoal).lineWidth(0.9).stroke();
+  doc.fillColor(PDF_COLORS.charcoal).font(fonts.bold).fontSize(8.8).text(
     settings.authorizedSignatory || 'Authorized Signatory',
     signLineX,
-    sigTop + 40,
-    { width: 185, align: 'center' }
+    sigTop + 42,
+    { width: 164, align: 'center' }
   );
-  doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(7.5).text(
+  doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(7.4).text(
     `${academyName} — Accounts & Finance`,
     signLineX,
-    sigTop + 52,
-    { width: 185, align: 'center' }
+    sigTop + 53,
+    { width: 164, align: 'center' }
   );
 
-  builder.y = sigTop + 68;
+  builder.y = sigTop + 74;
   const rawFooter = (settings.receiptFooterNote || '').trim();
   const noteLine = rawFooter.toLowerCase().includes('system-generated')
     ? rawFooter

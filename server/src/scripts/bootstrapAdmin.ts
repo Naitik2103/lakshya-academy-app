@@ -70,15 +70,25 @@ async function bootstrapProductionAdmin() {
     );
   }
 
-  // 1. Idempotently ensure AcademySettings
+  // 1. Idempotently ensure AcademySettings (preserve existing records; never use Pune defaults or Super Admin email)
+  const academyName = (process.env.ACADEMY_NAME || '').trim() || 'Lakshya Academy';
+  const academyTagline = (process.env.ACADEMY_TAGLINE || '').trim() || 'HERE WE CREATE AWAKENED MINDS';
+  const academyEmail = (process.env.ACADEMY_EMAIL || '').trim().toLowerCase();
+  const academyPhone = (process.env.ACADEMY_PHONE || '').trim();
+  const academyWebsite = (process.env.ACADEMY_WEBSITE || '').trim();
+  const academyAddress = (process.env.ACADEMY_ADDRESS || '').trim();
+
   await prisma.academySettings.upsert({
     where: { id: 'default' },
     update: {},
     create: {
       id: 'default',
-      academyName: process.env.ACADEMY_NAME || 'Lakshya Academy',
-      tagline: 'Precision Learning & Academic Excellence',
-      email,
+      academyName,
+      tagline: academyTagline,
+      email: academyEmail,
+      phone: academyPhone,
+      website: academyWebsite,
+      address: academyAddress,
     },
   });
 

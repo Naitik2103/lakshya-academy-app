@@ -1,3 +1,4 @@
+
 {
   "expo": {
     "name": "Lakshya Academy",
@@ -37,7 +38,8 @@
       "expo-web-browser",
       "expo-notifications",
       "expo-font",
-      "expo-splash-screen"
+      "expo-splash-screen",
+      "@react-native-google-signin/google-signin"
     ],
     "experiments": {
       "typedRoutes": true

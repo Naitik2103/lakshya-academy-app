@@ -1,8 +1,15 @@
 import { RoleType } from '@prisma/client';
+import type { Request } from 'express';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { canAccessStudent, resolveBranchFilter } from '../middleware/rbac.js';
+import {
+  buildPaymentCommunicationMessage,
+  ensureActivePaymentLinkForAssignment,
+  resolveRequestBaseUrl,
+} from '../services/paymentLinkService.js';
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
+import { generateQrDataUrl } from '../services/razorpayService.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
 import { createRouter } from '../utils/createRouter.js';
 
@@ -56,38 +63,106 @@ router.get('/', authenticate, async (req, res) => {
   res.json(receipts);
 });
 
-router.get('/:id', authenticate, async (req, res) => {
-  const id = String(req.params.id);
-  const receipt = await prisma.receipt.findUnique({
-    where: { id },
-    include: {
-      branch: true,
-      feePayment: {
-        select: {
-          status: true,
-          isRefund: true,
-          feeAssignment: {
-            select: {
-              discountAmount: true,
-              scholarshipAmount: true,
-              academicYear: { select: { name: true } },
-            },
-          },
-        },
-      },
-      student: {
-        select: {
-          mobile: true,
-          fatherName: true,
-          academicYear: { select: { name: true } },
-          parents: {
-            take: 1,
-            orderBy: { isPrimary: 'desc' },
-            include: { parent: { select: { fullName: true, mobile: true } } },
+function receiptDetailInclude() {
+  return {
+    branch: true,
+    feePayment: {
+      select: {
+        feeAssignmentId: true,
+        status: true,
+        isRefund: true,
+        feeAssignment: {
+          select: {
+            id: true,
+            remainingAmount: true,
+            discountAmount: true,
+            scholarshipAmount: true,
+            academicYear: { select: { name: true } },
           },
         },
       },
     },
+    student: {
+      select: {
+        mobile: true,
+        fatherName: true,
+        academicYear: { select: { name: true } },
+        parents: {
+          take: 1,
+          orderBy: { isPrimary: 'desc' as const },
+          include: { parent: { select: { fullName: true, mobile: true } } },
+        },
+      },
+    },
+  };
+}
+
+async function resolveReceiptQrContext(
+  receipt: {
+    receiptNumber: string;
+    studentId: string;
+    studentName: string;
+    studentCode: string;
+    branchId: string;
+    amountPaid: unknown;
+    remainingBalance: unknown;
+    feePayment: {
+      feeAssignmentId: string;
+      status: string;
+      feeAssignment?: { id: string; remainingAmount: unknown } | null;
+    } | null;
+  },
+  req: Request
+) {
+  const remainingReceipt = Number(receipt.remainingBalance);
+  const assignmentRemaining = Number(receipt.feePayment?.feeAssignment?.remainingAmount ?? 0);
+  const assignmentId = receipt.feePayment?.feeAssignmentId;
+
+  let paymentCommunication: {
+    portalUrl: string;
+    deepLinkUrl: string;
+    qrDataUrl: string | null;
+    communicationMessage: string;
+    expiresAt: Date;
+  } | null = null;
+
+  if (remainingReceipt > 0 && assignmentRemaining > 0 && assignmentId) {
+    const ensured = await ensureActivePaymentLinkForAssignment({
+      studentId: receipt.studentId,
+      feeAssignmentId: assignmentId,
+      branchId: receipt.branchId,
+      baseUrl: resolveRequestBaseUrl(req),
+    });
+    paymentCommunication = {
+      portalUrl: ensured.portalUrl,
+      deepLinkUrl: ensured.deepLinkUrl,
+      qrDataUrl: ensured.qrDataUrl,
+      expiresAt: ensured.link.expiresAt,
+      communicationMessage: buildPaymentCommunicationMessage({
+        studentName: receipt.studentName,
+        studentCode: receipt.studentCode,
+        pendingAmount: assignmentRemaining,
+        portalUrl: ensured.portalUrl,
+        deepLinkUrl: ensured.deepLinkUrl,
+        expiresAt: ensured.link.expiresAt,
+      }),
+    };
+  }
+
+  const receiptQrDataUrl =
+    paymentCommunication?.qrDataUrl ||
+    (await generateQrDataUrl(
+      `LAKSHYA-RECEIPT|NO:${receipt.receiptNumber}|ID:${receipt.studentCode}|PAID:${Number(receipt.amountPaid).toFixed(2)}|BAL:${remainingReceipt.toFixed(2)}`
+    ));
+
+  return { receiptQrDataUrl, paymentCommunication };
+}
+
+router.get('/:id', authenticate, async (req, res) => {
+  const id = String(req.params.id);
+  const receipt = await prisma.receipt.findUnique({
+    where: { id },
+    include: receiptDetailInclude(),
   });
 
   if (!receipt) {
@@ -105,42 +180,23 @@ router.get('/:id', authenticate, async (req, res) => {
     return;
   }
 
-  const settings = await prisma.academySettings.findUnique({ where: { id: 'default' } });
-  res.json({ receipt, settings });
+  const [settings, qrContext] = await Promise.all([
+    prisma.academySettings.findUnique({ where: { id: 'default' } }),
+    resolveReceiptQrContext(receipt, req),
+  ]);
+  res.json({
+    receipt,
+    settings,
+    receiptQrDataUrl: qrContext.receiptQrDataUrl,
+    paymentCommunication: qrContext.paymentCommunication,
+  });
 });
 
 router.get('/:id/pdf', authenticate, async (req, res) => {
   const id = String(req.params.id);
   const receipt = await prisma.receipt.findUnique({
     where: { id },
-    include: {
-      branch: true,
-      feePayment: {
-        select: {
-          status: true,
-          isRefund: true,
-          feeAssignment: {
-            select: {
-              discountAmount: true,
-              scholarshipAmount: true,
-              academicYear: { select: { name: true } },
-            },
-          },
-        },
-      },
-      student: {
-        select: {
-          mobile: true,
-          fatherName: true,
-          academicYear: { select: { name: true } },
-          parents: {
-            take: 1,
-            orderBy: { isPrimary: 'desc' },
-            include: { parent: { select: { fullName: true, mobile: true } } },
-          },
-        },
-      },
-    },
+    include: receiptDetailInclude(),
   });
 
   if (!receipt) {
@@ -158,7 +214,10 @@ router.get('/:id/pdf', authenticate, async (req, res) => {
     return;
   }
 
-  const settings = await getAcademySettingsOrDefault();
+  const [settings, qrContext] = await Promise.all([
+    getAcademySettingsOrDefault(),
+    resolveReceiptQrContext(receipt, req),
+  ]);
 
   const pdfBuffer = await buildReceiptPdfBuffer({
     receipt,
@@ -167,6 +226,7 @@ router.get('/:id/pdf', authenticate, async (req, res) => {
     enrichment: {
       feePayment: receipt.feePayment,
       student: receipt.student,
+      balancePaymentUrl: qrContext.paymentCommunication?.portalUrl ?? null,
     },
   });
 

@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import { ApiError, apiRequest } from '@/api/client';
+import { StudentFeePortal } from '@/components/fees/StudentFeePortal';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { FormField } from '@/components/ui/FormField';
@@ -30,7 +31,8 @@ type FeeTab = 'dues' | 'payments' | 'receipts';
 
 export default function FeesScreen() {
   const queryClient = useQueryClient();
-  const { hasPermission, isAdmin } = useAuthStore();
+  const { user, hasPermission, isAdmin } = useAuthStore();
+  const isStudentOrParent = user?.roleType === 'STUDENT' || user?.roleType === 'PARENT';
   const [activeTab, setActiveTab] = useState<FeeTab>('dues');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -48,7 +50,7 @@ export default function FeesScreen() {
           status: statusFilter,
         },
       }),
-    enabled: activeTab === 'dues' && hasPermission('canCollectFees'),
+    enabled: !isStudentOrParent && activeTab === 'dues' && hasPermission('canCollectFees'),
   });
 
   const paymentsQuery = useQuery({
@@ -160,6 +162,9 @@ export default function FeesScreen() {
       </View>
 
       {activeTab === 'dues' ? (
+        isStudentOrParent ? (
+          <StudentFeePortal showBrandingHeader={false} />
+        ) : (
         <View style={{ flex: 1 }}>
           <View>
             <ScrollView
@@ -274,6 +279,7 @@ export default function FeesScreen() {
             />
           )}
         </View>
+        )
       ) : null}
 
       {activeTab === 'payments' ? (

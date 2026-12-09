@@ -3,7 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import * as Print from 'expo-print';
 import { useLocalSearchParams } from 'expo-router';
-import { Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Platform, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
@@ -18,6 +18,14 @@ import { formatDateTime, formatINR, formatPaymentMethod } from '@/utils/format';
 interface ReceiptDetailResponse {
   receipt: ReceiptItem;
   settings: AcademySettingsData['settings'];
+  receiptQrDataUrl?: string | null;
+  paymentCommunication?: {
+    portalUrl: string;
+    deepLinkUrl: string;
+    qrDataUrl: string | null;
+    communicationMessage: string;
+    expiresAt: string;
+  } | null;
 }
 
 export default function ReceiptDetailScreen() {
@@ -49,12 +57,13 @@ export default function ReceiptDetailScreen() {
     );
   }
 
-  const { receipt, settings } = query.data;
+  const { receipt, settings, receiptQrDataUrl, paymentCommunication } = query.data;
   const academyName = settings?.academyName || 'Lakshya Academy';
   const totalCourseFees = Number(receipt.totalCourseFees ?? receipt.previousBalance);
   const previouslyPaid = Number(
     receipt.previouslyPaid ?? Math.max(0, totalCourseFees - Number(receipt.previousBalance))
   );
+  const hasBalanceLink = Number(receipt.remainingBalance) > 0 && Boolean(paymentCommunication);
 
   const handlePrint = async () => {
     try {
@@ -195,9 +204,38 @@ export default function ReceiptDetailScreen() {
               </Text>
             </View>
           </View>
+
+          {receiptQrDataUrl ? (
+            <View style={[styles.qrRow, hasBalanceLink && styles.qrRowActive]}>
+              <Image source={{ uri: receiptQrDataUrl }} style={styles.qrImg} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.qrKicker}>
+                  {hasBalanceLink ? 'PAY REMAINING BALANCE QR' : 'OFFICIAL RECEIPT VERIFICATION QR'}
+                </Text>
+                <Text style={styles.qrDesc}>
+                  {hasBalanceLink
+                    ? `Scan QR to pay remaining ${formatINR(receipt.remainingBalance)} securely via OTP & Razorpay.`
+                    : `Scan to verify receipt ${receipt.receiptNumber} (${receipt.studentCode}).`}
+                </Text>
+              </View>
+            </View>
+          ) : null}
         </EditorialCard>
 
         <View style={styles.actions}>
+          {hasBalanceLink && paymentCommunication ? (
+            <Button
+              title="Share Balance Payment Link & QR"
+              variant="accent"
+              icon={<Ionicons name="qr-code-outline" size={18} color={colors.ink} />}
+              onPress={() => {
+                void Share.share({
+                  message: paymentCommunication.communicationMessage,
+                  title: `Fee Balance Link - ${receipt.studentCode}`,
+                });
+              }}
+            />
+          ) : null}
           <Button
             title="Download / Share PDF (WhatsApp)"
             icon={<Ionicons name="share-social-outline" size={18} color={colors.white} />}
@@ -317,5 +355,23 @@ const styles = StyleSheet.create({
   sigBlock: { alignItems: 'center' },
   sigLine: { width: 130, height: 1, backgroundColor: colors.ink, marginBottom: 4 },
   sigLabel: { fontSize: 11.5, fontWeight: '600', color: colors.ink },
+  qrRow: {
+    marginTop: 18,
+    padding: 12,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceAlt,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  qrRowActive: {
+    backgroundColor: colors.primarySoft,
+    borderColor: colors.primaryBorder,
+  },
+  qrImg: { width: 72, height: 72, borderRadius: 6, backgroundColor: colors.white },
+  qrKicker: { fontSize: 10.5, fontWeight: '700', color: colors.primaryDark, letterSpacing: 0.5 },
+  qrDesc: { fontSize: 12, color: colors.slate, marginTop: 3, lineHeight: 17 },
   actions: { marginTop: 16, gap: 10 },
 });

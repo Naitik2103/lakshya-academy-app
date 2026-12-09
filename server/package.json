@@ -12,6 +12,7 @@
     "db:migrate": "prisma migrate deploy",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
+    "seed:test-student": "tsx src/scripts/seedDemoPaymentStudent.ts",
     "bootstrap:admin": "node dist/scripts/bootstrapAdmin.js",
     "test": "vitest run"
   },

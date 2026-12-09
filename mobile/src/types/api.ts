@@ -3,7 +3,13 @@ export type RoleType = 'SUPER_ADMIN' | 'BRANCH_ADMIN' | 'STAFF' | 'TEACHER' | 'S
 export type StudentStatus = 'ACTIVE' | 'INACTIVE' | 'COMPLETED' | 'LEFT';
 export type FeeStatus = 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'REFUNDED';
 export type PaymentMethod = 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE' | 'ONLINE_GATEWAY';
-export type PaymentRecordStatus = 'VERIFIED' | 'PENDING_VERIFICATION' | 'FAILED' | 'REVERSED' | 'REFUNDED';
+export type PaymentRecordStatus =
+  | 'VERIFIED'
+  | 'PENDING_VERIFICATION'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'REVERSED'
+  | 'REFUNDED';
 
 export interface StaffPermissions {
   canViewStudents: boolean;
@@ -27,6 +33,15 @@ export interface AuthUser {
   roleType: RoleType;
   branch: { id: string; name: string; code: string } | null;
   permissions: StaffPermissions;
+  studentProfile?: { id: string; studentCode: string } | null;
+  linkedChildren?: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+    branch?: { name: string };
+    course?: { name: string };
+    academicClass?: { name: string };
+  }[];
 }
 
 export interface BranchItem {
@@ -302,7 +317,108 @@ export interface AcademySettingsData {
   integrations: {
     googleSignInConfigured: boolean;
     razorpayMode: 'test' | 'live';
+    razorpayGatewayMode?: 'razorpay_api' | 'sandbox_simulation';
     razorpayConfigured: boolean;
     pushNotificationsConfigured: boolean;
+  };
+}
+
+export interface StudentPortalData {
+  id: string;
+  studentCode: string;
+  fullName: string;
+  email: string | null;
+  mobile: string;
+  branch: { id: string; name: string; code: string };
+  course: { id: string; name: string };
+  academicClass: { id: string; name: string };
+  batch: { id: string; name: string; timing?: string };
+  academicYear?: { id: string; name: string };
+  feeAssignments: FeeAssignmentItem[];
+  payments: PaymentItem[];
+  receipts: ReceiptItem[];
+}
+
+export interface StudentDashboardResponse {
+  student: StudentPortalData;
+  feeOverview: {
+    totalFees: number;
+    paidFees: number;
+    pendingFees: number;
+    nextDueDate: string | null;
+    status: FeeStatus;
+  };
+}
+
+export interface ParentDashboardResponse {
+  children: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+    branchName: string;
+    courseName: string;
+    className: string;
+    batchName: string;
+    totalFees: number;
+    paidFees: number;
+    pendingFees: number;
+  }[];
+  activeChild: StudentPortalData | null;
+}
+
+export interface GatewayTransactionItem {
+  id: string;
+  studentId: string;
+  feeAssignmentId: string | null;
+  gatewayOrderId: string;
+  gatewayPaymentId: string | null;
+  amount: number | string;
+  status: PaymentRecordStatus;
+  methodDetail: string | null;
+  failureReason: string | null;
+  createdAt: string;
+  verifiedAt: string | null;
+  cancelledAt: string | null;
+  student?: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+    batch?: { name: string };
+    academicYear?: { name: string };
+  };
+  feePayment?: {
+    id: string;
+    receipt?: ReceiptItem | null;
+  } | null;
+}
+
+export interface RazorpayOrderResponse {
+  idempotentReplay?: boolean;
+  transactionId: string;
+  orderId: string;
+  amountPaise: number;
+  amountInr: number;
+  currency: string;
+  keyId: string;
+  mode: 'test' | 'live';
+  gatewayMode: 'razorpay_api' | 'sandbox_simulation';
+  status: PaymentRecordStatus;
+  qrPayload?: string | null;
+  qrDataUrl?: string | null;
+  hostedCheckoutUrl?: string;
+  studentName: string;
+  studentCode: string;
+  studentEmail?: string | null;
+  studentMobile?: string | null;
+  batchName: string;
+  courseName: string;
+  academicYear: string;
+  totalFees: number;
+  previouslyPaid: number;
+  pendingFees: number;
+  receipt?: ReceiptItem | null;
+  testSimulation?: {
+    simulatedPaymentId: string;
+    simulatedSignature: string;
   };
 }

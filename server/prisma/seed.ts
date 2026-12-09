@@ -1,5 +1,6 @@
 import { PrismaClient, RoleType, Gender, FeeFrequency, FeeType, FeeStatus, PaymentMethod, PaymentRecordStatus, NotificationType } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { resetDemoPaymentStudent } from '../src/scripts/seedDemoPaymentStudent.js';
 
 const prisma = new PrismaClient();
 
@@ -1187,6 +1188,11 @@ async function main() {
       },
     ],
   });
+
+  // Isolated Razorpay Test Student (local dev/test only)
+  if (process.env.NODE_ENV !== 'production') {
+    await resetDemoPaymentStudent(prisma);
+  }
 
   console.log('Seed completed successfully.');
 }

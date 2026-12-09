@@ -1,5 +1,8 @@
-import { NotificationType, PaymentMethod, PaymentRecordStatus, RoleType } from '@prisma/client';
+import crypto from 'crypto';
+import { NotificationType, PaymentMethod, PaymentRecordStatus, Prisma, RoleType } from '@prisma/client';
+import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { canAccessStudent, requirePermission, requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
@@ -8,14 +11,23 @@ import { recordAuditLog } from '../services/auditLog.js';
 import { recalculateAssignmentTx, roundMoney } from '../services/feeCalculator.js';
 import { notifyStudentAndParents } from '../services/notificationService.js';
 import {
-  createRazorpayOrder,
   generateRazorpaySignature,
-  verifyRazorpaySignature,
+  generateRazorpayWebhookSignature,
   verifyRazorpayWebhookSignature,
 } from '../services/razorpayService.js';
+import {
+  createServerRazorpayOrder,
+  finalizeVerifiedRazorpayTx,
+  getAndSyncOrderStatus,
+  markRazorpayOrderCancelled,
+  markRazorpayOrderFailed,
+  PaymentWorkflowError,
+  verifyAndFinalizeCheckoutCallback,
+} from '../services/razorpayWorkflow.js';
 import { nextReceiptNumber } from '../services/sequenceService.js';
 import { createRouter } from '../utils/createRouter.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
+import { renderHostedRazorpayCheckoutPage } from '../views/hostedCheckout.js';
 
 const router = createRouter();
 
@@ -46,7 +58,9 @@ const refundSchema = z.object({
 const razorpayOrderSchema = z.object({
   studentId: z.string().min(1),
   feeAssignmentId: z.string().min(1),
-  amount: z.coerce.number().positive(),
+  paymentOption: z.enum(['FULL', 'PARTIAL']).optional(),
+  amount: z.coerce.number().positive().optional(),
+  preferredMethod: z.string().max(60).optional(),
   idempotencyKey: z.string().min(8).max(120).optional(),
 });
 
@@ -54,7 +68,26 @@ const razorpayVerifySchema = z.object({
   orderId: z.string().min(1),
   paymentId: z.string().min(1),
   signature: z.string().min(1),
-  methodDetail: z.string().optional(),
+  methodDetail: z.string().max(80).optional(),
+});
+
+const razorpayCancelSchema = z.object({
+  orderId: z.string().min(1),
+  reason: z.string().max(240).optional(),
+});
+
+const razorpayFailSchema = z.object({
+  orderId: z.string().min(1),
+  paymentId: z.string().max(120).optional(),
+  reason: z.string().max(240).optional(),
+});
+
+const razorpayTestSimSchema = z.object({
+  orderId: z.string().min(1),
+  scenario: z.enum(['success', 'fail', 'delayed_webhook', 'duplicate_callback']),
+  methodDetail: z.string().max(80).optional(),
+  delayMs: z.coerce.number().int().min(500).max(15000).optional(),
+  failureReason: z.string().max(240).optional(),
 });
 
 router.get('/', authenticate, async (req, res) => {
@@ -118,6 +151,59 @@ router.get('/', authenticate, async (req, res) => {
   });
 
   res.json(payments);
+});
+
+router.get('/transactions', authenticate, async (req, res) => {
+  const { branchId, status, studentId } = req.query as Record<string, string | undefined>;
+  const where: Record<string, unknown> = {};
+
+  if (req.user!.roleType === RoleType.STUDENT) {
+    where.studentId = req.user!.studentId;
+  } else if (req.user!.roleType === RoleType.PARENT) {
+    where.studentId =
+      studentId && req.user!.linkedStudentIds.includes(studentId)
+        ? studentId
+        : { in: req.user!.linkedStudentIds };
+  } else if (req.user!.roleType === RoleType.TEACHER && !req.user!.permissions.canCollectFees && !req.user!.permissions.canViewReports) {
+    res.status(403).json({ error: 'Teachers do not have access to gateway transaction logs' });
+    return;
+  } else if (
+    req.user!.roleType === RoleType.STAFF &&
+    !req.user!.permissions.canCollectFees &&
+    !req.user!.permissions.canViewReports &&
+    !req.user!.permissions.canIssueReceipts
+  ) {
+    res.status(403).json({ error: 'You do not have permission to view gateway transactions' });
+    return;
+  } else {
+    const scopedBranchId = resolveBranchFilter(req.user!, branchId);
+    if (scopedBranchId) where.branchId = scopedBranchId;
+    if (studentId) where.studentId = studentId;
+  }
+
+  if (status && status !== 'ALL') where.status = status;
+
+  const txs = await prisma.paymentTransaction.findMany({
+    where,
+    orderBy: { createdAt: 'desc' },
+    take: 80,
+    include: {
+      student: {
+        select: {
+          id: true,
+          studentCode: true,
+          fullName: true,
+          batch: { select: { name: true } },
+          academicYear: { select: { name: true } },
+        },
+      },
+      feePayment: {
+        include: { receipt: true },
+      },
+    },
+  });
+
+  res.json(txs);
 });
 
 router.post(
@@ -420,6 +506,27 @@ router.post(
   }
 );
 
+function signHostedCheckoutToken(params: { orderId: string; userId: string; studentId: string }) {
+  return jwt.sign(
+    { scope: 'HOSTED_CHECKOUT', orderId: params.orderId, userId: params.userId, studentId: params.studentId },
+    env.jwtSecret,
+    { expiresIn: '30m' }
+  );
+}
+
+function verifyHostedCheckoutToken(token: string, expectedOrderId: string) {
+  const payload = jwt.verify(token, env.jwtSecret) as {
+    scope?: string;
+    orderId?: string;
+    userId?: string;
+    studentId?: string;
+  };
+  if (payload.scope !== 'HOSTED_CHECKOUT' || payload.orderId !== expectedOrderId || !payload.userId) {
+    throw new PaymentWorkflowError(401, 'INVALID_CHECKOUT_TOKEN', 'Invalid or expired checkout session token');
+  }
+  return payload as { scope: 'HOSTED_CHECKOUT'; orderId: string; userId: string; studentId: string };
+}
+
 router.post(
   '/razorpay/order',
   authenticate,
@@ -439,95 +546,36 @@ router.post(
       return;
     }
 
-    if (body.idempotencyKey) {
-      const existingOrder = await prisma.paymentTransaction.findUnique({
-        where: { idempotencyKey: body.idempotencyKey },
-        include: { student: true },
+    try {
+      const result = await createServerRazorpayOrder({
+        studentId: body.studentId,
+        feeAssignmentId: body.feeAssignmentId,
+        paymentOption: body.paymentOption,
+        requestedAmount: body.amount,
+        preferredMethod: body.preferredMethod,
+        idempotencyKey: body.idempotencyKey,
+        initiatedByUserId: req.user!.id,
+        initiatorName: req.user!.fullName,
+        ipAddress: req.ip,
       });
-      if (existingOrder) {
-        res.status(200).json({
-          idempotentReplay: true,
-          transactionId: existingOrder.id,
-          orderId: existingOrder.gatewayOrderId,
-          amountPaise: Math.round(Number(existingOrder.amount) * 100),
-          amountInr: Number(existingOrder.amount),
-          currency: existingOrder.currency,
-          status: existingOrder.status,
-          studentName: existingOrder.student.fullName,
-          studentEmail: existingOrder.student.email,
-          studentMobile: existingOrder.student.mobile,
-        });
+
+      const hostedCheckoutToken = signHostedCheckoutToken({
+        orderId: result.orderId,
+        userId: req.user!.id,
+        studentId: body.studentId,
+      });
+
+      res.status(result.idempotentReplay ? 200 : 201).json({
+        ...result,
+        hostedCheckoutUrl: `/api/payments/razorpay/hosted-checkout/${encodeURIComponent(result.orderId)}?token=${encodeURIComponent(hostedCheckoutToken)}`,
+      });
+    } catch (err) {
+      if (err instanceof PaymentWorkflowError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
         return;
       }
+      throw err;
     }
-
-    const assignment = await prisma.studentFeeAssignment.findUnique({
-      where: { id: body.feeAssignmentId },
-      include: { student: true },
-    });
-
-    if (!assignment || assignment.studentId !== body.studentId) {
-      res.status(404).json({ error: 'Fee assignment not found' });
-      return;
-    }
-
-    const remaining = Number(assignment.remainingAmount);
-    if (remaining <= 0) {
-      res.status(400).json({ error: 'No pending fee balance remaining' });
-      return;
-    }
-    if (body.amount > remaining) {
-      res.status(400).json({ error: `Requested amount exceeds pending balance of INR ${remaining}` });
-      return;
-    }
-
-    const order = await createRazorpayOrder({
-      amountInr: body.amount,
-      receiptRef: `rcpt_${assignment.student.studentCode}_${Date.now()}`,
-      notes: {
-        studentId: assignment.studentId,
-        feeAssignmentId: assignment.id,
-      },
-    });
-
-    const txRecord = await prisma.paymentTransaction.create({
-      data: {
-        studentId: assignment.studentId,
-        feeAssignmentId: assignment.id,
-        branchId: assignment.student.branchId,
-        gateway: 'RAZORPAY',
-        gatewayOrderId: order.orderId,
-        idempotencyKey: body.idempotencyKey ?? null,
-        amount: roundMoney(body.amount),
-        currency: order.currency,
-        status: PaymentRecordStatus.PENDING_VERIFICATION,
-      },
-    });
-
-    const testSignatureHint =
-      order.mode === 'test'
-        ? (() => {
-            const testPayId = `pay_test_${order.orderId.replace('order_test_', '')}`;
-            return {
-              simulatedPaymentId: testPayId,
-              simulatedSignature: generateRazorpaySignature(order.orderId, testPayId),
-            };
-          })()
-        : undefined;
-
-    res.status(201).json({
-      transactionId: txRecord.id,
-      orderId: order.orderId,
-      amountPaise: order.amountPaise,
-      amountInr: body.amount,
-      currency: order.currency,
-      keyId: order.keyId,
-      mode: order.mode,
-      studentName: assignment.student.fullName,
-      studentEmail: assignment.student.email,
-      studentMobile: assignment.student.mobile,
-      testSimulation: testSignatureHint,
-    });
   }
 );
 
@@ -535,11 +583,7 @@ router.get('/razorpay/order/:orderId/status', authenticate, async (req, res) => 
   const orderId = String(req.params.orderId);
   const txRecord = await prisma.paymentTransaction.findUnique({
     where: { gatewayOrderId: orderId },
-    include: {
-      feePayment: {
-        include: { receipt: true },
-      },
-    },
+    select: { studentId: true },
   });
 
   if (!txRecord) {
@@ -553,157 +597,9 @@ router.get('/razorpay/order/:orderId/status', authenticate, async (req, res) => 
     return;
   }
 
-  res.json({
-    orderId: txRecord.gatewayOrderId,
-    paymentId: txRecord.gatewayPaymentId,
-    amount: Number(txRecord.amount),
-    status: txRecord.status,
-    failureReason: txRecord.failureReason,
-    verifiedAt: txRecord.verifiedAt,
-    receipt: txRecord.feePayment?.receipt ?? null,
-  });
+  const statusPayload = await getAndSyncOrderStatus(orderId);
+  res.json(statusPayload);
 });
-
-async function finalizeVerifiedRazorpayTx(params: {
-  orderId: string;
-  paymentId: string;
-  signature: string;
-  methodDetail?: string;
-  recordedByUserId?: string;
-  recordedByName: string;
-  ipAddress?: string;
-}) {
-  return prisma.$transaction(async (tx) => {
-    const gatewayTx = await tx.paymentTransaction.findUnique({
-      where: { gatewayOrderId: params.orderId },
-      include: {
-        student: {
-          include: { course: true, academicClass: true, batch: true },
-        },
-      },
-    });
-
-    if (!gatewayTx) {
-      throw new Error('ORDER_NOT_FOUND');
-    }
-
-    if (gatewayTx.status === PaymentRecordStatus.VERIFIED && gatewayTx.feePaymentId) {
-      const existingReceipt = await tx.receipt.findUnique({
-        where: { feePaymentId: gatewayTx.feePaymentId },
-      });
-      return { alreadyProcessed: true, receipt: existingReceipt, transaction: gatewayTx };
-    }
-
-    const existingPayId = await tx.paymentTransaction.findUnique({
-      where: { gatewayPaymentId: params.paymentId },
-    });
-    if (existingPayId && existingPayId.id !== gatewayTx.id) {
-      throw new Error('DUPLICATE_PAYMENT_ID');
-    }
-
-    if (!gatewayTx.feeAssignmentId) {
-      throw new Error('MISSING_ASSIGNMENT');
-    }
-
-    const assignmentBefore = await tx.studentFeeAssignment.findUniqueOrThrow({
-      where: { id: gatewayTx.feeAssignmentId },
-    });
-    const previousBalance = Number(assignmentBefore.remainingAmount);
-    const previouslyPaid = Number(assignmentBefore.paidAmount);
-
-    const feePayment = await tx.feePayment.create({
-      data: {
-        studentId: gatewayTx.studentId,
-        feeAssignmentId: gatewayTx.feeAssignmentId,
-        branchId: gatewayTx.branchId,
-        amount: gatewayTx.amount,
-        paymentDate: new Date(),
-        paymentMethod: PaymentMethod.ONLINE_GATEWAY,
-        referenceNumber: params.paymentId,
-        idempotencyKey: `rzp:${params.paymentId}`,
-        status: PaymentRecordStatus.VERIFIED,
-        notes: `Razorpay Verified (${params.methodDetail || 'Online Gateway'})`,
-        recordedByUserId: params.recordedByUserId ?? null,
-      },
-    });
-
-    const updatedTx = await tx.paymentTransaction.update({
-      where: { id: gatewayTx.id },
-      data: {
-        feePaymentId: feePayment.id,
-        gatewayPaymentId: params.paymentId,
-        gatewaySignature: params.signature,
-        methodDetail: params.methodDetail || 'Online Gateway',
-        status: PaymentRecordStatus.VERIFIED,
-        failureReason: null,
-        verifiedAt: new Date(),
-      },
-    });
-
-    const updatedAssignment = await recalculateAssignmentTx(tx, gatewayTx.feeAssignmentId);
-    const receiptNumber = await nextReceiptNumber(tx);
-    const amountNum = Number(gatewayTx.amount);
-
-    const receipt = await tx.receipt.create({
-      data: {
-        receiptNumber,
-        feePaymentId: feePayment.id,
-        studentId: gatewayTx.studentId,
-        branchId: gatewayTx.branchId,
-        studentName: gatewayTx.student.fullName,
-        studentCode: gatewayTx.student.studentCode,
-        className: gatewayTx.student.academicClass.name,
-        courseName: gatewayTx.student.course.name,
-        batchName: gatewayTx.student.batch.name,
-        totalCourseFees: Number(assignmentBefore.totalPayable),
-        previouslyPaid,
-        amountPaid: amountNum,
-        amountInWords: amountToIndianWords(amountNum),
-        paymentMethod: PaymentMethod.ONLINE_GATEWAY,
-        previousBalance,
-        remainingBalance: Number(updatedAssignment.remainingAmount),
-        transactionRef: params.paymentId,
-        paymentDate: new Date(),
-        issuedBy: params.recordedByName,
-      },
-    });
-
-    await notifyStudentAndParents(
-      {
-        studentId: gatewayTx.studentId,
-        type: NotificationType.PAYMENT_SUCCESS,
-        title: 'Online Payment Confirmed',
-        message: `Online payment of INR ${amountNum.toLocaleString('en-IN')} verified. Official receipt ${receiptNumber} is ready.`,
-        dedupeKeyBase: `pay:${feePayment.id}`,
-        includeAdmins: true,
-        metadata: { receiptId: receipt.id, receiptNumber },
-      },
-      tx
-    );
-
-    await recordAuditLog(
-      {
-        userId: params.recordedByUserId ?? null,
-        userName: params.recordedByName,
-        branchId: gatewayTx.branchId,
-        action: 'RAZORPAY_PAYMENT_VERIFIED',
-        entityType: 'PaymentTransaction',
-        entityId: updatedTx.id,
-        description: `Verified Razorpay payment ${params.paymentId} of INR ${amountNum} for ${gatewayTx.student.fullName}`,
-        ipAddress: params.ipAddress,
-      },
-      tx
-    );
-
-    return {
-      alreadyProcessed: false,
-      transaction: updatedTx,
-      payment: feePayment,
-      receipt,
-      assignment: updatedAssignment,
-    };
-  });
-}
 
 router.post(
   '/razorpay/verify',
@@ -713,19 +609,9 @@ router.post(
   async (req, res) => {
     const body = req.body as z.infer<typeof razorpayVerifySchema>;
 
-    const isValidSig = verifyRazorpaySignature({
-      orderId: body.orderId,
-      paymentId: body.paymentId,
-      signature: body.signature,
-    });
-
-    if (!isValidSig) {
-      res.status(400).json({ error: 'Payment signature verification failed. Transaction rejected.' });
-      return;
-    }
-
     const txRecord = await prisma.paymentTransaction.findUnique({
       where: { gatewayOrderId: body.orderId },
+      select: { studentId: true },
     });
     if (!txRecord) {
       res.status(404).json({ error: 'Order not found' });
@@ -739,21 +625,21 @@ router.post(
     }
 
     try {
-      const settled = await finalizeVerifiedRazorpayTx({
+      const settled = await verifyAndFinalizeCheckoutCallback({
         orderId: body.orderId,
         paymentId: body.paymentId,
         signature: body.signature,
         methodDetail: body.methodDetail,
         recordedByUserId: req.user!.id,
         recordedByName: req.user!.fullName,
+        verificationSource: 'CHECKOUT_CALLBACK',
         ipAddress: req.ip,
       });
 
-      res.json({ verified: true, ...settled });
+      res.json(settled);
     } catch (err) {
-      const msg = (err as Error).message;
-      if (msg === 'DUPLICATE_PAYMENT_ID') {
-        res.status(409).json({ error: 'Duplicate payment reference detected' });
+      if (err instanceof PaymentWorkflowError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
         return;
       }
       throw err;
@@ -761,76 +647,284 @@ router.post(
   }
 );
 
-router.post('/razorpay/webhook', async (req, res) => {
-  const sig = req.headers['x-razorpay-signature'] as string | undefined;
-  const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody || JSON.stringify(req.body);
+router.post(
+  '/razorpay/cancel',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN, RoleType.STAFF, RoleType.STUDENT, RoleType.PARENT),
+  validateBody(razorpayCancelSchema),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof razorpayCancelSchema>;
+    const txRecord = await prisma.paymentTransaction.findUnique({
+      where: { gatewayOrderId: body.orderId },
+      select: { studentId: true },
+    });
+    if (!txRecord) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const allowed = await canAccessStudent(req.user!, txRecord.studentId);
+    if (!allowed) {
+      res.status(403).json({ error: 'Access denied for this payment order' });
+      return;
+    }
 
-  if (!sig || !verifyRazorpayWebhookSignature(rawBody, sig)) {
-    res.status(400).json({ error: 'Invalid Razorpay webhook signature' });
+    const outcome = await markRazorpayOrderCancelled({
+      orderId: body.orderId,
+      reason: body.reason,
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      ipAddress: req.ip,
+    });
+    res.json({
+      cancelled: !outcome.alreadyVerified,
+      alreadyVerified: outcome.alreadyVerified,
+      status: outcome.transaction.status,
+    });
+  }
+);
+
+router.post(
+  '/razorpay/fail',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN, RoleType.STAFF, RoleType.STUDENT, RoleType.PARENT),
+  validateBody(razorpayFailSchema),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof razorpayFailSchema>;
+    const txRecord = await prisma.paymentTransaction.findUnique({
+      where: { gatewayOrderId: body.orderId },
+      select: { studentId: true },
+    });
+    if (!txRecord) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const allowed = await canAccessStudent(req.user!, txRecord.studentId);
+    if (!allowed) {
+      res.status(403).json({ error: 'Access denied for this payment order' });
+      return;
+    }
+
+    const outcome = await markRazorpayOrderFailed({
+      orderId: body.orderId,
+      paymentId: body.paymentId,
+      reason: body.reason,
+      ipAddress: req.ip,
+    });
+    res.json({
+      failed: !outcome.alreadyVerified,
+      alreadyVerified: outcome.alreadyVerified,
+      status: outcome.transaction.status,
+    });
+  }
+);
+
+router.get('/razorpay/hosted-checkout/:orderId', async (req, res) => {
+  const orderId = String(req.params.orderId);
+  const token = String(req.query.token || '');
+  const returnUrl = req.query.returnUrl ? String(req.query.returnUrl) : '';
+
+  try {
+    verifyHostedCheckoutToken(token, orderId);
+  } catch {
+    res.status(401).send('Invalid or expired checkout session.');
     return;
   }
 
-  const event = req.body as {
-    event?: string;
-    payload?: {
-      payment?: {
-        entity?: {
-          id?: string;
-          order_id?: string;
-          method?: string;
-          error_description?: string;
-          error_reason?: string;
-        };
+  const txRecord = await prisma.paymentTransaction.findUnique({
+    where: { gatewayOrderId: orderId },
+    include: { student: { include: { batch: true, academicYear: true } } },
+  });
+  if (!txRecord) {
+    res.status(404).send('Order not found.');
+    return;
+  }
+
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self' https://checkout.razorpay.com https://api.razorpay.com 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com;"
+  );
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(
+    renderHostedRazorpayCheckoutPage({
+      orderId: txRecord.gatewayOrderId,
+      keyId: env.razorpayKeyId,
+      amountPaise: Math.round(Number(txRecord.amount) * 100),
+      amountInr: Number(txRecord.amount),
+      currency: txRecord.currency,
+      studentName: txRecord.student.fullName,
+      studentCode: txRecord.student.studentCode,
+      batchName: txRecord.student.batch.name,
+      academicYear: txRecord.student.academicYear.name,
+      email: txRecord.student.email,
+      mobile: txRecord.student.mobile,
+      checkoutToken: token,
+      returnUrl,
+    })
+  );
+});
+
+router.post('/razorpay/hosted-verify', validateBody(razorpayVerifySchema), async (req, res) => {
+  const body = req.body as z.infer<typeof razorpayVerifySchema>;
+  const token = String(req.headers['x-checkout-token'] || '');
+  try {
+    const claims = verifyHostedCheckoutToken(token, body.orderId);
+    const user = await prisma.user.findUnique({ where: { id: claims.userId }, select: { fullName: true } });
+    const settled = await verifyAndFinalizeCheckoutCallback({
+      orderId: body.orderId,
+      paymentId: body.paymentId,
+      signature: body.signature,
+      methodDetail: body.methodDetail || 'Razorpay Web Checkout',
+      recordedByUserId: claims.userId,
+      recordedByName: user?.fullName || 'Razorpay Checkout',
+      verificationSource: 'CHECKOUT_CALLBACK',
+      ipAddress: req.ip,
+    });
+    res.json(settled);
+  } catch (err) {
+    if (err instanceof PaymentWorkflowError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(401).json({ error: 'Unauthorized checkout session' });
+  }
+});
+
+router.post('/razorpay/hosted-cancel', validateBody(razorpayCancelSchema), async (req, res) => {
+  const body = req.body as z.infer<typeof razorpayCancelSchema>;
+  const token = String(req.headers['x-checkout-token'] || '');
+  try {
+    const claims = verifyHostedCheckoutToken(token, body.orderId);
+    const outcome = await markRazorpayOrderCancelled({
+      orderId: body.orderId,
+      reason: body.reason,
+      userId: claims.userId,
+      ipAddress: req.ip,
+    });
+    res.json({ cancelled: !outcome.alreadyVerified, status: outcome.transaction.status });
+  } catch {
+    res.status(401).json({ error: 'Unauthorized checkout session' });
+  }
+});
+
+router.post('/razorpay/hosted-fail', validateBody(razorpayFailSchema), async (req, res) => {
+  const body = req.body as z.infer<typeof razorpayFailSchema>;
+  const token = String(req.headers['x-checkout-token'] || '');
+  try {
+    verifyHostedCheckoutToken(token, body.orderId);
+    const outcome = await markRazorpayOrderFailed({
+      orderId: body.orderId,
+      paymentId: body.paymentId,
+      reason: body.reason,
+      ipAddress: req.ip,
+    });
+    res.json({ failed: !outcome.alreadyVerified, status: outcome.transaction.status });
+  } catch {
+    res.status(401).json({ error: 'Unauthorized checkout session' });
+  }
+});
+
+interface RazorpayWebhookEventPayload {
+  event?: string;
+  payload?: {
+    order?: {
+      entity?: {
+        id?: string;
+        status?: string;
+        amount?: number;
+        amount_paid?: number;
       };
-      refund?: {
-        entity?: {
-          id?: string;
-          payment_id?: string;
-          amount?: number;
-        };
+    };
+    payment?: {
+      entity?: {
+        id?: string;
+        order_id?: string;
+        amount?: number;
+        method?: string;
+        status?: string;
+        error_description?: string;
+        error_reason?: string;
+      };
+    };
+    refund?: {
+      entity?: {
+        id?: string;
+        payment_id?: string;
+        amount?: number;
       };
     };
   };
+}
 
+export async function processRazorpayWebhookEvent(
+  event: RazorpayWebhookEventPayload,
+  signature: string,
+  ipAddress?: string
+) {
   if (event.event === 'payment.captured' && event.payload?.payment?.entity) {
     const entity = event.payload.payment.entity;
     if (entity.order_id && entity.id) {
-      await finalizeVerifiedRazorpayTx({
+      const txRow = await prisma.paymentTransaction.findUnique({
+        where: { gatewayOrderId: entity.order_id },
+        select: { amount: true },
+      });
+      if (!txRow) return { ignored: true };
+      if (entity.amount !== undefined && entity.amount !== Math.round(Number(txRow.amount) * 100)) {
+        await markRazorpayOrderFailed({
+          orderId: entity.order_id,
+          paymentId: entity.id,
+          reason: 'Webhook payment amount mismatch against server order amount',
+          rawPayload: event as unknown as Prisma.InputJsonValue,
+          ipAddress,
+        });
+        return { mismatch: true };
+      }
+
+      return finalizeVerifiedRazorpayTx({
         orderId: entity.order_id,
         paymentId: entity.id,
-        signature: sig,
+        signature,
         methodDetail: entity.method || 'Webhook Capture',
+        verificationSource: 'WEBHOOK',
         recordedByName: 'Razorpay Webhook',
-        ipAddress: req.ip,
+        rawPayload: event as unknown as Prisma.InputJsonValue,
+        ipAddress,
+      });
+    }
+  } else if (event.event === 'order.paid' && event.payload?.order?.entity) {
+    const orderEntity = event.payload.order.entity;
+    const paymentEntity = event.payload.payment?.entity;
+    if (orderEntity.id && orderEntity.status === 'paid') {
+      const txRow = await prisma.paymentTransaction.findUnique({
+        where: { gatewayOrderId: orderEntity.id },
+        select: { amount: true, gatewayPaymentId: true },
+      });
+      if (!txRow) return { ignored: true };
+      const expectedPaise = Math.round(Number(txRow.amount) * 100);
+      if (orderEntity.amount_paid !== undefined && orderEntity.amount_paid < expectedPaise) {
+        return { ignored: true };
+      }
+      const payId = paymentEntity?.id || txRow.gatewayPaymentId || `pay_order_${orderEntity.id}`;
+      return finalizeVerifiedRazorpayTx({
+        orderId: orderEntity.id,
+        paymentId: payId,
+        signature,
+        methodDetail: paymentEntity?.method || 'Order Paid Webhook',
+        verificationSource: 'WEBHOOK',
+        recordedByName: 'Razorpay Order Webhook',
+        rawPayload: event as unknown as Prisma.InputJsonValue,
+        ipAddress,
       });
     }
   } else if (event.event === 'payment.failed' && event.payload?.payment?.entity) {
     const entity = event.payload.payment.entity;
     if (entity.order_id) {
-      const gatewayTx = await prisma.paymentTransaction.findUnique({
-        where: { gatewayOrderId: entity.order_id },
-        include: { student: true },
+      return markRazorpayOrderFailed({
+        orderId: entity.order_id,
+        paymentId: entity.id,
+        reason: entity.error_description || entity.error_reason || 'Payment failed at gateway',
+        rawPayload: event as unknown as Prisma.InputJsonValue,
+        ipAddress,
       });
-      if (gatewayTx && gatewayTx.status !== PaymentRecordStatus.VERIFIED) {
-        const reason = entity.error_description || entity.error_reason || 'Payment failed at gateway';
-        await prisma.paymentTransaction.update({
-          where: { id: gatewayTx.id },
-          data: {
-            status: PaymentRecordStatus.FAILED,
-            gatewayPaymentId: entity.id ?? gatewayTx.gatewayPaymentId,
-            failureReason: reason,
-            rawPayload: req.body as object,
-          },
-        });
-        await notifyStudentAndParents({
-          studentId: gatewayTx.studentId,
-          type: NotificationType.PAYMENT_FAILED,
-          title: `Online Payment Failed — ${gatewayTx.student.fullName}`,
-          message: `Online fee payment of INR ${Number(gatewayTx.amount).toLocaleString('en-IN')} failed (${reason}). You may retry safely.`,
-          dedupeKeyBase: `payfail:${gatewayTx.id}:${entity.id || 'failed'}`,
-          includeAdmins: true,
-        });
-      }
     }
   } else if (
     (event.event === 'refund.processed' || event.event === 'refund.created') &&
@@ -878,6 +972,151 @@ router.post('/razorpay/webhook', async (req, res) => {
       }
     }
   }
+  return { status: 'ok' };
+}
+
+router.post(
+  '/razorpay/test/simulate',
+  authenticate,
+  validateBody(razorpayTestSimSchema),
+  async (req, res) => {
+    if (env.razorpayMode !== 'test' || env.nodeEnv === 'production') {
+      res.status(403).json({ error: 'Razorpay test simulation is strictly disabled outside test mode.' });
+      return;
+    }
+
+    const body = req.body as z.infer<typeof razorpayTestSimSchema>;
+    const txRecord = await prisma.paymentTransaction.findUnique({
+      where: { gatewayOrderId: body.orderId },
+    });
+    if (!txRecord) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+
+    const allowed = await canAccessStudent(req.user!, txRecord.studentId);
+    if (!allowed) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    const amountPaise = Math.round(Number(txRecord.amount) * 100);
+    const simPayId = `pay_sim_${crypto.randomBytes(6).toString('hex')}`;
+    const simSig = generateRazorpaySignature(body.orderId, simPayId);
+
+    if (body.scenario === 'success') {
+      const settled = await verifyAndFinalizeCheckoutCallback({
+        orderId: body.orderId,
+        paymentId: simPayId,
+        signature: simSig,
+        methodDetail: body.methodDetail || 'UPI (Test Mode)',
+        recordedByUserId: req.user!.id,
+        recordedByName: req.user!.fullName,
+        verificationSource: 'TEST_SIMULATION',
+        ipAddress: req.ip,
+      });
+      res.json(settled);
+      return;
+    }
+
+    if (body.scenario === 'duplicate_callback') {
+      const first = await verifyAndFinalizeCheckoutCallback({
+        orderId: body.orderId,
+        paymentId: simPayId,
+        signature: simSig,
+        methodDetail: body.methodDetail || 'UPI (Duplicate Callback Test)',
+        recordedByUserId: req.user!.id,
+        recordedByName: req.user!.fullName,
+        verificationSource: 'TEST_SIMULATION',
+        ipAddress: req.ip,
+      });
+      const second = await verifyAndFinalizeCheckoutCallback({
+        orderId: body.orderId,
+        paymentId: simPayId,
+        signature: simSig,
+        methodDetail: body.methodDetail || 'UPI (Duplicate Callback Test)',
+        recordedByUserId: req.user!.id,
+        recordedByName: req.user!.fullName,
+        verificationSource: 'TEST_SIMULATION',
+        ipAddress: req.ip,
+      });
+      res.json({ first, second, idempotentProtected: Boolean(second.alreadyProcessed) });
+      return;
+    }
+
+    if (body.scenario === 'fail') {
+      const failPayload: RazorpayWebhookEventPayload = {
+        event: 'payment.failed',
+        payload: {
+          payment: {
+            entity: {
+              id: simPayId,
+              order_id: body.orderId,
+              amount: amountPaise,
+              method: body.methodDetail || 'upi',
+              status: 'failed',
+              error_reason: 'payment_declined_by_bank',
+              error_description: body.failureReason || 'Simulated bank/UPI failure in Razorpay Test Mode',
+            },
+          },
+        },
+      };
+      const raw = JSON.stringify(failPayload);
+      const webhookSig = generateRazorpayWebhookSignature(raw);
+      if (!verifyRazorpayWebhookSignature(raw, webhookSig)) {
+        res.status(500).json({ error: 'Internal webhook signature check failed' });
+        return;
+      }
+      const outcome = await processRazorpayWebhookEvent(failPayload, webhookSig, req.ip);
+      res.json({ simulated: 'fail', status: 'FAILED', outcome });
+      return;
+    }
+
+    // delayed_webhook
+    const delayMs = body.delayMs ?? 4000;
+    const delayedPayload: RazorpayWebhookEventPayload = {
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: simPayId,
+            order_id: body.orderId,
+            amount: amountPaise,
+            method: body.methodDetail || 'UPI (Delayed Webhook)',
+            status: 'captured',
+          },
+        },
+      },
+    };
+    const raw = JSON.stringify(delayedPayload);
+    const webhookSig = generateRazorpayWebhookSignature(raw);
+
+    setTimeout(() => {
+      if (verifyRazorpayWebhookSignature(raw, webhookSig)) {
+        void processRazorpayWebhookEvent(delayedPayload, webhookSig, req.ip).catch(() => undefined);
+      }
+    }, delayMs);
+
+    res.status(202).json({
+      scheduled: true,
+      delayMs,
+      orderId: body.orderId,
+      message: `Signed payment.captured webhook scheduled in ${delayMs}ms`,
+    });
+  }
+);
+
+router.post('/razorpay/webhook', async (req, res) => {
+  const sig = req.headers['x-razorpay-signature'] as string | undefined;
+  const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody || JSON.stringify(req.body);
+
+  if (!sig || !verifyRazorpayWebhookSignature(rawBody, sig)) {
+    res.status(400).json({ error: 'Invalid Razorpay webhook signature' });
+    return;
+  }
+
+  const event = req.body as RazorpayWebhookEventPayload;
+  await processRazorpayWebhookEvent(event, sig, req.ip);
 
   res.json({ status: 'ok' });
 });

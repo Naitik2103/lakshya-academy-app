@@ -2,10 +2,13 @@ import React from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuthStore } from '@/store/authStore';
 import { colors } from '@/theme/tokens';
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
+  const user = useAuthStore((s) => s.user);
+  const isStudentOrParent = user?.roleType === 'STUDENT' || user?.roleType === 'PARENT';
 
   return (
     <Tabs
@@ -45,6 +48,7 @@ export default function TabsLayout() {
         name="students"
         options={{
           title: 'Students',
+          href: isStudentOrParent ? null : undefined,
           tabBarIcon: ({ focused }) => (
             <Ionicons
               name={focused ? 'people' : 'people-outline'}
@@ -57,7 +61,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="fees"
         options={{
-          title: 'Fees',
+          title: isStudentOrParent ? 'Pay & Receipts' : 'Fees',
           tabBarIcon: ({ focused }) => (
             <Ionicons
               name={focused ? 'wallet' : 'wallet-outline'}
@@ -71,6 +75,7 @@ export default function TabsLayout() {
         name="batches"
         options={{
           title: 'Batches',
+          href: isStudentOrParent ? null : undefined,
           tabBarIcon: ({ focused }) => (
             <Ionicons
               name={focused ? 'layers' : 'layers-outline'}

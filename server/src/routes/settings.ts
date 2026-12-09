@@ -6,6 +6,7 @@ import { authenticate } from '../middleware/auth.js';
 import { requireRoles } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
+import { getRazorpayRuntimeInfo } from '../services/razorpayService.js';
 import { createRouter } from '../utils/createRouter.js';
 
 const router = createRouter();
@@ -14,7 +15,7 @@ const settingsSchema = z.object({
   academyName: z.string().min(2).optional(),
   tagline: z.string().optional(),
   logoUrl: z.string().nullable().optional(),
-  email: z.string().email().optional(),
+  email: z.union([z.string().email(), z.literal('')]).optional(),
   phone: z.string().optional(),
   website: z.string().optional(),
   address: z.string().optional(),
@@ -50,18 +51,26 @@ router.get('/', authenticate, async (_req, res) => {
     }),
   ]);
 
+  let razorpayInfo: { mode: 'test' | 'live'; gatewayMode: string; hasRealCredentials: boolean } = {
+    mode: env.razorpayMode,
+    gatewayMode: 'sandbox_simulation',
+    hasRealCredentials: false,
+  };
+  try {
+    razorpayInfo = getRazorpayRuntimeInfo();
+  } catch {
+    // Keep safe degraded indicator if misconfigured
+  }
+
   res.json({
     settings,
     academicYears,
     roles,
     integrations: {
       googleSignInConfigured: env.googleClientIds.length > 0,
-      razorpayMode: env.razorpayMode,
-      razorpayConfigured:
-        env.razorpayMode === 'live' &&
-        Boolean(env.razorpayKeyId) &&
-        !env.razorpayKeyId.includes('demo') &&
-        Boolean(env.razorpayKeySecret),
+      razorpayMode: razorpayInfo.mode,
+      razorpayGatewayMode: razorpayInfo.gatewayMode,
+      razorpayConfigured: razorpayInfo.hasRealCredentials,
       pushNotificationsConfigured: true,
     },
   });

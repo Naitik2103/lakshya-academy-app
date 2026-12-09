@@ -7,11 +7,12 @@ export async function downloadBackendFileToCache(params: {
   path: string;
   queryParams?: Record<string, string | number | boolean | undefined>;
   filename: string;
+  headers?: Record<string, string>;
 }): Promise<string> {
   const url = buildApiUrl(params.path, params.queryParams);
   const destFile = new File(Paths.cache, params.filename);
   const downloaded = await File.downloadFileAsync(url, destFile, {
-    headers: getAuthHeaders(),
+    headers: params.headers ?? getAuthHeaders(),
     idempotent: true,
   });
   return downloaded.uri;
@@ -23,11 +24,12 @@ export async function downloadAndShareBackendFile(params: {
   filename: string;
   mimeType: string;
   dialogTitle?: string;
+  headers?: Record<string, string>;
 }): Promise<string> {
   const url = buildApiUrl(params.path, params.queryParams);
   if (Platform.OS === 'web') {
     const response = await fetch(url, {
-      headers: getAuthHeaders(),
+      headers: params.headers ?? getAuthHeaders(),
     });
     if (!response.ok) {
       throw new Error(`Download failed (${response.status})`);
@@ -48,6 +50,7 @@ export async function downloadAndShareBackendFile(params: {
     path: params.path,
     queryParams: params.queryParams,
     filename: params.filename,
+    headers: params.headers,
   });
 
   const canShare = await Sharing.isAvailableAsync();

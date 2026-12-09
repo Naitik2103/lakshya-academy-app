@@ -4,15 +4,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import {
   Alert,
+  Image,
   Modal,
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { ApiError, apiRequest } from '@/api/client';
+import { API_BASE_URL, ApiError, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { FormField } from '@/components/ui/FormField';
@@ -31,6 +33,14 @@ export default function StudentProfileScreen() {
   const queryClient = useQueryClient();
   const { hasPermission } = useAuthStore();
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [creatingLink, setCreatingLink] = useState(false);
+  const [linkModalData, setLinkModalData] = useState<{
+    token: string;
+    portalUrl: string;
+    deepLinkUrl: string;
+    qrDataUrl: string | null;
+    communicationMessage: string;
+  } | null>(null);
 
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [selectedStatus, setSelectedStatus] = useState<StudentStatus>('ACTIVE');
@@ -175,17 +185,65 @@ export default function StudentProfileScreen() {
           </View>
 
           {hasPermission('canCollectFees') && totalRemaining > 0 ? (
-            <Button
-              title="Collect Fee Payment"
-              icon={<Ionicons name="cash-outline" size={18} color={colors.white} />}
-              onPress={() =>
-                router.push({
-                  pathname: '/(tabs)/fees/collect',
-                  params: { studentId: s.id },
-                })
-              }
-              style={{ marginTop: 14 }}
-            />
+            <View style={{ gap: 10, marginTop: 14 }}>
+              <Button
+                title="Collect Fee Payment"
+                icon={<Ionicons name="cash-outline" size={18} color={colors.white} />}
+                onPress={() =>
+                  router.push({
+                    pathname: '/(tabs)/fees/collect',
+                    params: { studentId: s.id },
+                  })
+                }
+              />
+              <Button
+                title="Payment Link & QR Code"
+                variant="accent"
+                compact
+                loading={creatingLink}
+                icon={<Ionicons name="qr-code-outline" size={17} color={colors.ink} />}
+                onPress={() => {
+                  const targetAssignment = s.feeAssignments.find((f) => Number(f.remainingAmount) > 0);
+                  if (!targetAssignment) return;
+                  void (async () => {
+                    try {
+                      setCreatingLink(true);
+                      const created = await apiRequest<{
+                        token: string;
+                        urlPath: string;
+                        portalUrl: string;
+                        deepLinkUrl: string;
+                        qrDataUrl: string | null;
+                        communicationMessage: string;
+                      }>('/api/payment-links', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          studentId: s.id,
+                          feeAssignmentId: targetAssignment.id,
+                          allowPartial: true,
+                          expiresInHours: 72,
+                          portalBaseUrl: API_BASE_URL,
+                        }),
+                      });
+                      setLinkModalData({
+                        token: created.token,
+                        portalUrl: created.portalUrl || `${API_BASE_URL}${created.urlPath}`,
+                        deepLinkUrl: created.deepLinkUrl,
+                        qrDataUrl: created.qrDataUrl,
+                        communicationMessage: created.communicationMessage,
+                      });
+                    } catch (err) {
+                      Alert.alert(
+                        'Payment Link Error',
+                        err instanceof ApiError ? err.message : 'Unable to create payment link'
+                      );
+                    } finally {
+                      setCreatingLink(false);
+                    }
+                  })();
+                }}
+              />
+            </View>
           ) : null}
           <Button
             title="Download Student Profile & Ledger PDF"
@@ -411,6 +469,62 @@ export default function StudentProfileScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      {/* Payment Link & QR Code Modal */}
+      <Modal
+        visible={Boolean(linkModalData)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setLinkModalData(null)}
+      >
+        <Pressable style={styles.backdrop} onPress={() => setLinkModalData(null)}>
+          <Pressable style={styles.modalCard} onPress={() => undefined}>
+            <Text style={typography.h2}>OTP Payment Link & QR</Text>
+            <Text style={styles.muted}>
+              {s.fullName} ({s.studentCode}) • Pending: {formatINR(totalRemaining)}
+            </Text>
+            {linkModalData?.qrDataUrl ? (
+              <View style={styles.linkQrWrap}>
+                <Image source={{ uri: linkModalData.qrDataUrl }} style={styles.linkQrImg} />
+                <Text style={styles.linkQrHint}>
+                  Student/parent scans QR or opens URL and verifies via OTP
+                </Text>
+              </View>
+            ) : null}
+            <View style={styles.linkUrlBox}>
+              <Text style={styles.linkUrlTxt} selectable numberOfLines={2}>
+                {linkModalData?.portalUrl}
+              </Text>
+            </View>
+            <View style={{ gap: 8, marginTop: 12 }}>
+              <Button
+                title="Share Link & Message (WhatsApp/SMS)"
+                icon={<Ionicons name="share-social-outline" size={17} color={colors.white} />}
+                onPress={() => {
+                  if (!linkModalData) return;
+                  void Share.share({
+                    message: linkModalData.communicationMessage,
+                    title: `Fee Payment Link - ${s.studentCode}`,
+                  });
+                }}
+              />
+              <Button
+                title="Preview OTP Payment Screen"
+                variant="secondary"
+                compact
+                onPress={() => {
+                  const tok = linkModalData?.token;
+                  setLinkModalData(null);
+                  if (tok) {
+                    router.push({ pathname: '/(auth)/pay-link' as never, params: { token: tok } } as never);
+                  }
+                }}
+              />
+              <Button title="Close" variant="secondary" compact onPress={() => setLinkModalData(null)} />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -489,4 +603,22 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
   },
   modalBtns: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  linkQrWrap: {
+    alignItems: 'center',
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    borderRadius: radius.md,
+    padding: 12,
+    marginTop: 12,
+  },
+  linkQrImg: { width: 175, height: 175, borderRadius: 6, backgroundColor: colors.white },
+  linkQrHint: { fontSize: 11.5, color: colors.slateMuted, textAlign: 'center', marginTop: 6 },
+  linkUrlBox: {
+    marginTop: 10,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.sm,
+    padding: 8,
+  },
+  linkUrlTxt: { fontSize: 11.5, color: colors.ink, fontWeight: '500' },
 });

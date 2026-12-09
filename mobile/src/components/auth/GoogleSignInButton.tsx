@@ -1,97 +1,146 @@
-import React, { useEffect, useRef, useState } from 'react';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import * as Google from 'expo-auth-session/providers/google';
-import * as WebBrowser from 'expo-web-browser';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import Constants from 'expo-constants';
+import { Platform, StyleSheet, Text, TurboModuleRegistry, View } from 'react-native';
+
 import { ApiError, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { colors, spacing } from '@/theme/tokens';
 import type { AuthUser } from '@/types/api';
 
-WebBrowser.maybeCompleteAuthSession();
+type GoogleSigninModule = typeof import('@react-native-google-signin/google-signin');
 
-interface ConfiguredGoogleButtonProps {
-  androidClientId?: string;
-  iosClientId?: string;
-  webClientId?: string;
+function loadGoogleSigninModule(): GoogleSigninModule | null {
+  if (Platform.OS === 'web') {
+    return null;
+  }
+
+  // Standard Expo Go binaries do not compile the native RNGoogleSignin module.
+  if (Constants.appOwnership === 'expo') {
+    return null;
+  }
+
+  if (!TurboModuleRegistry.get('RNGoogleSignin')) {
+    return null;
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('@react-native-google-signin/google-signin') as GoogleSigninModule;
+  } catch {
+    return null;
+  }
+}
+
+interface GoogleSignInSectionProps {
   onSuccess: (token: string, user: AuthUser) => Promise<void>;
   onError: (message: string) => void;
 }
 
-function ConfiguredGoogleButton({
-  androidClientId,
-  iosClientId,
-  webClientId,
+export function GoogleSignInSection({
   onSuccess,
   onError,
-}: ConfiguredGoogleButtonProps) {
+}: GoogleSignInSectionProps) {
   const [loading, setLoading] = useState(false);
   const handledTokenRef = useRef<string | null>(null);
+  const googleModule = useMemo(() => loadGoogleSigninModule(), []);
 
-  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
-    androidClientId,
-    iosClientId,
-    webClientId,
-  });
+  const webClientId =
+    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID?.trim();
 
   useEffect(() => {
-    if (!response) return;
-
-    if (response.type === 'dismiss' || response.type === 'cancel') {
-      void Promise.resolve().then(() => setLoading(false));
+    if (!googleModule || !webClientId) {
       return;
     }
 
-    if (response.type === 'error') {
-      const msg = response.error?.message || 'Google Sign-In failed.';
-      void Promise.resolve().then(() => {
-        setLoading(false);
-        onError(msg);
-      });
-      return;
-    }
-
-    if (response.type === 'success') {
-      const idToken = response.authentication?.idToken || response.params?.id_token;
-      if (!idToken || handledTokenRef.current === idToken) {
-        return;
-      }
-      handledTokenRef.current = idToken;
-
-      void (async () => {
-        try {
-          const result = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/google', {
-            method: 'POST',
-            skipAuth: true,
-            body: JSON.stringify({
-              idToken,
-              deviceInfo: `${Platform.OS} mobile app`,
-            }),
-          });
-          await onSuccess(result.token, result.user);
-        } catch (err) {
-          handledTokenRef.current = null;
-          onError(err instanceof ApiError ? err.message : 'Google Sign-In verification failed.');
-        } finally {
-          setLoading(false);
-        }
-      })();
-    }
-  }, [response, onSuccess, onError]);
+    googleModule.GoogleSignin.configure({
+      webClientId,
+      offlineAccess: false,
+    });
+  }, [googleModule, webClientId]);
 
   const handlePress = async () => {
-    onError('');
+    if (!googleModule || !webClientId) {
+      onError('Google Sign-In is unavailable in this build.');
+      return;
+    }
+
+    const { GoogleSignin, isErrorWithCode, statusCodes } = googleModule;
+
     setLoading(true);
+    onError('');
+
     try {
-      const res = await promptAsync();
-      if (res.type === 'dismiss' || res.type === 'cancel') {
-        setLoading(false);
+      await GoogleSignin.hasPlayServices({
+        showPlayServicesUpdateDialog: true,
+      });
+
+      const result = await GoogleSignin.signIn();
+
+      if (result.type !== 'success') {
+        return;
       }
-    } catch {
+
+      const tokens = await GoogleSignin.getTokens();
+      const idToken = tokens.idToken;
+
+      if (!idToken || handledTokenRef.current === idToken) {
+        if (!idToken) {
+          onError('Google did not return an ID token. Please try again.');
+        }
+        return;
+      }
+
+      handledTokenRef.current = idToken;
+
+      const response = await apiRequest<{
+        token: string;
+        user: AuthUser;
+      }>('/api/auth/google', {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          idToken,
+          deviceInfo: `${Platform.OS} mobile app`,
+        }),
+      });
+
+      await onSuccess(response.token, response.user);
+    } catch (error) {
+      handledTokenRef.current = null;
+
+      if (isErrorWithCode(error)) {
+        if (error.code === statusCodes.SIGN_IN_CANCELLED) {
+          return;
+        }
+
+        if (error.code === statusCodes.IN_PROGRESS) {
+          onError('Google Sign-In is already in progress.');
+          return;
+        }
+
+        if (error.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+          onError('Google Play Services is unavailable or needs an update.');
+          return;
+        }
+      }
+
+      onError(
+        error instanceof ApiError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : 'Google Sign-In failed. Please try again.',
+      );
+    } finally {
       setLoading(false);
-      onError('Unable to launch Google Sign-In.');
     }
   };
+
+  if (!googleModule || !webClientId) {
+    return null;
+  }
 
   return (
     <View>
@@ -104,44 +153,19 @@ function ConfiguredGoogleButton({
       <Button
         title="Continue with Google"
         variant="secondary"
-        disabled={!request}
         loading={loading}
+        disabled={loading}
         onPress={() => void handlePress()}
         style={styles.googleButton}
-        icon={<Ionicons name="logo-google" size={18} color={colors.ink} />}
+        icon={
+          <Ionicons
+            name="logo-google"
+            size={18}
+            color={colors.ink}
+          />
+        }
       />
     </View>
-  );
-}
-
-interface GoogleSignInSectionProps {
-  onSuccess: (token: string, user: AuthUser) => Promise<void>;
-  onError: (message: string) => void;
-}
-
-export function GoogleSignInSection({ onSuccess, onError }: GoogleSignInSectionProps) {
-  const androidClientId = process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID?.trim() || undefined;
-  const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID?.trim() || undefined;
-  const webClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID?.trim() || undefined;
-
-  const isConfiguredForPlatform = Platform.select({
-    android: Boolean(androidClientId && webClientId),
-    ios: Boolean(iosClientId && webClientId),
-    default: Boolean(webClientId),
-  });
-
-  if (!isConfiguredForPlatform) {
-    return null;
-  }
-
-  return (
-    <ConfiguredGoogleButton
-      androidClientId={androidClientId}
-      iosClientId={iosClientId}
-      webClientId={webClientId}
-      onSuccess={onSuccess}
-      onError={onError}
-    />
   );
 }
 
