@@ -1,12 +1,15 @@
 import { Platform } from 'react-native';
 
+const PRODUCTION_API_URL = 'https://lakshya-academy-app.onrender.com';
 const defaultLocalUrl = Platform.OS === 'android' ? 'http://10.0.2.2:5000' : 'http://localhost:5000';
+const isDevRuntime = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
+const defaultApiUrl = isDevRuntime ? defaultLocalUrl : PRODUCTION_API_URL;
 
 export const API_BASE_URL = (
   (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.hostname === 'localhost'
     ? 'http://localhost:5000'
     : process.env.EXPO_PUBLIC_API_URL?.trim()) ||
-  defaultLocalUrl
+  defaultApiUrl
 ).replace(/\/+$/, '');
 
 let authTokenGetter: () => string | null = () => null;
