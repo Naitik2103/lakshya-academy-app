@@ -74,4 +74,18 @@ export const env = {
     process.env.MSG91_VERIFY_URL || 'https://control.msg91.com/api/v5/widget/verifyAccessToken'
   ).trim(),
   msg91VerifyTimeoutMs: Number(process.env.MSG91_VERIFY_TIMEOUT_MS || 8000),
+  smtpHost: (process.env.SMTP_HOST || '').trim(),
+  smtpPort:
+    Number.isFinite(Number(process.env.SMTP_PORT)) && Number(process.env.SMTP_PORT) > 0
+      ? Number(process.env.SMTP_PORT)
+      : 587,
+  smtpSecure: (process.env.SMTP_SECURE || '').trim().toLowerCase() === 'true',
+  smtpUser: (process.env.SMTP_USER || '').trim(),
+  smtpPass: process.env.SMTP_PASS || '',
+  smtpFromName: (process.env.SMTP_FROM_NAME || 'Lakshya Academy').trim(),
+  smtpFromEmail: (process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER || '').trim(),
+  emailOtpExpiryMinutes: (() => {
+    const raw = Number(process.env.EMAIL_OTP_EXPIRY_MINUTES || 5);
+    return Number.isFinite(raw) && raw >= 1 && raw <= 30 ? Math.floor(raw) : 5;
+  })(),
 };

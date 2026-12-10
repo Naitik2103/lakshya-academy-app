@@ -39,9 +39,10 @@ interface OtpThrottleEntry {
 }
 
 const OTP_WINDOW_MS = 15 * 60 * 1000;
-const OTP_COOLDOWN_MS = 30 * 1000;
+const OTP_COOLDOWN_MS = 60 * 1000;
 const MAX_OTP_REQUESTS_PER_WINDOW = 5;
 const MAX_OTP_RESENDS_PER_WINDOW = 3;
+const MAX_THROTTLE_ENTRIES = 5000;
 const otpThrottleStore = new Map<string, OtpThrottleEntry>();
 
 export function checkOtpIdentifierRateLimit(
@@ -49,6 +50,15 @@ export function checkOtpIdentifierRateLimit(
   mode: 'request' | 'resend',
   nowMs = Date.now()
 ): { allowed: true } | { allowed: false; retryAfterSeconds: number; message: string } {
+  if (otpThrottleStore.size > MAX_THROTTLE_ENTRIES) {
+    const pruneBefore = nowMs - OTP_WINDOW_MS;
+    for (const [key, item] of otpThrottleStore.entries()) {
+      if (item.lastSentAt < pruneBefore) {
+        otpThrottleStore.delete(key);
+      }
+    }
+  }
+
   const entry = otpThrottleStore.get(canonicalIdentifier) ?? {
     requests: [],
     resends: [],

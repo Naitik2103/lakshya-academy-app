@@ -10,31 +10,23 @@ import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { FormField } from '@/components/ui/FormField';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
-import {
-  formatTargetForMsg91,
-  Msg91ClientError,
-  type OtpChannel,
-  retryMsg91Otp,
-  sendMsg91Otp,
-  verifyMsg91Otp,
-} from '@/services/msg91Otp';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 
-const identifierSchema = z.object({
-  identifier: z.string().min(3, 'Enter your registered email or mobile number'),
+const emailSchema = z.object({
+  email: z.string().trim().email('Enter a valid registered email address'),
 });
 
 const otpSchema = z.object({
   otp: z
     .string()
     .trim()
-    .regex(/^\d{4,8}$/, 'Enter the numeric verification code'),
+    .regex(/^\d{6}$/, 'Enter the 6-digit email verification code'),
 });
 
 interface InitiateResponse {
   message: string;
-  channel: OtpChannel;
   cooldownSeconds?: number;
+  expiryMinutes?: number;
 }
 
 interface VerifyOtpBackendResponse {
@@ -44,18 +36,16 @@ interface VerifyOtpBackendResponse {
 }
 
 export default function ForgotPasswordScreen() {
-  const [step, setStep] = useState<'identifier' | 'otp'>('identifier');
+  const [step, setStep] = useState<'email' | 'otp'>('email');
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const [activeIdentifier, setActiveIdentifier] = useState('');
-  const [displayTarget, setDisplayTarget] = useState('');
-  const [reqId, setReqId] = useState('');
+  const [activeEmail, setActiveEmail] = useState('');
   const [cooldown, setCooldown] = useState(0);
   const [resending, setResending] = useState(false);
 
-  const identifierForm = useForm<z.infer<typeof identifierSchema>>({
-    resolver: zodResolver(identifierSchema),
-    defaultValues: { identifier: '' },
+  const emailForm = useForm<z.infer<typeof emailSchema>>({
+    resolver: zodResolver(emailSchema),
+    defaultValues: { email: '' },
   });
 
   const otpForm = useForm<z.infer<typeof otpSchema>>({
@@ -71,76 +61,57 @@ export default function ForgotPasswordScreen() {
     return () => clearInterval(timer);
   }, [cooldown]);
 
-  const exchangeTokenWithBackend = async (trimmedIdentifier: string, accessToken: string) => {
-    const verified = await apiRequest<VerifyOtpBackendResponse>(
-      '/api/auth/forgot-password/verify-otp',
-      {
-        method: 'POST',
-        skipAuth: true,
-        body: JSON.stringify({
-          identifier: trimmedIdentifier,
-          accessToken,
-        }),
-      }
-    );
-
-    router.push({
-      pathname: '/(auth)/reset-password',
-      params: {
-        identifier: trimmedIdentifier,
-        resetToken: verified.resetToken,
-      },
-    });
-  };
-
-  const handleSendOtp = async (values: z.infer<typeof identifierSchema>) => {
-    const trimmed = values.identifier.trim();
+  const handleSendOtp = async (values: z.infer<typeof emailSchema>) => {
+    const normalizedEmail = values.email.trim().toLowerCase();
     try {
       setError(null);
       setInfo(null);
 
-      const formatted = formatTargetForMsg91(trimmed);
       const initiateRes = await apiRequest<InitiateResponse>('/api/auth/forgot-password', {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify({ identifier: trimmed }),
+        body: JSON.stringify({ email: normalizedEmail }),
       });
 
-      const sendRes = await sendMsg91Otp(trimmed);
-
-      if (sendRes.status === 'verified' && sendRes.accessToken) {
-        await exchangeTokenWithBackend(trimmed, sendRes.accessToken);
-        return;
-      }
-
-      if (!sendRes.reqId) {
-        setError('Unable to start verification session. Please try again.');
-        return;
-      }
-
-      setActiveIdentifier(trimmed);
-      setDisplayTarget(formatted.displayTarget);
-      setReqId(sendRes.reqId);
-      setCooldown(initiateRes.cooldownSeconds ?? 30);
+      setActiveEmail(normalizedEmail);
+      setCooldown(initiateRes.cooldownSeconds ?? 60);
       setInfo(initiateRes.message);
       otpForm.reset({ otp: '' });
       setStep('otp');
     } catch (err) {
-      if (err instanceof ApiError || err instanceof Msg91ClientError) {
+      if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        setError('Unable to reach server or OTP service. Check your connection and try again.');
+        setError('Unable to reach server. Check your connection and try again.');
       }
     }
   };
 
   const handleVerifyOtp = async (values: z.infer<typeof otpSchema>) => {
+    if (!activeEmail) return;
     try {
       setError(null);
-      const { accessToken } = await verifyMsg91Otp(reqId, values.otp);
-      await exchangeTokenWithBackend(activeIdentifier, accessToken);
+      const verified = await apiRequest<VerifyOtpBackendResponse>(
+        '/api/auth/forgot-password/verify-otp',
+        {
+          method: 'POST',
+          skipAuth: true,
+          body: JSON.stringify({
+            email: activeEmail,
+            otp: values.otp.trim(),
+          }),
+        }
+      );
+
+      router.push({
+        pathname: '/(auth)/reset-password',
+        params: {
+          email: activeEmail,
+          resetToken: verified.resetToken,
+        },
+      });
     } catch (err) {
-      if (err instanceof ApiError || err instanceof Msg91ClientError) {
+      if (err instanceof ApiError) {
         setError(err.message);
       } else {
         setError('Unable to verify OTP right now. Check your network and try again.');
@@ -149,7 +120,7 @@ export default function ForgotPasswordScreen() {
   };
 
   const handleResendOtp = async () => {
-    if (cooldown > 0 || resending || !activeIdentifier) return;
+    if (cooldown > 0 || resending || !activeEmail) return;
 
     try {
       setError(null);
@@ -158,15 +129,14 @@ export default function ForgotPasswordScreen() {
       const resendRes = await apiRequest<InitiateResponse>('/api/auth/forgot-password/resend', {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify({ identifier: activeIdentifier }),
+        body: JSON.stringify({ email: activeEmail }),
       });
 
-      const retryRes = await retryMsg91Otp(reqId);
-      setReqId(retryRes.reqId);
-      setCooldown(resendRes.cooldownSeconds ?? 30);
-      setInfo('A new verification code has been requested.');
+      setCooldown(resendRes.cooldownSeconds ?? 60);
+      setInfo(resendRes.message);
+      otpForm.reset({ otp: '' });
     } catch (err) {
-      if (err instanceof ApiError || err instanceof Msg91ClientError) {
+      if (err instanceof ApiError) {
         setError(err.message);
       } else {
         setError('Unable to resend OTP right now. Please check your connection.');
@@ -176,9 +146,8 @@ export default function ForgotPasswordScreen() {
     }
   };
 
-  const handleChangeIdentifier = () => {
-    setStep('identifier');
-    setReqId('');
+  const handleChangeEmail = () => {
+    setStep('email');
     setCooldown(0);
     setError(null);
     setInfo(null);
@@ -193,9 +162,9 @@ export default function ForgotPasswordScreen() {
       <ScreenHeader
         title="Reset Password"
         subtitle={
-          step === 'identifier'
-            ? 'Verify your registered email or mobile'
-            : 'Enter the verification code sent to you'
+          step === 'email'
+            ? 'Verify your registered email address'
+            : 'Enter the 6-digit code sent to your email'
         }
         showBack
       />
@@ -203,9 +172,9 @@ export default function ForgotPasswordScreen() {
         <EditorialCard>
           <Text style={typography.h2}>Account Recovery</Text>
           <Text style={styles.sub}>
-            {step === 'identifier'
-              ? 'Enter the email or mobile number linked to your Lakshya Academy account.'
-              : `Enter the OTP sent to ${displayTarget}.`}
+            {step === 'email'
+              ? 'Enter the email address linked to your Lakshya Academy account to receive a 6-digit OTP.'
+              : `Enter the 6-digit verification code sent to ${activeEmail}.`}
           </Text>
 
           {error ? (
@@ -221,30 +190,31 @@ export default function ForgotPasswordScreen() {
             </View>
           ) : null}
 
-          {step === 'identifier' ? (
+          {step === 'email' ? (
             <>
               <Controller
-                control={identifierForm.control}
-                name="identifier"
+                control={emailForm.control}
+                name="email"
                 render={({ field: { onChange, onBlur, value } }) => (
                   <FormField
-                    label="Email or Mobile"
+                    label="Registered Email"
                     required
-                    placeholder="admin@lakshyaacademy.edu.in or 98XXXXXXXX"
+                    placeholder="name@lakshyaacademy.edu.in"
                     autoCapitalize="none"
+                    autoCorrect={false}
                     keyboardType="email-address"
                     value={value}
                     onChangeText={onChange}
                     onBlur={onBlur}
-                    error={identifierForm.formState.errors.identifier?.message}
+                    error={emailForm.formState.errors.email?.message}
                   />
                 )}
               />
 
               <Button
-                title="Send Verification Code"
-                onPress={identifierForm.handleSubmit(handleSendOtp)}
-                loading={identifierForm.formState.isSubmitting}
+                title="Send OTP"
+                onPress={emailForm.handleSubmit(handleSendOtp)}
+                loading={emailForm.formState.isSubmitting}
               />
             </>
           ) : (
@@ -254,11 +224,11 @@ export default function ForgotPasswordScreen() {
                 name="otp"
                 render={({ field: { onChange, onBlur, value } }) => (
                   <FormField
-                    label="Verification Code (OTP)"
+                    label="6-Digit Email OTP"
                     required
-                    placeholder="Enter OTP"
+                    placeholder="Enter 6-digit code"
                     keyboardType="number-pad"
-                    maxLength={8}
+                    maxLength={6}
                     value={value}
                     onChangeText={onChange}
                     onBlur={onBlur}
@@ -283,9 +253,9 @@ export default function ForgotPasswordScreen() {
               />
 
               <Button
-                title="Change Email or Mobile"
+                title="Change Email Address"
                 variant="ghost"
-                onPress={handleChangeIdentifier}
+                onPress={handleChangeEmail}
                 disabled={otpForm.formState.isSubmitting || resending}
                 style={{ marginTop: 6 }}
               />

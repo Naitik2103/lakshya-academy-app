@@ -32,10 +32,11 @@ const schema = z
   });
 
 export default function ResetPasswordScreen() {
-  const params = useLocalSearchParams<{ identifier?: string; resetToken?: string }>();
-  const identifier = typeof params.identifier === 'string' ? params.identifier.trim() : '';
+  const params = useLocalSearchParams<{ email?: string; identifier?: string; resetToken?: string }>();
+  const rawEmail = typeof params.email === 'string' ? params.email : params.identifier;
+  const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
   const resetToken = typeof params.resetToken === 'string' ? params.resetToken.trim() : '';
-  const hasVerifiedAuthorization = identifier.length >= 3 && resetToken.length >= 32;
+  const hasVerifiedAuthorization = email.includes('@') && resetToken.length >= 32;
 
   const [error, setError] = useState<string | null>(null);
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -55,7 +56,7 @@ export default function ResetPasswordScreen() {
 
   const onSubmit = async (values: z.infer<typeof schema>) => {
     if (!hasVerifiedAuthorization) {
-      setError('OTP verification is required before resetting your password.');
+      setError('Email OTP verification is required before resetting your password.');
       return;
     }
 
@@ -65,7 +66,7 @@ export default function ResetPasswordScreen() {
         method: 'POST',
         skipAuth: true,
         body: JSON.stringify({
-          identifier,
+          email,
           resetToken,
           newPassword: values.newPassword,
         }),
@@ -92,12 +93,12 @@ export default function ResetPasswordScreen() {
         <EditorialCard>
           {!hasVerifiedAuthorization ? (
             <>
-              <Text style={typography.h2}>OTP Verification Required</Text>
+              <Text style={typography.h2}>Email OTP Verification Required</Text>
               <Text style={styles.sub}>
-                Complete OTP verification before setting a new password for your account.
+                Complete email OTP verification before setting a new password for your account.
               </Text>
               <Button
-                title="Verify Identity via OTP"
+                title="Verify Email via OTP"
                 onPress={() => router.replace('/(auth)/forgot-password')}
               />
             </>
@@ -106,7 +107,7 @@ export default function ResetPasswordScreen() {
               <View style={styles.verifiedBanner}>
                 <Ionicons name="checkmark-circle" size={18} color={colors.primaryDark} />
                 <Text style={styles.verifiedText}>
-                  OTP verified for <Text style={styles.verifiedId}>{identifier}</Text>
+                  Email OTP verified for <Text style={styles.verifiedId}>{email}</Text>
                 </Text>
               </View>
 

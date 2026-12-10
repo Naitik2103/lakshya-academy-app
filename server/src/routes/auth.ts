@@ -17,12 +17,18 @@ import {
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import {
-  buildMsg91TokenReplayId,
-  Msg91VerificationError,
-  normalizeAuthIdentifier,
-  type NormalizedIdentifier,
-  verifyMsg91AccessToken,
-} from '../services/msg91Service.js';
+  buildUpdatedOtpAttemptHash,
+  createPendingOtpRecord,
+  createResetAuthorizationRecord,
+  EMAIL_OTP_MAX_ATTEMPTS,
+  EmailDeliveryError,
+  hashResetAuthorizationToken,
+  isSmtpConfigured,
+  normalizeEmailAddress,
+  parsePendingOtpRecord,
+  sendPasswordResetOtpEmail,
+  verifyOtpHashConstantTime,
+} from '../services/emailOtpService.js';
 import { resolveStaffPermissions } from '../services/staffPermissions.js';
 import { createRouter } from '../utils/createRouter.js';
 
@@ -40,23 +46,43 @@ const googleLoginSchema = z.object({
   deviceInfo: z.string().max(180).optional(),
 });
 
-const forgotSchema = z.object({
-  identifier: z.string().min(3, 'Email or mobile number is required'),
-});
+const forgotSchema = z
+  .object({
+    email: z.string().optional(),
+    identifier: z.string().optional(),
+  })
+  .refine((d) => Boolean((d.email ?? d.identifier)?.trim()), {
+    message: 'Registered email address is required',
+    path: ['email'],
+  });
 
-const verifyOtpSchema = z.object({
-  identifier: z.string().min(3, 'Email or mobile number is required'),
-  accessToken: z.string().min(16, 'Valid OTP verification token is required'),
-});
+const verifyOtpSchema = z
+  .object({
+    email: z.string().optional(),
+    identifier: z.string().optional(),
+    otp: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Enter a valid 6-digit verification code'),
+  })
+  .refine((d) => Boolean((d.email ?? d.identifier)?.trim()), {
+    message: 'Registered email address is required',
+    path: ['email'],
+  });
 
 const resetSchema = z
   .object({
-    identifier: z.string().min(3, 'Email or mobile number is required'),
+    email: z.string().optional(),
+    identifier: z.string().optional(),
     resetToken: z.string().min(32).optional(),
     token: z.string().min(32).optional(),
     newPassword: z.string().min(8, 'New password must be at least 8 characters'),
   })
-  .refine((data) => Boolean((data.resetToken ?? data.token)?.trim()), {
+  .refine((d) => Boolean((d.email ?? d.identifier)?.trim()), {
+    message: 'Registered email address is required',
+    path: ['email'],
+  })
+  .refine((d) => Boolean((d.resetToken ?? d.token)?.trim()), {
     message: 'Valid password reset authorization is required',
     path: ['resetToken'],
   });
@@ -318,71 +344,100 @@ router.get('/me', authenticate, async (req, res) => {
   res.json(serializeAuthUser(user));
 });
 
-function findUserByNormalizedIdentifier(normalized: NormalizedIdentifier) {
-  if (normalized.kind === 'email') {
-    return prisma.user.findFirst({
-      where: {
-        email: { equals: normalized.canonical, mode: 'insensitive' },
-        isActive: true,
-      },
-    });
-  }
+function findActiveUserByEmail(normalizedEmail: string) {
   return prisma.user.findFirst({
     where: {
-      mobile: { in: normalized.userLookupValues },
+      email: { equals: normalizedEmail, mode: 'insensitive' },
       isActive: true,
     },
   });
 }
 
-async function handleOtpPrecheck(
+async function handleEmailOtpPrecheck(
   mode: 'request' | 'resend',
-  identifierRaw: string,
+  emailRaw: string,
   ipAddress: string | undefined,
   res: import('express').Response
 ) {
-  const normalized = normalizeAuthIdentifier(identifierRaw);
-  if (!normalized) {
-    res.status(400).json({ error: 'Enter a valid registered email address or mobile number.' });
+  const normalizedEmail = normalizeEmailAddress(emailRaw);
+  if (!normalizedEmail) {
+    res.status(400).json({ error: 'Enter a valid registered email address.' });
     return;
   }
 
-  const quota = checkOtpIdentifierRateLimit(normalized.canonical, mode);
+  if (!isSmtpConfigured()) {
+    res.status(503).json({
+      error: 'Email OTP service is not configured on the server.',
+    });
+    return;
+  }
+
+  const quota = checkOtpIdentifierRateLimit(normalizedEmail, mode);
   if (!quota.allowed) {
     res.setHeader('Retry-After', String(quota.retryAfterSeconds));
     res.status(429).json({ error: quota.message, retryAfterSeconds: quota.retryAfterSeconds });
     return;
   }
 
-  const user = await findUserByNormalizedIdentifier(normalized);
+  const user = await findActiveUserByEmail(normalizedEmail);
   if (user) {
-    await recordAuditLog({
-      userId: user.id,
-      userName: user.fullName,
-      userRole: user.roleType,
-      branchId: user.branchId,
-      action: mode === 'request' ? 'PASSWORD_RESET_OTP_REQUESTED' : 'PASSWORD_RESET_OTP_RESENT',
-      entityType: 'User',
-      entityId: user.id,
-      description: `Password reset OTP ${mode === 'request' ? 'initiated' : 'resent'} via ${normalized.kind}`,
-      ipAddress,
-    });
+    const otpRecord = createPendingOtpRecord(normalizedEmail, env.emailOtpExpiryMinutes);
+
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: user.id },
+        data: {
+          resetTokenHash: otpRecord.storedHash,
+          resetTokenExp: otpRecord.expiresAt,
+        },
+      }),
+      prisma.activityLog.create({
+        data: {
+          userId: user.id,
+          userName: user.fullName,
+          userRole: user.roleType,
+          branchId: user.branchId,
+          action: mode === 'request' ? 'PASSWORD_RESET_OTP_REQUESTED' : 'PASSWORD_RESET_OTP_RESENT',
+          entityType: 'User',
+          entityId: user.id,
+          description: `Password reset email OTP ${mode === 'request' ? 'issued' : 're-issued'}`,
+          ipAddress: ipAddress ?? null,
+        },
+      }),
+    ]);
+
+    try {
+      await sendPasswordResetOtpEmail({
+        toEmail: user.email,
+        recipientName: user.fullName,
+        otp: otpRecord.otp,
+        expiryMinutes: env.emailOtpExpiryMinutes,
+      });
+    } catch (err) {
+      await prisma.user.updateMany({
+        where: { id: user.id, resetTokenHash: otpRecord.storedHash },
+        data: { resetTokenHash: null, resetTokenExp: null },
+      });
+      if (err instanceof EmailDeliveryError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to send verification email right now. Please try again.' });
+      return;
+    }
   }
 
   // Non-enumerating generic response regardless of whether an active account exists
   res.json({
-    message:
-      mode === 'request'
-        ? 'If an active account matches that email or mobile, an OTP verification step will continue.'
-        : 'If an active account matches that email or mobile, a new OTP may be requested.',
-    channel: normalized.kind,
+    message: 'If an active account matches that email address, a 6-digit verification code has been sent.',
     cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+    expiryMinutes: env.emailOtpExpiryMinutes,
   });
 }
 
 router.post('/forgot-password', otpRequestRateLimiter, validateBody(forgotSchema), async (req, res) => {
-  const { identifier } = req.body as z.infer<typeof forgotSchema>;
-  await handleOtpPrecheck('request', identifier, req.ip, res);
+  const { email, identifier } = req.body as z.infer<typeof forgotSchema>;
+  await handleEmailOtpPrecheck('request', (email ?? identifier ?? '').trim(), req.ip, res);
 });
 
 router.post(
@@ -390,8 +445,8 @@ router.post(
   otpRequestRateLimiter,
   validateBody(forgotSchema),
   async (req, res) => {
-    const { identifier } = req.body as z.infer<typeof forgotSchema>;
-    await handleOtpPrecheck('resend', identifier, req.ip, res);
+    const { email, identifier } = req.body as z.infer<typeof forgotSchema>;
+    await handleEmailOtpPrecheck('resend', (email ?? identifier ?? '').trim(), req.ip, res);
   }
 );
 
@@ -400,112 +455,133 @@ router.post(
   otpVerifyRateLimiter,
   validateBody(verifyOtpSchema),
   async (req, res) => {
-    const { identifier, accessToken } = req.body as z.infer<typeof verifyOtpSchema>;
-    const requested = normalizeAuthIdentifier(identifier);
-    if (!requested) {
-      res.status(400).json({ error: 'Enter a valid registered email address or mobile number.' });
+    const { email, identifier, otp } = req.body as z.infer<typeof verifyOtpSchema>;
+    const normalizedEmail = normalizeEmailAddress(email ?? identifier ?? '');
+    if (!normalizedEmail) {
+      res.status(400).json({ error: 'Enter a valid registered email address.' });
       return;
     }
 
-    const { digest, activityId } = buildMsg91TokenReplayId(accessToken);
+    const user = await findActiveUserByEmail(normalizedEmail);
+    const pending = parsePendingOtpRecord(user?.resetTokenHash);
 
-    // Fast durable replay check before outbound verification call
+    if (!user || !pending || !user.resetTokenHash || !user.resetTokenExp) {
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
+      return;
+    }
+
+    if (user.resetTokenExp <= new Date()) {
+      await prisma.user.updateMany({
+        where: { id: user.id, resetTokenHash: user.resetTokenHash },
+        data: { resetTokenHash: null, resetTokenExp: null },
+      });
+      res.status(400).json({ error: 'Verification code has expired. Please request a new OTP.' });
+      return;
+    }
+
+    if (pending.attempts >= EMAIL_OTP_MAX_ATTEMPTS) {
+      await prisma.user.updateMany({
+        where: { id: user.id, resetTokenHash: user.resetTokenHash },
+        data: { resetTokenHash: null, resetTokenExp: null },
+      });
+      res.status(429).json({
+        error: 'Maximum OTP verification attempts exceeded. Please request a new OTP.',
+      });
+      return;
+    }
+
+    const challengeActivityId = `email_otp_used_${pending.challengeId}`;
     const alreadyConsumed = await prisma.activityLog.findUnique({
-      where: { id: activityId },
+      where: { id: challengeActivityId },
       select: { id: true },
     });
     if (alreadyConsumed) {
       res.status(401).json({
-        error: 'This OTP verification token has already been used. Please request a new OTP.',
+        error: 'This verification code has already been used. Please request a new OTP.',
       });
       return;
     }
 
-    let verifiedResult: Awaited<ReturnType<typeof verifyMsg91AccessToken>>;
-    try {
-      verifiedResult = await verifyMsg91AccessToken(accessToken);
-    } catch (err) {
-      if (err instanceof Msg91VerificationError) {
-        res.status(err.status).json({ error: err.message });
+    const otpMatches = verifyOtpHashConstantTime({
+      email: normalizedEmail,
+      otp,
+      record: pending,
+    });
+
+    if (!otpMatches) {
+      const nextAttempts = pending.attempts + 1;
+      const lockedOut = nextAttempts >= EMAIL_OTP_MAX_ATTEMPTS;
+      const currentHash = user.resetTokenHash;
+
+      await prisma.user.updateMany({
+        where: { id: user.id, resetTokenHash: currentHash },
+        data: lockedOut
+          ? { resetTokenHash: null, resetTokenExp: null }
+          : { resetTokenHash: buildUpdatedOtpAttemptHash(pending, nextAttempts) },
+      });
+
+      if (lockedOut) {
+        res.status(429).json({
+          error: 'Maximum OTP verification attempts exceeded. Please request a new OTP.',
+        });
         return;
       }
-      res.status(502).json({ error: 'Unable to verify OTP right now. Please try again.' });
+
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
       return;
     }
 
-    const verified = verifiedResult.normalizedIdentifier;
-    const identifiersMatch =
-      verified.kind === requested.kind && verified.canonical === requested.canonical;
-    const user = identifiersMatch ? await findUserByNormalizedIdentifier(verified) : null;
-
-    if (!identifiersMatch || !user) {
-      // Consume verified MSG91 token even on mismatch/unknown/inactive account so it cannot be re-probed
-      try {
-        await prisma.activityLog.create({
-          data: {
-            id: activityId,
-            action: 'PASSWORD_RESET_OTP_REJECTED',
-            entityType: 'Msg91AccessToken',
-            entityId: digest,
-            description: identifiersMatch
-              ? 'MSG91 OTP verified for unregistered or inactive identifier'
-              : 'MSG91 verified identifier did not match requested account',
-            metadata: { channel: verified.kind, reason: identifiersMatch ? 'no_active_user' : 'mismatch' },
-            ipAddress: req.ip ?? null,
-          },
-        });
-      } catch (err) {
-        if (
-          err instanceof Prisma.PrismaClientKnownRequestError &&
-          err.code === 'P2002'
-        ) {
-          res.status(401).json({
-            error: 'This OTP verification token has already been used. Please request a new OTP.',
-          });
-          return;
-        }
-        throw err;
-      }
-
-      res.status(400).json({
-        error: 'Unable to verify reset request. Please check your details and try again.',
-      });
-      return;
-    }
-
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    const resetTokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
-    const resetTokenExp = new Date(Date.now() + 10 * 60 * 1000);
+    const currentHash = user.resetTokenHash;
+    const resetRecord = createResetAuthorizationRecord();
 
     try {
-      await prisma.$transaction([
-        prisma.activityLog.create({
+      const verified = await prisma.$transaction(async (tx) => {
+        await tx.activityLog.create({
           data: {
-            id: activityId,
+            id: challengeActivityId,
             userId: user.id,
             userName: user.fullName,
             userRole: user.roleType,
             branchId: user.branchId,
-            action: 'PASSWORD_RESET_OTP_VERIFIED',
-            entityType: 'Msg91AccessToken',
-            entityId: digest,
-            description: `MSG91 ${verified.kind} OTP verified for password reset`,
-            metadata: { channel: verified.kind },
+            action: 'EMAIL_OTP_VERIFIED',
+            entityType: 'EmailOtpChallenge',
+            entityId: pending.challengeId,
+            description: 'Email OTP verified for password reset',
             ipAddress: req.ip ?? null,
           },
-        }),
-        prisma.user.update({
-          where: { id: user.id },
-          data: { resetTokenHash, resetTokenExp },
-        }),
-      ]);
+        });
+
+        const updated = await tx.user.updateMany({
+          where: {
+            id: user.id,
+            isActive: true,
+            resetTokenHash: currentHash,
+            resetTokenExp: { gt: new Date() },
+          },
+          data: {
+            resetTokenHash: resetRecord.storedHash,
+            resetTokenExp: resetRecord.expiresAt,
+          },
+        });
+
+        if (updated.count !== 1) {
+          throw new Error('OTP_ALREADY_CONSUMED');
+        }
+
+        return true;
+      });
+
+      if (!verified) {
+        res.status(401).json({ error: 'This verification code has already been used.' });
+        return;
+      }
     } catch (err) {
       if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2002'
+        (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') ||
+        (err instanceof Error && err.message === 'OTP_ALREADY_CONSUMED')
       ) {
         res.status(401).json({
-          error: 'This OTP verification token has already been used. Please request a new OTP.',
+          error: 'This verification code has already been used. Please request a new OTP.',
         });
         return;
       }
@@ -513,33 +589,34 @@ router.post(
     }
 
     res.json({
-      resetToken,
-      expiresAt: resetTokenExp.toISOString(),
-      channel: verified.kind,
+      resetToken: resetRecord.resetToken,
+      expiresAt: resetRecord.expiresAt.toISOString(),
       message: 'OTP verified. You may now set a new password.',
     });
   }
 );
 
 router.post('/reset-password', otpVerifyRateLimiter, validateBody(resetSchema), async (req, res) => {
-  const { identifier, resetToken, token, newPassword } = req.body as z.infer<typeof resetSchema>;
+  const { email, identifier, resetToken, token, newPassword } = req.body as z.infer<
+    typeof resetSchema
+  >;
   const rawResetToken = (resetToken ?? token ?? '').trim();
-  const normalized = normalizeAuthIdentifier(identifier);
+  const normalizedEmail = normalizeEmailAddress(email ?? identifier ?? '');
 
-  if (!normalized || !rawResetToken) {
+  if (!normalizedEmail || !rawResetToken) {
     res.status(400).json({ error: 'Invalid or expired password reset authorization' });
     return;
   }
 
-  const tokenHash = crypto.createHash('sha256').update(rawResetToken).digest('hex');
-  const user = await findUserByNormalizedIdentifier(normalized);
+  const expectedHash = hashResetAuthorizationToken(rawResetToken);
+  const user = await findActiveUserByEmail(normalizedEmail);
 
   if (
     !user ||
     !user.resetTokenHash ||
     !user.resetTokenExp ||
     user.resetTokenExp <= new Date() ||
-    user.resetTokenHash !== tokenHash
+    user.resetTokenHash !== expectedHash
   ) {
     res.status(400).json({ error: 'Invalid or expired password reset authorization' });
     return;
@@ -552,7 +629,7 @@ router.post('/reset-password', otpVerifyRateLimiter, validateBody(resetSchema), 
       where: {
         id: user.id,
         isActive: true,
-        resetTokenHash: tokenHash,
+        resetTokenHash: expectedHash,
         resetTokenExp: { gt: new Date() },
       },
       data: {
@@ -580,7 +657,7 @@ router.post('/reset-password', otpVerifyRateLimiter, validateBody(resetSchema), 
         action: 'PASSWORD_RESET_COMPLETED',
         entityType: 'User',
         entityId: user.id,
-        description: `Password reset completed via verified OTP for ${user.email}`,
+        description: 'Password reset completed via verified Email OTP',
         ipAddress: req.ip ?? null,
       },
     });
