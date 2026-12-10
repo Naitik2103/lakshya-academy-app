@@ -203,18 +203,11 @@ export function resolveEmailLogoAsset(): { filePath: string; contentType: string
   return candidates.find((candidate) => fs.existsSync(candidate.filePath)) ?? null;
 }
 
-export function buildPasswordResetOtpEmail(params: {
-  recipientName: string;
-  otp: string;
-  expiryMinutes?: number;
+function resolveLogoOptions(params: {
   logoMode?: 'cid' | 'url' | 'none';
   logoAsset?: { filePath: string; contentType: string } | null;
   logoUrl?: string | null;
 }) {
-  const expiryMinutes = params.expiryMinutes ?? env.emailOtpExpiryMinutes;
-  const recipientDisplay = params.recipientName?.trim() || 'User';
-  const safeName = escapeHtml(recipientDisplay);
-  const safeOtp = escapeHtml(params.otp);
   const logoMode = params.logoMode ?? 'cid';
   const logoAsset =
     logoMode === 'cid'
@@ -224,36 +217,34 @@ export function buildPasswordResetOtpEmail(params: {
       : null;
   const rawLogoUrl = logoMode === 'url' ? (params.logoUrl ?? env.emailLogoUrl).trim() : '';
   const safeLogoUrl = rawLogoUrl.startsWith('https://') ? escapeHtml(rawLogoUrl) : '';
-
-  const subject = 'Password Reset OTP – Lakshya Academy';
-
-  const text = [
-    'Lakshya Academy',
-    'Password Reset Request',
-    '',
-    `Hello ${recipientDisplay},`,
-    '',
-    `We received a request to reset the password for your Lakshya Academy account.`,
-    `Your 6-digit verification code (OTP) is: ${params.otp}`,
-    '',
-    `This OTP is valid for ${expiryMinutes} minutes.`,
-    'Security Warning: Never share this OTP with anyone. Lakshya Academy staff and administrators will never ask you for this code.',
-    '',
-    'If you did not request a password reset, you can safely ignore this email.',
-    '',
-    'Regards,',
-    'Lakshya Academy Team',
-    '',
-    '---',
-    'This is an automated security email from Lakshya Academy. Please do not reply directly to this message.',
-  ].join('\n');
-
   const logoSrc = logoMode === 'cid' && logoAsset ? `cid:${LOGO_CID}` : safeLogoUrl;
-  const logoMarkup = logoSrc
+
+  const attachments: SendMailOptions['attachments'] = logoAsset
+    ? [
+        {
+          filename: path.basename(logoAsset.filePath),
+          path: logoAsset.filePath,
+          cid: LOGO_CID,
+          contentDisposition: 'inline',
+          contentType: logoAsset.contentType,
+        },
+      ]
+    : undefined;
+
+  return { logoSrc, attachments };
+}
+
+function wrapBrandedEmailHtml(params: {
+  subject: string;
+  logoSrc: string;
+  bodyHtml: string;
+  footerNote: string;
+}) {
+  const logoMarkup = params.logoSrc
     ? `<tr>
                   <td align="center" style="padding: 28px 28px 16px 28px; background-color: #FFFFFF;">
                     <img
-                      src="${logoSrc}"
+                      src="${params.logoSrc}"
                       alt="Lakshya Academy"
                       width="88"
                       height="88"
@@ -267,13 +258,13 @@ export function buildPasswordResetOtpEmail(params: {
                   </td>
                 </tr>`;
 
-  const html = `<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
-    <title>${escapeHtml(subject)}</title>
+    <title>${escapeHtml(params.subject)}</title>
   </head>
   <body style="margin: 0; padding: 0; background-color: #F7F8F6; -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #F7F8F6; width: 100%; margin: 0; padding: 0;">
@@ -315,6 +306,61 @@ export function buildPasswordResetOtpEmail(params: {
             <!-- Main Content -->
             <tr>
               <td style="padding: 16px 28px 24px 28px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #202A32;">
+                ${params.bodyHtml}
+              </td>
+            </tr>
+            <!-- Automated Email Disclaimer Footer -->
+            <tr>
+              <td style="background-color: #F7F8F6; border-top: 1px solid #E3E6E2; padding: 14px 28px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 11.5px; line-height: 17px; color: #737D83; text-align: center;">
+                ${escapeHtml(params.footerNote)}
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+export function buildPasswordResetOtpEmail(params: {
+  recipientName: string;
+  otp: string;
+  expiryMinutes?: number;
+  logoMode?: 'cid' | 'url' | 'none';
+  logoAsset?: { filePath: string; contentType: string } | null;
+  logoUrl?: string | null;
+}) {
+  const expiryMinutes = params.expiryMinutes ?? env.emailOtpExpiryMinutes;
+  const recipientDisplay = params.recipientName?.trim() || 'User';
+  const safeName = escapeHtml(recipientDisplay);
+  const safeOtp = escapeHtml(params.otp);
+  const { logoSrc, attachments } = resolveLogoOptions(params);
+
+  const subject = 'Password Reset OTP – Lakshya Academy';
+
+  const text = [
+    'Lakshya Academy',
+    'Password Reset Request',
+    '',
+    `Hello ${recipientDisplay},`,
+    '',
+    `We received a request to reset the password for your Lakshya Academy account.`,
+    `Your 6-digit verification code (OTP) is: ${params.otp}`,
+    '',
+    `This OTP is valid for ${expiryMinutes} minutes.`,
+    'Security Warning: Never share this OTP with anyone. Lakshya Academy staff and administrators will never ask you for this code.',
+    '',
+    'If you did not request a password reset, you can safely ignore this email.',
+    '',
+    'Regards,',
+    'Lakshya Academy Team',
+    '',
+    '---',
+    'This is an automated security email from Lakshya Academy. Please do not reply directly to this message.',
+  ].join('\n');
+
+  const bodyHtml = `
                 <h1 style="margin: 0 0 12px 0; font-size: 21px; line-height: 28px; font-weight: 700; color: #202A32; letter-spacing: -0.25px; text-align: center;">
                   Password Reset Request
                 </h1>
@@ -354,33 +400,122 @@ export function buildPasswordResetOtpEmail(params: {
                 <p style="margin: 0; font-size: 13.5px; line-height: 20px; color: #202A32;">
                   Warm regards,<br />
                   <strong style="color: #1A6B57;">Lakshya Academy Team</strong>
-                </p>
-              </td>
-            </tr>
-            <!-- Automated Email Disclaimer Footer -->
-            <tr>
-              <td style="background-color: #F7F8F6; border-top: 1px solid #E3E6E2; padding: 14px 28px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 11.5px; line-height: 17px; color: #737D83; text-align: center;">
-                This is an automated security email from Lakshya Academy. Please do not reply to this message.
-              </td>
-            </tr>
-          </table>
-        </td>
-      </tr>
-    </table>
-  </body>
-</html>`;
+                </p>`;
 
-  const attachments: SendMailOptions['attachments'] = logoAsset
-    ? [
-        {
-          filename: path.basename(logoAsset.filePath),
-          path: logoAsset.filePath,
-          cid: LOGO_CID,
-          contentDisposition: 'inline',
-          contentType: logoAsset.contentType,
-        },
-      ]
-    : undefined;
+  const html = wrapBrandedEmailHtml({
+    subject,
+    logoSrc,
+    bodyHtml,
+    footerNote:
+      'This is an automated security email from Lakshya Academy. Please do not reply to this message.',
+  });
+
+  return {
+    subject,
+    text,
+    html,
+    attachments,
+  };
+}
+
+export function buildStudentWelcomeEmail(params: {
+  studentName: string;
+  studentCode: string;
+  loginEmail: string;
+  temporaryPassword: string;
+  logoMode?: 'cid' | 'url' | 'none';
+  logoAsset?: { filePath: string; contentType: string } | null;
+  logoUrl?: string | null;
+}) {
+  const displayName = params.studentName?.trim() || 'Student';
+  const safeName = escapeHtml(displayName);
+  const safeCode = escapeHtml(params.studentCode);
+  const safeLoginEmail = escapeHtml(params.loginEmail);
+  const safeTempPassword = escapeHtml(params.temporaryPassword);
+  const { logoSrc, attachments } = resolveLogoOptions(params);
+
+  const subject = 'Welcome to Lakshya Academy – Student Portal Login Details';
+
+  const text = [
+    'Lakshya Academy',
+    'Welcome to the Student Portal',
+    '',
+    `Hello ${displayName},`,
+    '',
+    `Your Lakshya Academy student account (${params.studentCode}) has been created.`,
+    '',
+    `Login Email: ${params.loginEmail}`,
+    `Temporary Password: ${params.temporaryPassword}`,
+    '',
+    'First-Login Instructions:',
+    '1. Open the Lakshya Academy mobile app and sign in with your Login Email and Temporary Password.',
+    '2. On your first login, you can choose to change your password right away or continue directly to your dashboard.',
+    '3. Your temporary password remains valid until you change it in More -> Change Password or reset it via Forgot Password.',
+    '',
+    'Security Warning: Do not share your temporary password with anyone. Lakshya Academy staff will never ask you for your password.',
+    '',
+    'Regards,',
+    'Lakshya Academy Team',
+    '',
+    '---',
+    'This is an automated onboarding email from Lakshya Academy. Please do not reply directly to this message.',
+  ].join('\n');
+
+  const bodyHtml = `
+                <h1 style="margin: 0 0 12px 0; font-size: 21px; line-height: 28px; font-weight: 700; color: #202A32; letter-spacing: -0.25px; text-align: center;">
+                  Welcome to Lakshya Academy
+                </h1>
+                <p style="margin: 0 0 10px 0; font-size: 14px; line-height: 21px; color: #202A32;">
+                  Hello ${safeName},
+                </p>
+                <p style="margin: 0 0 18px 0; font-size: 14px; line-height: 21px; color: #475258;">
+                  Your student admission (<strong style="color: #202A32;">${safeCode}</strong>) is complete. Use the credentials below to sign in to your Lakshya Academy student portal:
+                </p>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 18px 0;">
+                  <tr>
+                    <td style="background-color: #EAF7F3; border: 1px solid #BCE8DC; border-radius: 10px; padding: 16px 18px;">
+                      <div style="font-size: 11px; line-height: 14px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: #1A6B57; margin: 0 0 4px 0;">
+                        Login Identifier
+                      </div>
+                      <div style="font-size: 14px; line-height: 20px; font-weight: 600; color: #202A32; margin: 0 0 14px 0; word-break: break-all;">
+                        ${safeLoginEmail}
+                      </div>
+                      <div style="font-size: 11px; line-height: 14px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: #1A6B57; margin: 0 0 6px 0;">
+                        Temporary Password
+                      </div>
+                      <div style="font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace, Arial; font-size: 22px; line-height: 28px; font-weight: 700; letter-spacing: 2px; color: #1A6B57;">
+                        ${safeTempPassword}
+                      </div>
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin: 0 0 8px 0; font-size: 13.5px; line-height: 20px; font-weight: 700; color: #202A32;">
+                  How to get started:
+                </p>
+                <p style="margin: 0 0 16px 0; font-size: 13.5px; line-height: 21px; color: #475258;">
+                  1. Open the Lakshya Academy mobile app and sign in with your login email and temporary password.<br />
+                  2. On your first login, you can choose to set your own personal password or continue directly to your dashboard.<br />
+                  3. Your temporary password remains valid until you update it anytime in More &rarr; Change Password or reset it via Forgot Password.
+                </p>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 18px 0;">
+                  <tr>
+                    <td style="background-color: #FFF8E6; border: 1px solid #FDE09B; border-radius: 8px; padding: 12px 14px; font-size: 13px; line-height: 19px; color: #B87400;">
+                      <strong style="color: #B87400;">Security Notice:</strong> Never share your temporary password with anyone. For account safety, we recommend setting a personal password when convenient.
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin: 0; font-size: 13.5px; line-height: 20px; color: #202A32;">
+                  Warm regards,<br />
+                  <strong style="color: #1A6B57;">Lakshya Academy Team</strong>
+                </p>`;
+
+  const html = wrapBrandedEmailHtml({
+    subject,
+    logoSrc,
+    bodyHtml,
+    footerNote:
+      'This is an automated onboarding email from Lakshya Academy. Please do not reply to this message.',
+  });
 
   return {
     subject,
@@ -395,117 +530,18 @@ export interface SendEmailOtpOptions {
   fetchImpl?: typeof fetch;
 }
 
-async function sendViaBrevoApi(
+async function deliverTransactionalEmail(
   params: {
     toEmail: string;
     recipientName: string;
-    otp: string;
-    expiryMinutes?: number;
-  },
-  fetchImpl: typeof fetch = fetch
-): Promise<void> {
-  const normalizedSenderEmail = normalizeEmailAddress(env.brevoFromEmail);
-  if (!isBrevoConfigured() || !normalizedSenderEmail) {
-    throw new EmailDeliveryError(
-      503,
-      'EMAIL_NOT_CONFIGURED',
-      'Email OTP service is not configured on the server.'
-    );
-  }
-
-  const emailPayload = buildPasswordResetOtpEmail({
-    recipientName: params.recipientName,
-    otp: params.otp,
-    expiryMinutes: params.expiryMinutes,
-    logoMode: env.emailLogoUrl.startsWith('https://') ? 'url' : 'none',
-    logoUrl: env.emailLogoUrl,
-  });
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), env.brevoTimeoutMs);
-
-  let response: Response;
-  let parsedBody: unknown = null;
-  try {
-    response = await fetchImpl(env.brevoApiUrl, {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'api-key': env.brevoApiKey,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        sender: {
-          name: env.brevoFromName || 'Lakshya Academy',
-          email: normalizedSenderEmail,
-        },
-        to: [
-          {
-            email: params.toEmail,
-            name: params.recipientName?.trim() || 'Academy User',
-          },
-        ],
-        subject: emailPayload.subject,
-        htmlContent: emailPayload.html,
-        textContent: emailPayload.text,
-      }),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      console.error(`[EmailOTP] Brevo API delivery failed with HTTP status ${response.status}.`);
-      throw new EmailDeliveryError(
-        502,
-        'EMAIL_DELIVERY_FAILED',
-        'Unable to send verification email right now. Please try again shortly.'
-      );
-    }
-
-    try {
-      parsedBody = await response.json();
-    } catch {
-      parsedBody = null;
-    }
-  } catch (err) {
-    if (err instanceof EmailDeliveryError) {
-      throw err;
-    }
-    const isAbort = err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
-    console.error(
-      isAbort
-        ? '[EmailOTP] Brevo API request timed out.'
-        : '[EmailOTP] Brevo API network request failed.'
-    );
-    throw new EmailDeliveryError(
-      502,
-      'EMAIL_DELIVERY_FAILED',
-      'Unable to send verification email right now. Please try again shortly.'
-    );
-  } finally {
-    clearTimeout(timeoutId);
-  }
-
-  const messageId =
-    parsedBody && typeof parsedBody === 'object' && 'messageId' in parsedBody
-      ? (parsedBody as { messageId?: unknown }).messageId
-      : null;
-
-  if (typeof messageId !== 'string' || !messageId.trim()) {
-    console.error('[EmailOTP] Brevo API returned 2xx without messageId acceptance.');
-    throw new EmailDeliveryError(
-      502,
-      'EMAIL_DELIVERY_FAILED',
-      'Unable to send verification email right now. Please try again shortly.'
-    );
-  }
-}
-
-export async function sendPasswordResetOtpEmail(
-  params: {
-    toEmail: string;
-    recipientName: string;
-    otp: string;
-    expiryMinutes?: number;
+    buildPayload: (logoMode: 'cid' | 'url' | 'none') => {
+      subject: string;
+      text: string;
+      html: string;
+      attachments?: SendMailOptions['attachments'];
+    };
+    logTag: string;
+    deliveryErrorMessage: string;
   },
   transporterOrOptions?: Pick<Transporter, 'sendMail'> | SendEmailOtpOptions
 ): Promise<void> {
@@ -516,18 +552,93 @@ export async function sendPasswordResetOtpEmail(
 
   const provider = options.transporterOverride ? 'smtp' : resolveActiveEmailProvider();
   if (provider === 'brevo') {
-    await sendViaBrevoApi(params, options.fetchImpl);
+    const normalizedSenderEmail = normalizeEmailAddress(env.brevoFromEmail);
+    if (!isBrevoConfigured() || !normalizedSenderEmail) {
+      throw new EmailDeliveryError(
+        503,
+        'EMAIL_NOT_CONFIGURED',
+        'Email delivery service is not configured on the server.'
+      );
+    }
+
+    const emailPayload = params.buildPayload(
+      env.emailLogoUrl.startsWith('https://') ? 'url' : 'none'
+    );
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), env.brevoTimeoutMs);
+
+    let response: Response;
+    let parsedBody: unknown = null;
+    try {
+      const fetchImpl = options.fetchImpl ?? fetch;
+      response = await fetchImpl(env.brevoApiUrl, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'api-key': env.brevoApiKey,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          sender: {
+            name: env.brevoFromName || 'Lakshya Academy',
+            email: normalizedSenderEmail,
+          },
+          to: [
+            {
+              email: params.toEmail,
+              name: params.recipientName?.trim() || 'Academy User',
+            },
+          ],
+          subject: emailPayload.subject,
+          htmlContent: emailPayload.html,
+          textContent: emailPayload.text,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        console.error(
+          `[${params.logTag}] Brevo API delivery failed with HTTP status ${response.status}.`
+        );
+        throw new EmailDeliveryError(502, 'EMAIL_DELIVERY_FAILED', params.deliveryErrorMessage);
+      }
+
+      try {
+        parsedBody = await response.json();
+      } catch {
+        parsedBody = null;
+      }
+    } catch (err) {
+      if (err instanceof EmailDeliveryError) {
+        throw err;
+      }
+      const isAbort =
+        err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+      console.error(
+        isAbort
+          ? `[${params.logTag}] Brevo API request timed out.`
+          : `[${params.logTag}] Brevo API network request failed.`
+      );
+      throw new EmailDeliveryError(502, 'EMAIL_DELIVERY_FAILED', params.deliveryErrorMessage);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    const messageId =
+      parsedBody && typeof parsedBody === 'object' && 'messageId' in parsedBody
+        ? (parsedBody as { messageId?: unknown }).messageId
+        : null;
+
+    if (typeof messageId !== 'string' || !messageId.trim()) {
+      console.error(`[${params.logTag}] Brevo API returned 2xx without messageId acceptance.`);
+      throw new EmailDeliveryError(502, 'EMAIL_DELIVERY_FAILED', params.deliveryErrorMessage);
+    }
     return;
   }
 
   const transporter = options.transporterOverride ?? getSmtpTransporter();
   const safeFromName = env.smtpFromName || 'Lakshya Academy';
-  const emailPayload = buildPasswordResetOtpEmail({
-    recipientName: params.recipientName,
-    otp: params.otp,
-    expiryMinutes: params.expiryMinutes,
-    logoMode: 'cid',
-  });
+  const emailPayload = params.buildPayload('cid');
 
   try {
     await transporter.sendMail({
@@ -543,11 +654,65 @@ export async function sendPasswordResetOtpEmail(
       err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
         ? err.code
         : 'UNKNOWN';
-    console.error(`[EmailOTP] SMTP transport delivery failed (${code}).`);
-    throw new EmailDeliveryError(
-      502,
-      'EMAIL_DELIVERY_FAILED',
-      'Unable to send verification email right now. Please try again shortly.'
-    );
+    console.error(`[${params.logTag}] SMTP transport delivery failed (${code}).`);
+    throw new EmailDeliveryError(502, 'EMAIL_DELIVERY_FAILED', params.deliveryErrorMessage);
   }
+}
+
+export async function sendPasswordResetOtpEmail(
+  params: {
+    toEmail: string;
+    recipientName: string;
+    otp: string;
+    expiryMinutes?: number;
+  },
+  transporterOrOptions?: Pick<Transporter, 'sendMail'> | SendEmailOtpOptions
+): Promise<void> {
+  await deliverTransactionalEmail(
+    {
+      toEmail: params.toEmail,
+      recipientName: params.recipientName,
+      logTag: 'EmailOTP',
+      deliveryErrorMessage: 'Unable to send verification email right now. Please try again shortly.',
+      buildPayload: (logoMode) =>
+        buildPasswordResetOtpEmail({
+          recipientName: params.recipientName,
+          otp: params.otp,
+          expiryMinutes: params.expiryMinutes,
+          logoMode,
+          logoUrl: env.emailLogoUrl,
+        }),
+    },
+    transporterOrOptions
+  );
+}
+
+export async function sendStudentWelcomeEmail(
+  params: {
+    toEmail: string;
+    studentName: string;
+    studentCode: string;
+    temporaryPassword: string;
+  },
+  transporterOrOptions?: Pick<Transporter, 'sendMail'> | SendEmailOtpOptions
+): Promise<void> {
+  await deliverTransactionalEmail(
+    {
+      toEmail: params.toEmail,
+      recipientName: params.studentName,
+      logTag: 'StudentOnboardingEmail',
+      deliveryErrorMessage:
+        'Unable to send student welcome email right now. Please retry onboarding.',
+      buildPayload: (logoMode) =>
+        buildStudentWelcomeEmail({
+          studentName: params.studentName,
+          studentCode: params.studentCode,
+          loginEmail: params.toEmail,
+          temporaryPassword: params.temporaryPassword,
+          logoMode,
+          logoUrl: env.emailLogoUrl,
+        }),
+    },
+    transporterOrOptions
+  );
 }

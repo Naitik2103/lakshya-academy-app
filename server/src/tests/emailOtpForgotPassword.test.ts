@@ -210,6 +210,7 @@ vi.mock('../config/prisma.js', () => {
           return row;
         }
       ),
+      updateMany: vi.fn(async () => ({ count: 0 })),
     },
     $transaction: vi.fn(async (arg: unknown) => {
       if (typeof arg === 'function') {

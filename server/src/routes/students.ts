@@ -17,8 +17,17 @@ import { authenticate } from '../middleware/auth.js';
 import { canAccessStudent, requirePermission, resolveBranchFilter } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
+import {
+  isEmailDeliveryConfigured,
+  normalizeEmailAddress,
+  sendStudentWelcomeEmail,
+} from '../services/emailOtpService.js';
 import { computeFeeLedger, recalculateAssignmentTx, roundMoney } from '../services/feeCalculator.js';
 import { notifyStudentAndParents } from '../services/notificationService.js';
+import {
+  markTemporaryPasswordRequiredTx,
+  onboardingTempPasswordMarkerId,
+} from '../services/onboardingService.js';
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import { buildStudentProfilePdfBuffer } from '../services/reportPdf.js';
 import { nextReceiptNumber, nextStudentCode } from '../services/sequenceService.js';
@@ -557,40 +566,20 @@ router.post(
           continue;
         }
 
-        const tempHash = await bcrypt.hash(generateTemporaryPassword(), 10);
         await prisma.$transaction(async (tx) => {
           const studentCode = row.studentCode || (await nextStudentCode(tx));
-          const email = row.email || `${studentCode.toLowerCase()}@student.lakshya.edu.in`;
-          const existingUser = await tx.user.findFirst({
-            where: { OR: [{ email }, { mobile: row.mobile }] },
-          });
-
-          const userId = existingUser
-            ? existingUser.id
-            : (
-                await tx.user.create({
-                  data: {
-                    email,
-                    mobile: row.mobile,
-                    fullName: row.fullName,
-                    passwordHash: tempHash,
-                    roleId: studentRole.id,
-                    roleType: RoleType.STUDENT,
-                    branchId: scopedBranchId,
-                  },
-                })
-              ).id;
+          const normalizedRowEmail = row.email ? normalizeEmailAddress(row.email) : null;
 
           const st = await tx.student.create({
             data: {
               studentCode,
-              userId: existingUser ? undefined : userId,
+              userId: null,
               fullName: row.fullName,
               fatherName: row.fatherName || null,
               motherName: row.motherName || null,
               mobile: row.mobile,
               alternateMobile: row.alternateMobile || null,
-              email,
+              email: normalizedRowEmail,
               gender: row.gender,
               address: row.address || null,
               branchId: scopedBranchId,
@@ -805,34 +794,20 @@ router.post(
 
       const totalFee = Number(r['Total Fees'] || r['totalCourseFees'] || 68000);
       const discount = Number(r['Discount'] || r['discount'] || 0);
-      const tempPasswordHash = await bcrypt.hash(generateTemporaryPassword(), 10);
 
       try {
         await prisma.$transaction(async (tx) => {
           const studentCode = await nextStudentCode(tx);
-          const email = String(r['Email'] || r['email'] || `${studentCode.toLowerCase()}@student.lakshya.edu.in`).trim();
-          const existingUser = await tx.user.findFirst({ where: { OR: [{ email }, { mobile }] } });
-          const user =
-            existingUser ??
-            (await tx.user.create({
-              data: {
-                email,
-                mobile,
-                fullName,
-                passwordHash: tempPasswordHash,
-                roleId: studentRole.id,
-                roleType: RoleType.STUDENT,
-                branchId: defaultBranchId,
-              },
-            }));
+          const rawImportEmail = String(r['Email'] || r['email'] || '').trim();
+          const normalizedImportEmail = rawImportEmail ? normalizeEmailAddress(rawImportEmail) : null;
 
           const st = await tx.student.create({
             data: {
               studentCode,
-              userId: existingUser ? undefined : user.id,
+              userId: null,
               fullName,
               mobile,
-              email,
+              email: normalizedImportEmail,
               address: String(r['Address'] || ''),
               branchId: defaultBranchId,
               courseId: defaultBatch.courseId,
@@ -1001,6 +976,105 @@ router.get('/:id/pdf', authenticate, async (req, res) => {
   res.send(pdfBuffer);
 });
 
+type OnboardingStatus =
+  | 'EMAIL_SENT'
+  | 'EMAIL_FAILED'
+  | 'ALTERNATIVE_ONBOARDING_REQUIRED';
+
+interface OnboardingResult {
+  status: OnboardingStatus;
+  emailSent: boolean;
+  loginEnabled: boolean;
+  showOnboardingWelcome: boolean;
+  message: string;
+}
+
+async function sendWelcomeEmailAndFinalizeStudentPortal(params: {
+  student: { id: string; studentCode: string; fullName: string; branchId: string; status: StudentStatus };
+  pendingUserId: string;
+  studentEmail: string;
+  temporaryPassword: string;
+  adminUser: { id: string; fullName: string; roleType: RoleType };
+  ipAddress?: string;
+}): Promise<OnboardingResult> {
+  const { student, pendingUserId, studentEmail, temporaryPassword, adminUser, ipAddress } = params;
+
+  try {
+    await sendStudentWelcomeEmail({
+      toEmail: studentEmail,
+      studentName: student.fullName,
+      studentCode: student.studentCode,
+      temporaryPassword,
+    });
+
+    const shouldActivateLogin = student.status === StudentStatus.ACTIVE;
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: pendingUserId },
+        data: { isActive: shouldActivateLogin },
+      });
+      await tx.activityLog.create({
+        data: {
+          userId: adminUser.id,
+          userName: adminUser.fullName,
+          userRole: adminUser.roleType,
+          branchId: student.branchId,
+          action: 'STUDENT_WELCOME_EMAIL_SENT',
+          entityType: 'Student',
+          entityId: student.id,
+          description: `Sent onboarding welcome email for student ${student.studentCode}`,
+          ipAddress: ipAddress ?? null,
+        },
+      });
+    });
+
+    return {
+      status: 'EMAIL_SENT',
+      emailSent: true,
+      loginEnabled: shouldActivateLogin,
+      showOnboardingWelcome: true,
+      message: shouldActivateLogin
+        ? 'Welcome email with temporary login credentials sent to the student.'
+        : 'Welcome email sent. Portal login remains disabled while student status is not ACTIVE.',
+    };
+  } catch {
+    await prisma.$transaction(async (tx) => {
+      await tx.activityLog.deleteMany({
+        where: { id: onboardingTempPasswordMarkerId(pendingUserId) },
+      });
+      await tx.student.update({
+        where: { id: student.id },
+        data: { userId: null },
+      });
+      await tx.user.delete({
+        where: { id: pendingUserId },
+      });
+      await tx.activityLog.create({
+        data: {
+          userId: adminUser.id,
+          userName: adminUser.fullName,
+          userRole: adminUser.roleType,
+          branchId: student.branchId,
+          action: 'STUDENT_WELCOME_EMAIL_FAILED',
+          entityType: 'Student',
+          entityId: student.id,
+          description: `Welcome email delivery failed for ${student.studentCode}; portal login removed safely`,
+          ipAddress: ipAddress ?? null,
+        },
+      });
+    });
+
+    return {
+      status: 'EMAIL_FAILED',
+      emailSent: false,
+      loginEnabled: false,
+      showOnboardingWelcome: false,
+      message:
+        'Student admission was saved, but the welcome email failed to send. Portal login is disabled until welcome email onboarding is retried.',
+    };
+  }
+}
+
 router.post(
   '/',
   authenticate,
@@ -1014,11 +1088,18 @@ router.post(
         : body.branchId;
 
     const normalizedMobile = normalizePhone(body.mobile);
+    const rawEmail = body.email?.trim() || '';
+    const normalizedEmail = rawEmail ? normalizeEmailAddress(rawEmail) : null;
+    if (rawEmail && !normalizedEmail) {
+      res.status(400).json({ error: 'Enter a valid student email address' });
+      return;
+    }
+
     const duplicateStudent = await prisma.student.findFirst({
       where: {
         OR: [
           { mobile: normalizedMobile },
-          ...(body.email ? [{ email: { equals: body.email.trim(), mode: 'insensitive' as const } }] : []),
+          ...(normalizedEmail ? [{ email: { equals: normalizedEmail, mode: 'insensitive' as const } }] : []),
         ],
       },
       select: { id: true, studentCode: true, fullName: true, mobile: true },
@@ -1029,6 +1110,24 @@ router.post(
         error: `A student with this mobile/email already exists (${duplicateStudent.fullName} • ${duplicateStudent.studentCode})`,
       });
       return;
+    }
+
+    if (normalizedEmail) {
+      const existingPortalUser = await prisma.user.findFirst({
+        where: {
+          OR: [
+            { email: { equals: normalizedEmail, mode: 'insensitive' } },
+            { mobile: normalizedMobile },
+          ],
+        },
+        select: { id: true },
+      });
+      if (existingPortalUser) {
+        res.status(409).json({
+          error: 'An account with this student email or mobile number already exists.',
+        });
+        return;
+      }
     }
 
     const fatherName = (body.fatherName || body.parentName || '').trim();
@@ -1050,24 +1149,25 @@ router.post(
       prisma.batch.findUniqueOrThrow({ where: { id: body.batchId } }),
     ]);
 
-    const studentTempPassword = generateTemporaryPassword();
-    const studentPasswordHash = await bcrypt.hash(studentTempPassword, 10);
-    const parentPasswordHash = await bcrypt.hash(generateTemporaryPassword(), 10);
+    const emailServiceReady = isEmailDeliveryConfigured();
+    const shouldProvisionEmailPortal = Boolean(normalizedEmail && emailServiceReady);
+    const studentTempPassword = shouldProvisionEmailPortal ? generateTemporaryPassword() : null;
+    const studentPasswordHash = studentTempPassword
+      ? await bcrypt.hash(studentTempPassword, 10)
+      : null;
+    const parentPasswordHash = body.parentEmail
+      ? await bcrypt.hash(generateTemporaryPassword(), 10)
+      : null;
     const dueDate = body.dueDate ? new Date(body.dueDate) : new Date(Date.now() + 15 * 24 * 60 * 60 * 1000);
 
     const created = await prisma.$transaction(async (tx) => {
       const studentCode = await nextStudentCode(tx);
-      const studentEmail = body.email?.trim() || `${studentCode.toLowerCase()}@student.lakshya.edu.in`;
 
-      const existingUser = await tx.user.findFirst({
-        where: { OR: [{ email: studentEmail }, { mobile: normalizedMobile }] },
-      });
-
-      const studentUser =
-        existingUser ??
-        (await tx.user.create({
+      let pendingStudentUserId: string | null = null;
+      if (shouldProvisionEmailPortal && normalizedEmail && studentPasswordHash) {
+        const studentUser = await tx.user.create({
           data: {
-            email: studentEmail,
+            email: normalizedEmail,
             mobile: normalizedMobile,
             fullName: body.fullName.trim(),
             avatarUrl: body.avatarUrl ?? null,
@@ -1075,13 +1175,24 @@ router.post(
             roleId: studentRole.id,
             roleType: RoleType.STUDENT,
             branchId,
+            // Kept disabled until welcome email delivery is confirmed by provider
+            isActive: false,
           },
-        }));
+        });
+        pendingStudentUserId = studentUser.id;
+        await markTemporaryPasswordRequiredTx(tx, {
+          userId: studentUser.id,
+          fullName: studentUser.fullName,
+          roleType: RoleType.STUDENT,
+          branchId,
+          ipAddress: req.ip ?? null,
+        });
+      }
 
       const student = await tx.student.create({
         data: {
           studentCode,
-          userId: existingUser ? undefined : studentUser.id,
+          userId: pendingStudentUserId,
           fullName: body.fullName.trim(),
           fatherName,
           motherName: body.motherName?.trim() || null,
@@ -1089,7 +1200,7 @@ router.post(
           gender: body.gender,
           mobile: normalizedMobile,
           alternateMobile: body.alternateMobile ? normalizePhone(body.alternateMobile) : null,
-          email: studentEmail,
+          email: normalizedEmail,
           avatarUrl: body.avatarUrl ?? null,
           address: body.address ?? null,
           branchId,
@@ -1109,23 +1220,26 @@ router.post(
       let parent = await tx.parent.findUnique({ where: { mobile: parentMobile } });
       if (!parent) {
         let parentUserId: string | null = null;
-        if (body.parentEmail) {
-          const existingParentUser = await tx.user.findUnique({ where: { email: body.parentEmail } });
-          if (!existingParentUser) {
-            const pu = await tx.user.create({
-              data: {
-                email: body.parentEmail,
-                mobile: parentMobile,
-                fullName: fatherName,
-                passwordHash: parentPasswordHash,
-                roleId: parentRole.id,
-                roleType: RoleType.PARENT,
-                branchId,
-              },
-            });
-            parentUserId = pu.id;
-          } else {
-            parentUserId = existingParentUser.id;
+        if (body.parentEmail && parentPasswordHash) {
+          const normalizedParentEmail = normalizeEmailAddress(body.parentEmail);
+          if (normalizedParentEmail) {
+            const existingParentUser = await tx.user.findUnique({ where: { email: normalizedParentEmail } });
+            if (!existingParentUser) {
+              const pu = await tx.user.create({
+                data: {
+                  email: normalizedParentEmail,
+                  mobile: parentMobile,
+                  fullName: fatherName,
+                  passwordHash: parentPasswordHash,
+                  roleId: parentRole.id,
+                  roleType: RoleType.PARENT,
+                  branchId,
+                },
+              });
+              parentUserId = pu.id;
+            } else {
+              parentUserId = existingParentUser.id;
+            }
           }
         }
         parent = await tx.parent.create({
@@ -1133,7 +1247,7 @@ router.post(
             userId: parentUserId,
             fullName: fatherName,
             mobile: parentMobile,
-            email: body.parentEmail || null,
+            email: body.parentEmail ? normalizeEmailAddress(body.parentEmail) : null,
             address: body.address || null,
           },
         });
@@ -1233,7 +1347,7 @@ router.post(
         tx
       );
 
-      return { student, initialReceipt };
+      return { student, initialReceipt, pendingStudentUserId };
     });
 
     await recordAuditLog({
@@ -1248,11 +1362,166 @@ router.post(
       ipAddress: req.ip,
     });
 
+    let onboarding: OnboardingResult;
+    let studentResponse = created.student;
+
+    if (!normalizedEmail) {
+      onboarding = {
+        status: 'ALTERNATIVE_ONBOARDING_REQUIRED',
+        emailSent: false,
+        loginEnabled: false,
+        showOnboardingWelcome: false,
+        message:
+          'Student registered without an email address. Portal login requires an email address or an alternative onboarding method.',
+      };
+    } else if (!emailServiceReady || !created.pendingStudentUserId || !studentTempPassword) {
+      onboarding = {
+        status: 'EMAIL_FAILED',
+        emailSent: false,
+        loginEnabled: false,
+        showOnboardingWelcome: false,
+        message:
+          'Student admission was saved, but portal login was not enabled because email delivery is not configured on the server.',
+      };
+    } else {
+      onboarding = await sendWelcomeEmailAndFinalizeStudentPortal({
+        student: created.student,
+        pendingUserId: created.pendingStudentUserId,
+        studentEmail: normalizedEmail,
+        temporaryPassword: studentTempPassword,
+        adminUser: req.user!,
+        ipAddress: req.ip,
+      });
+      if (onboarding.status === 'EMAIL_FAILED') {
+        studentResponse = { ...created.student, userId: null };
+      }
+    }
+
     res.status(201).json({
-      ...created.student,
+      ...studentResponse,
       initialReceipt: created.initialReceipt,
-      temporaryPassword: studentTempPassword,
+      onboarding,
     });
+  }
+);
+
+router.post(
+  '/:id/retry-onboarding',
+  authenticate,
+  requirePermission('canRegisterStudents'),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const allowed = await canAccessStudent(req.user!, id);
+    if (!allowed) {
+      res.status(403).json({ error: 'Access denied to this student profile' });
+      return;
+    }
+
+    const student = await prisma.student.findUnique({
+      where: { id },
+      include: { user: { select: { id: true, isActive: true } } },
+    });
+    if (!student) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+
+    const normalizedEmail = student.email ? normalizeEmailAddress(student.email) : null;
+    if (!normalizedEmail) {
+      res.status(400).json({
+        error: 'This student has no valid email address. Update the email or use an alternative onboarding method.',
+      });
+      return;
+    }
+
+    if (student.userId && student.user?.isActive) {
+      res.status(409).json({ error: 'Portal login account is already active for this student.' });
+      return;
+    }
+
+    if (!isEmailDeliveryConfigured()) {
+      res.status(503).json({ error: 'Email delivery service is not configured on the server.' });
+      return;
+    }
+
+    const normalizedMobile = normalizePhone(student.mobile);
+    const conflictingUser = await prisma.user.findFirst({
+      where: {
+        ...(student.userId ? { id: { not: student.userId } } : {}),
+        OR: [
+          { email: { equals: normalizedEmail, mode: 'insensitive' } },
+          { mobile: normalizedMobile },
+        ],
+      },
+      select: { id: true },
+    });
+    if (conflictingUser) {
+      res.status(409).json({
+        error: 'An account with this email or mobile number already exists.',
+      });
+      return;
+    }
+
+    const studentRole = await prisma.role.findUniqueOrThrow({ where: { name: RoleType.STUDENT } });
+    const tempPassword = generateTemporaryPassword();
+    const passwordHash = await bcrypt.hash(tempPassword, 10);
+
+    const pendingUser = await prisma.$transaction(async (tx) => {
+      const user = student.userId
+        ? await tx.user.update({
+            where: { id: student.userId },
+            data: {
+              email: normalizedEmail,
+              mobile: normalizedMobile,
+              fullName: student.fullName,
+              passwordHash,
+              isActive: false,
+            },
+          })
+        : await tx.user.create({
+            data: {
+              email: normalizedEmail,
+              mobile: normalizedMobile,
+              fullName: student.fullName,
+              passwordHash,
+              roleId: studentRole.id,
+              roleType: RoleType.STUDENT,
+              branchId: student.branchId,
+              isActive: false,
+            },
+          });
+
+      await tx.student.update({
+        where: { id: student.id },
+        data: { userId: user.id, email: normalizedEmail },
+      });
+
+      await markTemporaryPasswordRequiredTx(tx, {
+        userId: user.id,
+        fullName: user.fullName,
+        roleType: RoleType.STUDENT,
+        branchId: student.branchId,
+        ipAddress: req.ip ?? null,
+      });
+
+      return user;
+    });
+
+    const onboarding = await sendWelcomeEmailAndFinalizeStudentPortal({
+      student,
+      pendingUserId: pendingUser.id,
+      studentEmail: normalizedEmail,
+      temporaryPassword: tempPassword,
+      adminUser: req.user!,
+      ipAddress: req.ip,
+    });
+
+    if (onboarding.status === 'EMAIL_FAILED') {
+      res.status(502).json({ error: onboarding.message, onboarding });
+      return;
+    }
+
+    res.json({ onboarding });
   }
 );
 

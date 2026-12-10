@@ -49,6 +49,12 @@ export default function MoreMenuScreen() {
       icon: 'settings-outline' as const,
       route: '/(tabs)/more/settings',
     },
+    {
+      title: 'Change Password',
+      subtitle: 'Update your login password and account security',
+      icon: 'key-outline' as const,
+      route: '/(tabs)/more/change-password',
+    },
   ].filter(Boolean) as {
     title: string;
     subtitle: string;

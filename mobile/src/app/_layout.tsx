@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Slot, router, useSegments } from 'expo-router';
+import { type Href, Slot, router, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { Platform, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -56,11 +56,20 @@ function AuthGate() {
   useEffect(() => {
     if (!isHydrated) return;
     const inAuthGroup = segments[0] === '(auth)';
-    const isDedicatedPayLink = inAuthGroup && segments[1] === 'pay-link';
+    const authSegment = segments[1] as string | undefined;
+    const isDedicatedPayLink = inAuthGroup && authSegment === 'pay-link';
+    const isWelcomeScreen = inAuthGroup && authSegment === 'change-temporary-password';
 
     if (!token || !user) {
-      if (!inAuthGroup) {
+      if (!inAuthGroup || isWelcomeScreen) {
         router.replace('/(auth)/login');
+      }
+      return;
+    }
+
+    if (user.showOnboardingWelcome) {
+      if (!isWelcomeScreen) {
+        router.replace('/(auth)/change-temporary-password' as Href);
       }
       return;
     }

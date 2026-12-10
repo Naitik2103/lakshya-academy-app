@@ -29,6 +29,11 @@ import {
   sendPasswordResetOtpEmail,
   verifyOtpHashConstantTime,
 } from '../services/emailOtpService.js';
+import {
+  clearTemporaryPasswordMarkerTx,
+  hasPendingOnboardingWelcome,
+  markOnboardingContinueChosen,
+} from '../services/onboardingService.js';
 import { resolveStaffPermissions } from '../services/staffPermissions.js';
 import { createRouter } from '../utils/createRouter.js';
 
@@ -151,7 +156,10 @@ async function createSessionToken(userId: string, roleType: string, deviceInfo?:
   return { token, expiresAt };
 }
 
-function serializeAuthUser(user: NonNullable<Awaited<ReturnType<typeof findUserWithProfile>>>) {
+function serializeAuthUser(
+  user: NonNullable<Awaited<ReturnType<typeof findUserWithProfile>>>,
+  showOnboardingWelcome = false
+) {
   const permissions = resolveStaffPermissions({
     roleType: user.roleType,
     staffPermissions: user.staffPermissions,
@@ -170,6 +178,7 @@ function serializeAuthUser(user: NonNullable<Awaited<ReturnType<typeof findUserW
     fullName: user.fullName,
     avatarUrl: user.avatarUrl,
     roleType: user.roleType,
+    showOnboardingWelcome,
     branch: user.branch,
     permissions,
     studentProfile: user.studentProfile,
@@ -209,7 +218,10 @@ router.post('/login', authRateLimiter, validateBody(loginSchema), async (req, re
     data: { lastLoginAt: new Date() },
   });
 
-  const { token, expiresAt } = await createSessionToken(user.id, user.roleType, deviceInfo);
+  const [{ token, expiresAt }, showOnboardingWelcome] = await Promise.all([
+    createSessionToken(user.id, user.roleType, deviceInfo),
+    hasPendingOnboardingWelcome(user.id),
+  ]);
 
   await recordAuditLog({
     userId: user.id,
@@ -226,7 +238,7 @@ router.post('/login', authRateLimiter, validateBody(loginSchema), async (req, re
   res.json({
     token,
     expiresAt,
-    user: serializeAuthUser(user),
+    user: serializeAuthUser(user, showOnboardingWelcome),
   });
 });
 
@@ -286,7 +298,10 @@ router.post('/google', authRateLimiter, validateBody(googleLoginSchema), async (
     },
   });
 
-  const { token, expiresAt } = await createSessionToken(user.id, user.roleType, deviceInfo);
+  const [{ token, expiresAt }, showOnboardingWelcome] = await Promise.all([
+    createSessionToken(user.id, user.roleType, deviceInfo),
+    hasPendingOnboardingWelcome(user.id),
+  ]);
 
   await recordAuditLog({
     userId: user.id,
@@ -303,7 +318,7 @@ router.post('/google', authRateLimiter, validateBody(googleLoginSchema), async (
   res.json({
     token,
     expiresAt,
-    user: serializeAuthUser(user),
+    user: serializeAuthUser(user, showOnboardingWelcome),
   });
 });
 
@@ -341,7 +356,12 @@ router.get('/me', authenticate, async (req, res) => {
     return;
   }
 
-  res.json(serializeAuthUser(user));
+  res.json(serializeAuthUser(user, req.user!.showOnboardingWelcome));
+});
+
+router.post('/onboarding/continue', authenticate, async (req, res) => {
+  await markOnboardingContinueChosen(req.user!.id, req.ip ?? null);
+  res.json({ showOnboardingWelcome: false });
 });
 
 function findActiveUserByEmail(normalizedEmail: string) {
@@ -643,6 +663,8 @@ router.post('/reset-password', otpVerifyRateLimiter, validateBody(resetSchema), 
       return false;
     }
 
+    await clearTemporaryPasswordMarkerTx(tx, user.id);
+
     await tx.userSession.updateMany({
       where: { userId: user.id, revokedAt: null },
       data: { revokedAt: new Date() },
@@ -687,25 +709,45 @@ router.post('/change-password', authenticate, validateBody(changePasswordSchema)
     return;
   }
 
+  if (currentPassword === newPassword) {
+    res.status(400).json({ error: 'New password must be different from your current password' });
+    return;
+  }
+
   const passwordHash = await bcrypt.hash(newPassword, 10);
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { passwordHash },
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: user.id },
+      data: { passwordHash },
+    });
+
+    await clearTemporaryPasswordMarkerTx(tx, user.id);
+
+    await tx.userSession.updateMany({
+      where: {
+        userId: user.id,
+        revokedAt: null,
+        ...(req.user!.tokenId ? { tokenId: { not: req.user!.tokenId } } : {}),
+      },
+      data: { revokedAt: new Date() },
+    });
+
+    await tx.activityLog.create({
+      data: {
+        userId: user.id,
+        userName: user.fullName,
+        userRole: user.roleType,
+        branchId: user.branchId,
+        action: 'PASSWORD_CHANGED',
+        entityType: 'User',
+        entityId: user.id,
+        description: `${user.fullName} updated their password`,
+        ipAddress: req.ip ?? null,
+      },
+    });
   });
 
-  await recordAuditLog({
-    userId: user.id,
-    userName: user.fullName,
-    userRole: user.roleType,
-    branchId: user.branchId,
-    action: 'PASSWORD_CHANGED',
-    entityType: 'User',
-    entityId: user.id,
-    description: `${user.fullName} updated their password`,
-    ipAddress: req.ip,
-  });
-
-  res.json({ message: 'Password updated successfully' });
+  res.json({ message: 'Password updated successfully', showOnboardingWelcome: false });
 });
 
 export default router;

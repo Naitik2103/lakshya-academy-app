@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { RoleType } from '@prisma/client';
 import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
+import { hasPendingOnboardingWelcome } from '../services/onboardingService.js';
 import { resolveStaffPermissions, type StaffPermissions } from '../services/staffPermissions.js';
 
 export interface AuthUser {
@@ -12,6 +13,7 @@ export interface AuthUser {
   roleType: RoleType;
   branchId: string | null;
   tokenId?: string;
+  showOnboardingWelcome: boolean;
   studentId: string | null;
   parentId: string | null;
   linkedStudentIds: string[];
@@ -79,6 +81,8 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       return;
     }
 
+    const showOnboardingWelcome = await hasPendingOnboardingWelcome(user.id);
+
     const permissions = resolveStaffPermissions({
       roleType: user.roleType,
       staffPermissions: user.staffPermissions,
@@ -97,6 +101,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       roleType: user.roleType,
       branchId: user.branchId,
       tokenId: decoded.jti,
+      showOnboardingWelcome,
       studentId: user.studentProfile?.id ?? null,
       parentId: user.parentProfile?.id ?? null,
       linkedStudentIds: user.parentProfile?.children.map((c) => c.studentId) ?? [],

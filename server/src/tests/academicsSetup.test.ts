@@ -236,6 +236,9 @@ vi.mock('../config/prisma.js', () => {
       studentFeeAssignment: {
         findMany: vi.fn(async () => []),
       },
+      activityLog: {
+        findUnique: vi.fn(async () => null),
+      },
     },
   };
 });

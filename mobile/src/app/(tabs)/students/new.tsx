@@ -145,7 +145,17 @@ export default function NewStudentScreen() {
   const mutation = useMutation({
     mutationFn: (values: FormValues) => {
       const initialAmt = Number(values.initialPaymentAmount || 0);
-      return apiRequest<{ id: string; studentCode: string }>('/api/students', {
+      return apiRequest<{
+        id: string;
+        studentCode: string;
+        onboarding?: {
+          status: 'EMAIL_SENT' | 'EMAIL_FAILED' | 'ALTERNATIVE_ONBOARDING_REQUIRED';
+          emailSent: boolean;
+          loginEnabled: boolean;
+          showOnboardingWelcome: boolean;
+          message: string;
+        };
+      }>('/api/students', {
         method: 'POST',
         body: JSON.stringify({
           fullName: values.fullName.trim(),
@@ -182,11 +192,47 @@ export default function NewStudentScreen() {
       void queryClient.invalidateQueries({ queryKey: ['students'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
-      Alert.alert(
-        'Student Registered',
-        `Student ID ${created.studentCode} created successfully.`,
-        [{ text: 'View Profile', onPress: () => router.replace(`/(tabs)/students/${created.id}`) }]
-      );
+
+      const onboarding = created.onboarding;
+      if (onboarding?.status === 'EMAIL_FAILED') {
+        Alert.alert(
+          'Student Saved — Welcome Email Failed',
+          `Student ID ${created.studentCode} was saved, but the welcome email could not be sent. Portal login remains disabled until email onboarding succeeds.`,
+          [
+            {
+              text: 'Retry Welcome Email',
+              onPress: () => {
+                void apiRequest<{ onboarding: { message: string } }>(
+                  `/api/students/${created.id}/retry-onboarding`,
+                  { method: 'POST' }
+                )
+                  .then((retryRes) => {
+                    Alert.alert('Welcome Email Sent', retryRes.onboarding.message, [
+                      { text: 'View Profile', onPress: () => router.replace(`/(tabs)/students/${created.id}`) },
+                    ]);
+                  })
+                  .catch((err) => {
+                    Alert.alert(
+                      'Retry Failed',
+                      err instanceof ApiError ? err.message : 'Unable to send welcome email right now.',
+                      [{ text: 'View Profile', onPress: () => router.replace(`/(tabs)/students/${created.id}`) }]
+                    );
+                  });
+              },
+            },
+            { text: 'View Profile', onPress: () => router.replace(`/(tabs)/students/${created.id}`) },
+          ]
+        );
+        return;
+      }
+
+      const detailMessage = onboarding?.message
+        ? `Student ID ${created.studentCode} created.\n\n${onboarding.message}`
+        : `Student ID ${created.studentCode} created successfully.`;
+
+      Alert.alert('Student Registered', detailMessage, [
+        { text: 'View Profile', onPress: () => router.replace(`/(tabs)/students/${created.id}`) },
+      ]);
     },
     onError: (err) => {
       setServerError(err instanceof ApiError ? err.message : 'Failed to register student');
