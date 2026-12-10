@@ -21,6 +21,7 @@ import notificationRoutes from './routes/notifications.js';
 import activityLogRoutes from './routes/activityLogs.js';
 import settingsRoutes from './routes/settings.js';
 import { renderPublicPaymentLinkPage } from './views/hostedCheckout.js';
+import { resolveEmailLogoAsset } from './services/emailOtpService.js';
 
 export function createApp() {
   const app = express();
@@ -98,6 +99,17 @@ export function createApp() {
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/activity-logs', activityLogRoutes);
   app.use('/api/settings', settingsRoutes);
+
+  app.get('/branding/lakshya-logo.jpg', (_req, res) => {
+    const asset = resolveEmailLogoAsset();
+    if (!asset) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', asset.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(asset.filePath);
+  });
 
   app.get('/pay/:token', (req, res) => {
     res.setHeader(

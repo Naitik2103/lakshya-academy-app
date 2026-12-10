@@ -41,6 +41,18 @@ const state = vi.hoisted(() => {
     }>;
   };
 
+  type BrevoCapturedRequest = {
+    url: string;
+    headers: Record<string, string>;
+    body: {
+      sender: { name: string; email: string };
+      to: Array<{ email: string; name?: string }>;
+      subject: string;
+      htmlContent: string;
+      textContent: string;
+    };
+  };
+
   return {
     users: [] as MockUser[],
     sessions: [] as { id: string; userId: string; tokenId: string; revokedAt: Date | null }[],
@@ -53,9 +65,11 @@ const state = vi.hoisted(() => {
       description: string;
     }[],
     sentMails: [] as SentMail[],
+    brevoRequests: [] as BrevoCapturedRequest[],
     mockSendMail: vi.fn(async (mail: SentMail) => {
       return { messageId: `mock_msg_${Date.now()}`, accepted: [mail.to] };
     }),
+    mockFetch: vi.fn<typeof fetch>(),
   };
 });
 
@@ -222,8 +236,11 @@ import {
   createPendingOtpRecord,
   EMAIL_OTP_MAX_ATTEMPTS,
   hashResetAuthorizationToken,
+  isEmailDeliveryConfigured,
   parsePendingOtpRecord,
+  resolveActiveEmailProvider,
   resolveEmailLogoAsset,
+  sendPasswordResetOtpEmail,
   verifyOtpHashConstantTime,
 } from '../services/emailOtpService.js';
 import { checkOtpIdentifierRateLimit } from '../middleware/rateLimiter.js';
@@ -231,16 +248,26 @@ import { checkOtpIdentifierRateLimit } from '../middleware/rateLimiter.js';
 const app = createApp();
 
 function extractOtpFromLastEmail(): string {
-  const latest = state.sentMails[state.sentMails.length - 1];
-  const match = latest?.text?.match(/\b(\d{6})\b/);
+  const latestBrevo = state.brevoRequests[state.brevoRequests.length - 1];
+  const latestText = latestBrevo?.body.textContent ?? state.sentMails[state.sentMails.length - 1]?.text;
+  const match = latestText?.match(/\b(\d{6})\b/);
   if (!match) {
     throw new Error('No 6-digit OTP found in mocked sent email');
   }
   return match[1];
 }
 
-describe('Gmail SMTP Email OTP Forgot Password Security & Flow', () => {
+describe('Brevo HTTPS & Branded Email OTP Forgot Password Security & Flow', () => {
   beforeEach(async () => {
+    env.emailProvider = 'brevo';
+    env.brevoApiKey = 'xkeysib_mock_test_key_only';
+    env.brevoApiUrl = 'https://api.brevo.com/v3/smtp/email';
+    env.brevoFromEmail = 'patelnaitik7838@gmail.com';
+    env.brevoFromName = 'Lakshya Academy';
+    env.brevoTimeoutMs = 10000;
+    env.emailLogoUrl = 'https://lakshya-academy-app.onrender.com/branding/lakshya-logo.jpg';
+    env.isRenderRuntime = false;
+
     env.smtpHost = 'smtp.gmail.com';
     env.smtpPort = 587;
     env.smtpSecure = false;
@@ -251,7 +278,25 @@ describe('Gmail SMTP Email OTP Forgot Password Security & Flow', () => {
     env.emailOtpExpiryMinutes = 5;
 
     state.sentMails = [];
+    state.brevoRequests = [];
     state.mockSendMail.mockClear();
+
+    state.mockFetch.mockReset();
+    state.mockFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      state.brevoRequests.push({ url, headers, body });
+      state.sentMails.push({
+        from: `"${body.sender?.name}" <${body.sender?.email}>`,
+        to: body.to?.[0]?.email,
+        subject: body.subject,
+        text: body.textContent,
+        html: body.htmlContent,
+      });
+      return new Response(JSON.stringify({ messageId: '<mock-brevo-message-id>' }), { status: 201 });
+    });
+    vi.stubGlobal('fetch', state.mockFetch);
 
     const oldHash = await bcrypt.hash('OldPassword@123', 10);
     state.users = [
@@ -324,6 +369,90 @@ describe('Gmail SMTP Email OTP Forgot Password Security & Flow', () => {
         mobile: '9822011004',
         passwordHash: oldHash,
         fullName: 'Kavita Desai',
+        avatarUrl: null,
+        roleId: 'role_staff',
+        roleType: 'STAFF',
+        branchId: null,
+        isActive: true,
+        resetTokenHash: null,
+        resetTokenExp: null,
+        lastLoginAt: null,
+        googleSub: null,
+        staffPermissions: null,
+        branch: null,
+        studentProfile: null,
+        parentProfile: null,
+        teacherProfile: null,
+      },
+      {
+        id: 'user_admin_5',
+        email: 'admin5@lakshyaacademy.edu.in',
+        mobile: '9822011005',
+        passwordHash: oldHash,
+        fullName: 'Neha Joshi',
+        avatarUrl: null,
+        roleId: 'role_staff',
+        roleType: 'STAFF',
+        branchId: null,
+        isActive: true,
+        resetTokenHash: null,
+        resetTokenExp: null,
+        lastLoginAt: null,
+        googleSub: null,
+        staffPermissions: null,
+        branch: null,
+        studentProfile: null,
+        parentProfile: null,
+        teacherProfile: null,
+      },
+      {
+        id: 'user_admin_6',
+        email: 'admin6@lakshyaacademy.edu.in',
+        mobile: '9822011006',
+        passwordHash: oldHash,
+        fullName: 'Vikram Rana',
+        avatarUrl: null,
+        roleId: 'role_staff',
+        roleType: 'STAFF',
+        branchId: null,
+        isActive: true,
+        resetTokenHash: null,
+        resetTokenExp: null,
+        lastLoginAt: null,
+        googleSub: null,
+        staffPermissions: null,
+        branch: null,
+        studentProfile: null,
+        parentProfile: null,
+        teacherProfile: null,
+      },
+      {
+        id: 'user_admin_7',
+        email: 'admin7@lakshyaacademy.edu.in',
+        mobile: '9822011007',
+        passwordHash: oldHash,
+        fullName: 'Meera Nair',
+        avatarUrl: null,
+        roleId: 'role_staff',
+        roleType: 'STAFF',
+        branchId: null,
+        isActive: true,
+        resetTokenHash: null,
+        resetTokenExp: null,
+        lastLoginAt: null,
+        googleSub: null,
+        staffPermissions: null,
+        branch: null,
+        studentProfile: null,
+        parentProfile: null,
+        teacherProfile: null,
+      },
+      {
+        id: 'user_admin_8',
+        email: 'admin8@lakshyaacademy.edu.in',
+        mobile: '9822011008',
+        passwordHash: oldHash,
+        fullName: 'Siddharth Rao',
         avatarUrl: null,
         roleId: 'role_staff',
         roleType: 'STAFF',
@@ -414,8 +543,18 @@ describe('Gmail SMTP Email OTP Forgot Password Security & Flow', () => {
     expect(activeRes.body).toEqual(inactiveRes.body);
     expect(JSON.stringify(activeRes.body)).not.toContain('resetToken');
 
-    // Only the active registered account actually triggered an SMTP email
-    expect(state.sentMails).toHaveLength(1);
+    // Only the active registered account triggered a Brevo HTTPS API call (never SMTP)
+    expect(state.mockSendMail).not.toHaveBeenCalled();
+    expect(state.brevoRequests).toHaveLength(1);
+    const reqPayload = state.brevoRequests[0];
+    expect(reqPayload.url).toBe('https://api.brevo.com/v3/smtp/email');
+    expect(reqPayload.headers['api-key']).toBe('xkeysib_mock_test_key_only');
+    expect(reqPayload.body.sender).toEqual({
+      name: 'Lakshya Academy',
+      email: 'patelnaitik7838@gmail.com',
+    });
+    expect(reqPayload.body.to[0].email).toBe('admin1@lakshyaacademy.edu.in');
+
     const mail = state.sentMails[0];
     expect(mail.from).toContain('patelnaitik7838@gmail.com');
     expect(mail.to).toBe('admin1@lakshyaacademy.edu.in');
@@ -427,7 +566,7 @@ describe('Gmail SMTP Email OTP Forgot Password Security & Flow', () => {
     expect(mail.text).toContain('Lakshya Academy Team');
     expect(mail.text).toContain('automated security email');
 
-    // HTML matches app theme colors (teal/saffron/white) and uses inline-table layout + CID logo
+    // HTML matches app theme colors (teal/saffron/white) and uses HTTPS logo URL for Brevo
     expect(mail.html).toContain('role="presentation"');
     expect(mail.html).toContain('#F7F8F6');
     expect(mail.html).toContain('#238C73');
@@ -436,13 +575,11 @@ describe('Gmail SMTP Email OTP Forgot Password Security & Flow', () => {
     expect(mail.html).toContain('#EAF7F3');
     expect(mail.html).toContain('#FFF8E6');
     expect(mail.html).toContain('Password Reset Request');
-    expect(mail.html).toContain('src="cid:lakshya-academy-logo"');
+    expect(mail.html).toContain('src="https://lakshya-academy-app.onrender.com/branding/lakshya-logo.jpg"');
     expect(mail.html).toContain('width="88"');
     expect(mail.html).toContain('height="88"');
     expect(mail.html).toContain('Lakshya Academy Team');
     expect(mail.html).not.toMatch(/C:\\|file:\/\/|\/assets\/lakshya/i);
-    expect(mail.attachments?.[0]?.cid).toBe('lakshya-academy-logo');
-    expect(mail.attachments?.[0]?.contentDisposition).toBe('inline');
     expect(state.users[0].resetTokenHash).not.toContain(extractOtpFromLastEmail());
   });
 
@@ -658,6 +795,121 @@ describe('Gmail SMTP Email OTP Forgot Password Security & Flow', () => {
     }
     const sixth = checkOtpIdentifierRateLimit(quotaEmail, 'request', t0 + 5 * 61_000);
     expect(sixth.allowed).toBe(false);
+  });
+
+  it('rolls back pending OTP hash when Brevo API returns an HTTP error and never leaks API key', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'unauthorized', message: 'Invalid api-key' }), { status: 401 })
+    );
+
+    const res = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: 'admin5@lakshyaacademy.edu.in' });
+
+    expect(res.status).toBe(502);
+    expect(res.body.error).toBe('Unable to send verification email right now. Please try again shortly.');
+    const user = state.users.find((u) => u.id === 'user_admin_5')!;
+    expect(user.resetTokenHash).toBeNull();
+    expect(user.resetTokenExp).toBeNull();
+    expect(errSpy).toHaveBeenCalled();
+    const logged = errSpy.mock.calls.flat().join(' ');
+    expect(logged).not.toContain(env.brevoApiKey);
+    expect(logged).toContain('401');
+    errSpy.mockRestore();
+  });
+
+  it('handles Brevo API request timeout via AbortController and rolls back pending OTP hash', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    env.brevoTimeoutMs = 20;
+
+    state.mockFetch.mockImplementationOnce((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal as AbortSignal | undefined;
+        if (signal) {
+          signal.addEventListener('abort', () => {
+            const abortErr = new Error('The operation was aborted.');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          });
+        }
+      });
+    });
+
+    const res = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: 'admin6@lakshyaacademy.edu.in' });
+
+    expect(res.status).toBe(502);
+    expect(res.body.error).toBe('Unable to send verification email right now. Please try again shortly.');
+    const user = state.users.find((u) => u.id === 'user_admin_6')!;
+    expect(user.resetTokenHash).toBeNull();
+    expect(user.resetTokenExp).toBeNull();
+    const logged = errSpy.mock.calls.flat().join(' ');
+    expect(logged).toContain('timed out');
+    expect(logged).not.toContain(env.brevoApiKey);
+    errSpy.mockRestore();
+  });
+
+  it('returns 503 when Brevo credentials are missing and never uses SMTP on Render runtime', async () => {
+    env.isRenderRuntime = true;
+    env.emailProvider = 'smtp';
+    expect(resolveActiveEmailProvider()).toBe('brevo');
+
+    env.brevoApiKey = '';
+    expect(isEmailDeliveryConfigured()).toBe(false);
+
+    const res = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: 'admin5@lakshyaacademy.edu.in' });
+
+    expect(res.status).toBe(503);
+    expect(state.mockSendMail).not.toHaveBeenCalled();
+  });
+
+  it('supports optional local SMTP fallback outside Render and serves official logo endpoint over HTTP', async () => {
+    env.isRenderRuntime = false;
+    env.emailProvider = 'smtp';
+    expect(resolveActiveEmailProvider()).toBe('smtp');
+
+    await sendPasswordResetOtpEmail({
+      toEmail: 'admin1@lakshyaacademy.edu.in',
+      recipientName: 'Arjun Mehta',
+      otp: '123456',
+    });
+    expect(state.mockSendMail).toHaveBeenCalledTimes(1);
+
+    const logoRes = await request(app).get('/branding/lakshya-logo.jpg');
+    expect(logoRes.status).toBe(200);
+    expect(logoRes.headers['content-type']).toMatch(/^image\/(jpeg|png)/);
+  });
+
+  it('rejects Brevo 2xx responses without messageId acceptance and rolls back OTP state', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 201 }));
+
+    const res = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: 'admin7@lakshyaacademy.edu.in' });
+
+    expect(res.status).toBe(502);
+    expect(res.body.error).toBe('Unable to send verification email right now. Please try again shortly.');
+    const user = state.users.find((u) => u.id === 'user_admin_7')!;
+    expect(user.resetTokenHash).toBeNull();
+    expect(user.resetTokenExp).toBeNull();
+    errSpy.mockRestore();
+  });
+
+  it('prevents duplicate emails on concurrent /forgot-password double-taps for the same email', async () => {
+    const [r1, r2] = await Promise.all([
+      request(app).post('/api/auth/forgot-password').send({ email: 'admin8@lakshyaacademy.edu.in' }),
+      request(app).post('/api/auth/forgot-password').send({ email: 'admin8@lakshyaacademy.edu.in' }),
+    ]);
+
+    expect([r1.status, r2.status].sort((a, b) => a - b)).toEqual([200, 429]);
+    expect(state.brevoRequests).toHaveLength(1);
+    const user = state.users.find((u) => u.id === 'user_admin_8')!;
+    expect(user.resetTokenHash).toMatch(/^otp:v1:/);
   });
 
   it('enforces express IP rate limiter after threshold on /forgot-password', async () => {

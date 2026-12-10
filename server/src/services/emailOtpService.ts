@@ -130,6 +130,25 @@ export function isSmtpConfigured(): boolean {
   return Boolean(env.smtpHost && env.smtpPort > 0 && env.smtpUser && env.smtpPass && env.smtpFromEmail);
 }
 
+export function isBrevoConfigured(): boolean {
+  return Boolean(
+    env.brevoApiKey &&
+      normalizeEmailAddress(env.brevoFromEmail) &&
+      env.brevoApiUrl.startsWith('https://')
+  );
+}
+
+export function resolveActiveEmailProvider(): 'brevo' | 'smtp' {
+  if (env.emailProvider === 'brevo') return 'brevo';
+  if (env.emailProvider === 'smtp' && !env.isRenderRuntime) return 'smtp';
+  if (env.isRenderRuntime) return 'brevo';
+  return isBrevoConfigured() ? 'brevo' : 'smtp';
+}
+
+export function isEmailDeliveryConfigured(): boolean {
+  return resolveActiveEmailProvider() === 'brevo' ? isBrevoConfigured() : isSmtpConfigured();
+}
+
 let cachedTransport: Transporter | null = null;
 let cachedTransportKey = '';
 
@@ -188,13 +207,23 @@ export function buildPasswordResetOtpEmail(params: {
   recipientName: string;
   otp: string;
   expiryMinutes?: number;
+  logoMode?: 'cid' | 'url' | 'none';
   logoAsset?: { filePath: string; contentType: string } | null;
+  logoUrl?: string | null;
 }) {
   const expiryMinutes = params.expiryMinutes ?? env.emailOtpExpiryMinutes;
   const recipientDisplay = params.recipientName?.trim() || 'User';
   const safeName = escapeHtml(recipientDisplay);
   const safeOtp = escapeHtml(params.otp);
-  const logoAsset = params.logoAsset === undefined ? resolveEmailLogoAsset() : params.logoAsset;
+  const logoMode = params.logoMode ?? 'cid';
+  const logoAsset =
+    logoMode === 'cid'
+      ? params.logoAsset === undefined
+        ? resolveEmailLogoAsset()
+        : params.logoAsset
+      : null;
+  const rawLogoUrl = logoMode === 'url' ? (params.logoUrl ?? env.emailLogoUrl).trim() : '';
+  const safeLogoUrl = rawLogoUrl.startsWith('https://') ? escapeHtml(rawLogoUrl) : '';
 
   const subject = 'Password Reset OTP – Lakshya Academy';
 
@@ -219,11 +248,12 @@ export function buildPasswordResetOtpEmail(params: {
     'This is an automated security email from Lakshya Academy. Please do not reply directly to this message.',
   ].join('\n');
 
-  const logoMarkup = logoAsset
+  const logoSrc = logoMode === 'cid' && logoAsset ? `cid:${LOGO_CID}` : safeLogoUrl;
+  const logoMarkup = logoSrc
     ? `<tr>
                   <td align="center" style="padding: 28px 28px 16px 28px; background-color: #FFFFFF;">
                     <img
-                      src="cid:${LOGO_CID}"
+                      src="${logoSrc}"
                       alt="Lakshya Academy"
                       width="88"
                       height="88"
@@ -360,6 +390,116 @@ export function buildPasswordResetOtpEmail(params: {
   };
 }
 
+export interface SendEmailOtpOptions {
+  transporterOverride?: Pick<Transporter, 'sendMail'>;
+  fetchImpl?: typeof fetch;
+}
+
+async function sendViaBrevoApi(
+  params: {
+    toEmail: string;
+    recipientName: string;
+    otp: string;
+    expiryMinutes?: number;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<void> {
+  const normalizedSenderEmail = normalizeEmailAddress(env.brevoFromEmail);
+  if (!isBrevoConfigured() || !normalizedSenderEmail) {
+    throw new EmailDeliveryError(
+      503,
+      'EMAIL_NOT_CONFIGURED',
+      'Email OTP service is not configured on the server.'
+    );
+  }
+
+  const emailPayload = buildPasswordResetOtpEmail({
+    recipientName: params.recipientName,
+    otp: params.otp,
+    expiryMinutes: params.expiryMinutes,
+    logoMode: env.emailLogoUrl.startsWith('https://') ? 'url' : 'none',
+    logoUrl: env.emailLogoUrl,
+  });
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), env.brevoTimeoutMs);
+
+  let response: Response;
+  let parsedBody: unknown = null;
+  try {
+    response = await fetchImpl(env.brevoApiUrl, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'api-key': env.brevoApiKey,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: {
+          name: env.brevoFromName || 'Lakshya Academy',
+          email: normalizedSenderEmail,
+        },
+        to: [
+          {
+            email: params.toEmail,
+            name: params.recipientName?.trim() || 'Academy User',
+          },
+        ],
+        subject: emailPayload.subject,
+        htmlContent: emailPayload.html,
+        textContent: emailPayload.text,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      console.error(`[EmailOTP] Brevo API delivery failed with HTTP status ${response.status}.`);
+      throw new EmailDeliveryError(
+        502,
+        'EMAIL_DELIVERY_FAILED',
+        'Unable to send verification email right now. Please try again shortly.'
+      );
+    }
+
+    try {
+      parsedBody = await response.json();
+    } catch {
+      parsedBody = null;
+    }
+  } catch (err) {
+    if (err instanceof EmailDeliveryError) {
+      throw err;
+    }
+    const isAbort = err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+    console.error(
+      isAbort
+        ? '[EmailOTP] Brevo API request timed out.'
+        : '[EmailOTP] Brevo API network request failed.'
+    );
+    throw new EmailDeliveryError(
+      502,
+      'EMAIL_DELIVERY_FAILED',
+      'Unable to send verification email right now. Please try again shortly.'
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  const messageId =
+    parsedBody && typeof parsedBody === 'object' && 'messageId' in parsedBody
+      ? (parsedBody as { messageId?: unknown }).messageId
+      : null;
+
+  if (typeof messageId !== 'string' || !messageId.trim()) {
+    console.error('[EmailOTP] Brevo API returned 2xx without messageId acceptance.');
+    throw new EmailDeliveryError(
+      502,
+      'EMAIL_DELIVERY_FAILED',
+      'Unable to send verification email right now. Please try again shortly.'
+    );
+  }
+}
+
 export async function sendPasswordResetOtpEmail(
   params: {
     toEmail: string;
@@ -367,14 +507,26 @@ export async function sendPasswordResetOtpEmail(
     otp: string;
     expiryMinutes?: number;
   },
-  transporterOverride?: Pick<Transporter, 'sendMail'>
+  transporterOrOptions?: Pick<Transporter, 'sendMail'> | SendEmailOtpOptions
 ): Promise<void> {
-  const transporter = transporterOverride ?? getSmtpTransporter();
+  const options: SendEmailOtpOptions =
+    transporterOrOptions && 'sendMail' in transporterOrOptions
+      ? { transporterOverride: transporterOrOptions }
+      : (transporterOrOptions ?? {});
+
+  const provider = options.transporterOverride ? 'smtp' : resolveActiveEmailProvider();
+  if (provider === 'brevo') {
+    await sendViaBrevoApi(params, options.fetchImpl);
+    return;
+  }
+
+  const transporter = options.transporterOverride ?? getSmtpTransporter();
   const safeFromName = env.smtpFromName || 'Lakshya Academy';
   const emailPayload = buildPasswordResetOtpEmail({
     recipientName: params.recipientName,
     otp: params.otp,
     expiryMinutes: params.expiryMinutes,
+    logoMode: 'cid',
   });
 
   try {
@@ -386,9 +538,12 @@ export async function sendPasswordResetOtpEmail(
       html: emailPayload.html,
       attachments: emailPayload.attachments,
     });
-  } catch {
-    // Log only non-sensitive failure context without exposing SMTP credentials, OTP, or email headers
-    console.error('[EmailOTP] Failed to send password reset email via configured SMTP transport.');
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+        ? err.code
+        : 'UNKNOWN';
+    console.error(`[EmailOTP] SMTP transport delivery failed (${code}).`);
     throw new EmailDeliveryError(
       502,
       'EMAIL_DELIVERY_FAILED',

@@ -88,4 +88,25 @@ export const env = {
     const raw = Number(process.env.EMAIL_OTP_EXPIRY_MINUTES || 5);
     return Number.isFinite(raw) && raw >= 1 && raw <= 30 ? Math.floor(raw) : 5;
   })(),
+  emailProvider: (() => {
+    const explicit = (process.env.EMAIL_PROVIDER || '').trim().toLowerCase();
+    if (explicit === 'brevo' || explicit === 'smtp') return explicit as 'brevo' | 'smtp';
+    if ((process.env.BREVO_API_KEY || '').trim()) return 'brevo' as const;
+    return 'smtp' as const;
+  })(),
+  brevoApiKey: (process.env.BREVO_API_KEY || '').trim(),
+  brevoApiUrl: (process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email').trim(),
+  brevoFromEmail: (process.env.BREVO_FROM_EMAIL || process.env.SMTP_FROM_EMAIL || '').trim(),
+  brevoFromName: (process.env.BREVO_FROM_NAME || process.env.SMTP_FROM_NAME || 'Lakshya Academy').trim(),
+  brevoTimeoutMs: (() => {
+    const raw = Number(process.env.BREVO_TIMEOUT_MS || 10000);
+    return Number.isFinite(raw) && raw >= 1000 && raw <= 60000 ? Math.floor(raw) : 10000;
+  })(),
+  emailLogoUrl: (
+    process.env.EMAIL_LOGO_URL ||
+    (process.env.RENDER_EXTERNAL_URL
+      ? `${process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '')}/branding/lakshya-logo.jpg`
+      : 'https://lakshya-academy-app.onrender.com/branding/lakshya-logo.jpg')
+  ).trim(),
+  isRenderRuntime: (process.env.RENDER || '').trim().toLowerCase() === 'true',
 };

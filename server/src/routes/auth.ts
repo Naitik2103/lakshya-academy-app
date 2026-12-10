@@ -23,7 +23,7 @@ import {
   EMAIL_OTP_MAX_ATTEMPTS,
   EmailDeliveryError,
   hashResetAuthorizationToken,
-  isSmtpConfigured,
+  isEmailDeliveryConfigured,
   normalizeEmailAddress,
   parsePendingOtpRecord,
   sendPasswordResetOtpEmail,
@@ -365,7 +365,7 @@ async function handleEmailOtpPrecheck(
     return;
   }
 
-  if (!isSmtpConfigured()) {
+  if (!isEmailDeliveryConfigured()) {
     res.status(503).json({
       error: 'Email OTP service is not configured on the server.',
     });
