@@ -18,7 +18,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://lakshya-academy-api.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://lakshya-academy-app.onrender.com"
       }
     },
     "production": {
@@ -27,7 +27,7 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://lakshya-academy-api.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://lakshya-academy-app.onrender.com"
       }
     }
   },
