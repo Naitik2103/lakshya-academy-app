@@ -10,6 +10,7 @@ import {
   MonthlyCollectionChart,
   PaidPendingDistribution,
 } from '@/components/charts/FinancialCharts';
+import { TeacherDashboard } from '@/components/dashboard/TeacherDashboard';
 import { StudentFeePortal } from '@/components/fees/StudentFeePortal';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { LakshyaLogo } from '@/components/ui/LakshyaLogo';
@@ -24,15 +25,20 @@ export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
   const { user, hasPermission } = useAuthStore();
   const isStudentOrParent = user?.roleType === 'STUDENT' || user?.roleType === 'PARENT';
+  const isTeacher = user?.roleType === 'TEACHER';
 
   const { data, isLoading, isError, error, refetch, isRefetching } = useQuery({
     queryKey: ['dashboard', 'admin'],
     queryFn: () => apiRequest<AdminDashboardResponse>('/api/dashboard/admin'),
-    enabled: Boolean(user) && !isStudentOrParent,
+    enabled: Boolean(user) && !isStudentOrParent && !isTeacher,
   });
 
   if (isStudentOrParent) {
     return <StudentFeePortal />;
+  }
+
+  if (isTeacher) {
+    return <TeacherDashboard />;
   }
 
   if (isLoading && !data) {

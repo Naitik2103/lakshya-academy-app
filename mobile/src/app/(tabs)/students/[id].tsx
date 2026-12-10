@@ -31,9 +31,13 @@ import { formatDate, formatINR, formatPaymentMethod } from '@/utils/format';
 export default function StudentProfileScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const queryClient = useQueryClient();
-  const { hasPermission } = useAuthStore();
+  const { hasPermission, isAdmin } = useAuthStore();
   const [exportingPdf, setExportingPdf] = useState(false);
   const [creatingLink, setCreatingLink] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState<{
+    type: 'ok' | 'err';
+    message: string;
+  } | null>(null);
   const [linkModalData, setLinkModalData] = useState<{
     token: string;
     portalUrl: string;
@@ -95,6 +99,32 @@ export default function StudentProfileScreen() {
     },
   });
 
+  const retryOnboardingMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ onboarding: { status: string; message: string } }>(
+        `/api/students/${id}/retry-onboarding`,
+        { method: 'POST' }
+      ),
+    onMutate: () => {
+      setRetryFeedback(null);
+    },
+    onSuccess: async (res) => {
+      setRetryFeedback({ type: 'ok', message: res.onboarding.message });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['student', id] }),
+        queryClient.invalidateQueries({ queryKey: ['students'] }),
+      ]);
+      await profileQuery.refetch();
+      Alert.alert('Welcome Email Sent', res.onboarding.message);
+    },
+    onError: (err) => {
+      const message =
+        err instanceof ApiError ? err.message : 'Unable to send welcome email right now.';
+      setRetryFeedback({ type: 'err', message });
+      Alert.alert('Retry Failed', message);
+    },
+  });
+
   if (profileQuery.isLoading) {
     return (
       <View style={styles.screen}>
@@ -120,6 +150,8 @@ export default function StudentProfileScreen() {
   const totalPayable = s.feeAssignments.reduce((acc, f) => acc + Number(f.totalPayable), 0);
   const totalPaid = s.feeAssignments.reduce((acc, f) => acc + Number(f.paidAmount), 0);
   const totalRemaining = s.feeAssignments.reduce((acc, f) => acc + Number(f.remainingAmount), 0);
+  const needsOnboardingRetry = Boolean(s.email?.trim()) && (!s.userId || s.user?.isActive === false);
+  const showAdminRetryOnboarding = isAdmin() && needsOnboardingRetry;
 
   return (
     <View style={styles.screen}>
@@ -286,6 +318,59 @@ export default function StudentProfileScreen() {
           <InfoRow label="Admission Date" value={formatDate(s.admissionDate)} />
           <InfoRow label="Address" value={s.address || '—'} />
         </EditorialCard>
+
+        {isAdmin() && (showAdminRetryOnboarding || retryFeedback) ? (
+          <EditorialCard
+            accent={retryFeedback?.type === 'ok' ? 'primary' : 'overdue'}
+            style={styles.card}
+          >
+            <View style={styles.onboardingHeader}>
+              <Text style={styles.sectionTitle}>Student Portal Onboarding</Text>
+              <StatusBadge
+                label={retryFeedback?.type === 'ok' && !needsOnboardingRetry ? 'ACTIVE' : 'PENDING'}
+                tone={retryFeedback?.type === 'ok' && !needsOnboardingRetry ? 'paid' : 'partial'}
+              />
+            </View>
+            <Text style={styles.onboardingHint}>
+              {showAdminRetryOnboarding
+                ? `Portal login is currently disabled because welcome email onboarding has not completed for ${s.email}. Student admission and fee records are saved.`
+                : retryFeedback?.message}
+            </Text>
+            {retryFeedback && showAdminRetryOnboarding ? (
+              <View
+                style={[
+                  styles.onboardingAlert,
+                  retryFeedback.type === 'ok' ? styles.onboardingOkBox : styles.onboardingErrBox,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.onboardingAlertText,
+                    { color: retryFeedback.type === 'ok' ? colors.primaryDark : colors.overdue },
+                  ]}
+                >
+                  {retryFeedback.message}
+                </Text>
+              </View>
+            ) : null}
+            {showAdminRetryOnboarding ? (
+              <Button
+                title="Retry Welcome Email"
+                variant="secondary"
+                compact
+                icon={<Ionicons name="mail-outline" size={16} color={colors.primaryDark} />}
+                onPress={() => {
+                  if (!retryOnboardingMutation.isPending) {
+                    retryOnboardingMutation.mutate();
+                  }
+                }}
+                loading={retryOnboardingMutation.isPending}
+                disabled={retryOnboardingMutation.isPending}
+                style={{ marginTop: 10 }}
+              />
+            ) : null}
+          </EditorialCard>
+        ) : null}
 
         {/* Fee Assignments / Installments */}
         <EditorialCard style={styles.card}>
@@ -621,4 +706,34 @@ const styles = StyleSheet.create({
     padding: 8,
   },
   linkUrlTxt: { fontSize: 11.5, color: colors.ink, fontWeight: '500' },
+  onboardingHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  onboardingHint: {
+    fontSize: 12.5,
+    color: colors.slateMuted,
+    lineHeight: 18,
+  },
+  onboardingAlert: {
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    padding: 10,
+    marginTop: 10,
+  },
+  onboardingOkBox: {
+    backgroundColor: colors.primarySoft,
+    borderColor: colors.primaryBorder,
+  },
+  onboardingErrBox: {
+    backgroundColor: colors.overdueBg,
+    borderColor: colors.overdueBorder,
+  },
+  onboardingAlertText: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    lineHeight: 17,
+  },
 });

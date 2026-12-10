@@ -237,6 +237,8 @@ export interface StudentListItem {
 }
 
 export interface StudentDetailResponse extends Omit<StudentListItem, 'feeSummary'> {
+  userId?: string | null;
+  user?: { id: string; isActive: boolean } | null;
   academicYear: AcademicYearItem;
   parents: {
     id: string;
@@ -306,6 +308,38 @@ export interface AdminDashboardResponse {
       student: { id: string; studentCode: string; fullName: string; mobile: string; batch: { name: string } };
     }[];
   };
+}
+
+export interface TeacherDashboardResponse {
+  teacher: {
+    id: string;
+    fullName: string;
+    email: string;
+    mobile: string;
+    subjects?: string[];
+    branch?: { id: string; name: string; code: string } | null;
+  };
+  batches: {
+    id: string;
+    code: string;
+    name: string;
+    timing: string;
+    capacity: number;
+    assignedSubject: string | null;
+    course: { id: string; name: string };
+    academicClass: { id: string; name: string };
+    _count: { students: number };
+  }[];
+  students: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+    mobile: string;
+    email: string | null;
+    course: { name: string };
+    academicClass: { name: string };
+    batch: { name: string; timing: string };
+  }[];
 }
 
 export interface AcademySettingsData {

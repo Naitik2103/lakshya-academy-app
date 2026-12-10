@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Ionicons } from '@expo/vector-icons';
-import { Link, router } from 'expo-router';
+import { type Href, Link, router } from 'expo-router';
 import { Controller, useForm } from 'react-hook-form';
 import {
   KeyboardAvoidingView,
@@ -50,6 +50,14 @@ export default function LoginScreen() {
     defaultValues: { identifier: '', password: '' },
   });
 
+  const navigateAfterLogin = (authenticatedUser: AuthUser) => {
+    router.replace(
+      authenticatedUser.showOnboardingWelcome
+        ? ('/(auth)/change-temporary-password' as Href)
+        : '/(tabs)'
+    );
+  };
+
   const onSubmit = async (values: LoginFormValues) => {
     try {
       setServerError(null);
@@ -63,7 +71,7 @@ export default function LoginScreen() {
         }),
       });
       await setSession(res.token, res.user);
-      router.replace('/(tabs)');
+      navigateAfterLogin(res.user);
     } catch (err) {
       if (err instanceof ApiError) {
         setServerError(err.message);
@@ -196,7 +204,7 @@ export default function LoginScreen() {
             <GoogleSignInSection
               onSuccess={async (token, user) => {
                 await setSession(token, user);
-                router.replace('/(tabs)');
+                navigateAfterLogin(user);
               }}
               onError={(msg) => setServerError(msg || null)}
             />
