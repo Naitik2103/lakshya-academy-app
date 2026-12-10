@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 
-const PRODUCTION_API_URL = 'https://lakshya-academy-app.onrender.com';
+const PRODUCTION_API_URL = 'https://lakshya-academy-api.onrender.com';
 const defaultLocalUrl = Platform.OS === 'android' ? 'http://10.0.2.2:5000' : 'http://localhost:5000';
 const isDevRuntime = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
 const defaultApiUrl = isDevRuntime ? defaultLocalUrl : PRODUCTION_API_URL;
