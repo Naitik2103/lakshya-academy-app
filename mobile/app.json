@@ -39,7 +39,8 @@
       "expo-notifications",
       "expo-font",
       "expo-splash-screen",
-      "@react-native-google-signin/google-signin"
+      "@react-native-google-signin/google-signin",
+      "./plugins/withMsg91Proguard.js"
     ],
     "experiments": {
       "typedRoutes": true

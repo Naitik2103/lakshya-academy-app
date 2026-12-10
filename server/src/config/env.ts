@@ -68,4 +68,10 @@ export const env = {
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || 'lakshya_test_secret_key_2026',
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || 'lakshya_webhook_secret_2026',
   razorpayMode: (process.env.RAZORPAY_MODE || 'test') as 'test' | 'live',
+  msg91AuthKey: (process.env.MSG91_AUTH_KEY || '').trim(),
+  msg91WidgetId: (process.env.MSG91_WIDGET_ID || '').trim(),
+  msg91VerifyUrl: (
+    process.env.MSG91_VERIFY_URL || 'https://control.msg91.com/api/v5/widget/verifyAccessToken'
+  ).trim(),
+  msg91VerifyTimeoutMs: Number(process.env.MSG91_VERIFY_TIMEOUT_MS || 8000),
 };

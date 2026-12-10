@@ -10,6 +10,8 @@ coverage/
 .env.*
 **/.env
 **/.env.*
+!.env.example
+!**/.env.example
 
 *.jks
 *.keystore
