@@ -23,28 +23,55 @@ import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { BatchItem, BranchItem, ClassItem, CourseItem } from '@/types/api';
 import { formatINR } from '@/utils/format';
+import {
+  validateOptionalMobile,
+  validateOptionalName,
+  validateRequiredMobile,
+  validateRequiredName,
+} from '@/utils/studentValidation';
 
-const schema = z.object({
-  fullName: z.string().min(2, 'Full name is required'),
-  fatherName: z.string().min(2, "Father's name is required"),
-  motherName: z.string().optional(),
-  mobile: z.string().regex(/^\+?\d{10,15}$/, 'Enter a valid 10-15 digit mobile number'),
-  alternateMobile: z.string().optional(),
-  email: z.string().email('Enter a valid email').optional().or(z.literal('')),
-  dob: z.string().optional(),
-  gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
-  address: z.string().min(4, 'Address is required'),
-  admissionDate: z.string().min(8, 'Admission date (YYYY-MM-DD) is required'),
-  branchId: z.string().min(1, 'Branch is required'),
-  courseId: z.string().min(1, 'Course is required'),
-  classId: z.string().min(1, 'Class is required'),
-  batchId: z.string().min(1, 'Batch is required'),
-  totalCourseFees: z.string().min(1, 'Total course fees required'),
-  discount: z.string().optional(),
-  initialPaymentAmount: z.string().optional(),
-  initialPaymentMethod: z.enum(['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE']),
-  status: z.enum(['ACTIVE', 'INACTIVE', 'COMPLETED', 'LEFT']),
-});
+const schema = z
+  .object({
+    firstName: z.string(),
+    lastName: z.string(),
+    fatherName: z.string(),
+    motherName: z.string().optional(),
+    mobile: z.string(),
+    alternateMobile: z.string().optional(),
+    email: z.string().email('Enter a valid email').optional().or(z.literal('')),
+    dob: z.string().optional(),
+    gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
+    address: z.string().min(4, 'Address is required'),
+    admissionDate: z.string().min(8, 'Admission date (YYYY-MM-DD) is required'),
+    branchId: z.string().min(1, 'Branch is required'),
+    courseId: z.string().min(1, 'Course is required'),
+    classId: z.string().min(1, 'Class is required'),
+    batchId: z.string().min(1, 'Batch is required'),
+    totalCourseFees: z.string().min(1, 'Total course fees required'),
+    discount: z.string().optional(),
+    initialPaymentAmount: z.string().optional(),
+    initialPaymentMethod: z.enum(['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE']),
+    status: z.enum(['ACTIVE', 'INACTIVE', 'COMPLETED', 'LEFT']),
+  })
+  .superRefine((data, ctx) => {
+    const fnErr = validateRequiredName(data.firstName, 'First name');
+    if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
+
+    const lnErr = validateRequiredName(data.lastName, 'Last name');
+    if (lnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lastName'], message: lnErr });
+
+    const fatherErr = validateRequiredName(data.fatherName, "Father's name");
+    if (fatherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: fatherErr });
+
+    const motherErr = validateOptionalName(data.motherName, "Mother's name");
+    if (motherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['motherName'], message: motherErr });
+
+    const mobileErr = validateRequiredMobile(data.mobile, 'Mobile number');
+    if (mobileErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mobile'], message: mobileErr });
+
+    const altErr = validateOptionalMobile(data.alternateMobile, 'Alternate mobile number');
+    if (altErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['alternateMobile'], message: altErr });
+  });
 
 type FormValues = z.infer<typeof schema>;
 
@@ -89,8 +116,10 @@ export default function NewStudentScreen() {
     formState: { errors },
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
+    mode: 'onTouched',
     defaultValues: {
-      fullName: '',
+      firstName: '',
+      lastName: '',
       fatherName: '',
       motherName: '',
       mobile: '',
@@ -145,6 +174,9 @@ export default function NewStudentScreen() {
   const mutation = useMutation({
     mutationFn: (values: FormValues) => {
       const initialAmt = Number(values.initialPaymentAmount || 0);
+      const firstName = values.firstName.trim();
+      const lastName = values.lastName.trim();
+      const fullName = `${firstName} ${lastName}`.trim();
       return apiRequest<{
         id: string;
         studentCode: string;
@@ -158,11 +190,13 @@ export default function NewStudentScreen() {
       }>('/api/students', {
         method: 'POST',
         body: JSON.stringify({
-          fullName: values.fullName.trim(),
+          firstName,
+          lastName,
+          fullName,
           fatherName: values.fatherName.trim(),
           motherName: values.motherName?.trim() || undefined,
-          mobile: values.mobile.trim(),
-          alternateMobile: values.alternateMobile?.trim() || undefined,
+          mobile: values.mobile,
+          alternateMobile: values.alternateMobile || undefined,
           email: values.email?.trim() || '',
           dob: values.dob?.trim() || undefined,
           gender: values.gender,
@@ -176,7 +210,7 @@ export default function NewStudentScreen() {
           discount: Number(values.discount || 0),
           status: values.status,
           parentName: values.fatherName.trim(),
-          parentMobile: values.mobile.trim(),
+          parentMobile: values.mobile,
           ...(initialAmt > 0
             ? {
                 initialPayment: {
@@ -235,7 +269,14 @@ export default function NewStudentScreen() {
       ]);
     },
     onError: (err) => {
-      setServerError(err instanceof ApiError ? err.message : 'Failed to register student');
+      if (err instanceof ApiError) {
+        const detailMsg = err.details?.length
+          ? err.details.map((d) => d.message).join('\n')
+          : err.message;
+        setServerError(detailMsg);
+        return;
+      }
+      setServerError('Failed to register student');
     },
   });
 
@@ -284,35 +325,82 @@ export default function NewStudentScreen() {
           <Text style={styles.sectionTitle}>1. Personal & Guardian Details</Text>
           <Controller
             control={control}
-            name="fullName"
-            render={({ field: { onChange, value } }) => (
-              <FormField label="Full Name" required value={value} onChangeText={onChange} error={errors.fullName?.message} />
+            name="firstName"
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField
+                label="First Name"
+                required
+                keyboardType="default"
+                autoCapitalize="words"
+                placeholder="e.g. Mahesh"
+                value={value}
+                onChangeText={onChange}
+                onBlur={onBlur}
+                error={errors.firstName?.message}
+              />
+            )}
+          />
+          <Controller
+            control={control}
+            name="lastName"
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField
+                label="Last Name"
+                required
+                keyboardType="default"
+                autoCapitalize="words"
+                placeholder="e.g. Patel"
+                value={value}
+                onChangeText={onChange}
+                onBlur={onBlur}
+                error={errors.lastName?.message}
+              />
             )}
           />
           <Controller
             control={control}
             name="fatherName"
-            render={({ field: { onChange, value } }) => (
-              <FormField label="Father's Name" required value={value} onChangeText={onChange} error={errors.fatherName?.message} />
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField
+                label="Father's Name"
+                required
+                keyboardType="default"
+                autoCapitalize="words"
+                value={value}
+                onChangeText={onChange}
+                onBlur={onBlur}
+                error={errors.fatherName?.message}
+              />
             )}
           />
           <Controller
             control={control}
             name="motherName"
-            render={({ field: { onChange, value } }) => (
-              <FormField label="Mother's Name (Optional)" value={value ?? ''} onChangeText={onChange} />
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField
+                label="Mother's Name (Optional)"
+                keyboardType="default"
+                autoCapitalize="words"
+                value={value ?? ''}
+                onChangeText={onChange}
+                onBlur={onBlur}
+                error={errors.motherName?.message}
+              />
             )}
           />
           <Controller
             control={control}
             name="mobile"
-            render={({ field: { onChange, value } }) => (
+            render={({ field: { onChange, onBlur, value } }) => (
               <FormField
                 label="Mobile Number"
                 required
-                keyboardType="phone-pad"
+                keyboardType="number-pad"
+                maxLength={10}
+                placeholder="10-digit mobile number"
                 value={value}
                 onChangeText={onChange}
+                onBlur={onBlur}
                 error={errors.mobile?.message}
               />
             )}
@@ -320,15 +408,24 @@ export default function NewStudentScreen() {
           <Controller
             control={control}
             name="alternateMobile"
-            render={({ field: { onChange, value } }) => (
-              <FormField label="Alternate Mobile (Optional)" keyboardType="phone-pad" value={value ?? ''} onChangeText={onChange} />
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField
+                label="Alternate Mobile (Optional)"
+                keyboardType="number-pad"
+                maxLength={10}
+                placeholder="10-digit mobile number"
+                value={value ?? ''}
+                onChangeText={onChange}
+                onBlur={onBlur}
+                error={errors.alternateMobile?.message}
+              />
             )}
           />
           <Controller
             control={control}
             name="email"
-            render={({ field: { onChange, value } }) => (
-              <FormField label="Email (Optional)" keyboardType="email-address" autoCapitalize="none" value={value ?? ''} onChangeText={onChange} error={errors.email?.message} />
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField label="Email (Optional)" keyboardType="email-address" autoCapitalize="none" value={value ?? ''} onChangeText={onChange} onBlur={onBlur} error={errors.email?.message} />
             )}
           />
           <Controller
@@ -357,8 +454,8 @@ export default function NewStudentScreen() {
           <Controller
             control={control}
             name="address"
-            render={({ field: { onChange, value } }) => (
-              <FormField label="Address" required multiline value={value} onChangeText={onChange} error={errors.address?.message} />
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField label="Address" required multiline value={value} onChangeText={onChange} onBlur={onBlur} error={errors.address?.message} />
             )}
           />
         </EditorialCard>

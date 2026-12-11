@@ -27,6 +27,11 @@ import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { StudentDetailResponse, StudentStatus } from '@/types/api';
 import { downloadAndShareBackendFile } from '@/utils/files';
 import { formatDate, formatINR, formatPaymentMethod } from '@/utils/format';
+import {
+  type EditStudentFormState,
+  evaluateEditStudentForm,
+  splitStudentFullName,
+} from '@/utils/studentValidation';
 
 export default function StudentProfileScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -46,8 +51,26 @@ export default function StudentProfileScreen() {
     communicationMessage: string;
   } | null>(null);
 
-  const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editInitialState, setEditInitialState] = useState<EditStudentFormState>({
+    firstName: '',
+    lastName: '',
+    fatherName: '',
+    motherName: '',
+    mobile: '',
+    alternateMobile: '',
+    status: 'ACTIVE',
+  });
+  const [editFirstName, setEditFirstName] = useState('');
+  const [editLastName, setEditLastName] = useState('');
+  const [editFatherName, setEditFatherName] = useState('');
+  const [editMotherName, setEditMotherName] = useState('');
+  const [editMobile, setEditMobile] = useState('');
+  const [editAlternateMobile, setEditAlternateMobile] = useState('');
   const [selectedStatus, setSelectedStatus] = useState<StudentStatus>('ACTIVE');
+  const [editTouched, setEditTouched] = useState<Record<string, boolean>>({});
+  const [editSubmitted, setEditSubmitted] = useState(false);
+  const [editServerError, setEditServerError] = useState<string | null>(null);
 
   const [adjustAssignmentId, setAdjustAssignmentId] = useState<string | null>(null);
   const [discountInput, setDiscountInput] = useState('0');
@@ -61,19 +84,43 @@ export default function StudentProfileScreen() {
     enabled: Boolean(id),
   });
 
-  const statusMutation = useMutation({
-    mutationFn: (status: StudentStatus) =>
+  const editEvaluation = evaluateEditStudentForm(
+    {
+      firstName: editFirstName,
+      lastName: editLastName,
+      fatherName: editFatherName,
+      motherName: editMotherName,
+      mobile: editMobile,
+      alternateMobile: editAlternateMobile,
+      status: selectedStatus,
+    },
+    editInitialState
+  );
+  const editValidationErrors = editEvaluation.errors;
+
+  const editMutation = useMutation({
+    mutationFn: (payload: Record<string, unknown>) =>
       apiRequest(`/api/students/${id}`, {
         method: 'PUT',
-        body: JSON.stringify({ status }),
+        body: JSON.stringify(payload),
       }),
     onSuccess: () => {
-      setStatusModalOpen(false);
+      setEditModalOpen(false);
+      setEditServerError(null);
       void queryClient.invalidateQueries({ queryKey: ['student', id] });
       void queryClient.invalidateQueries({ queryKey: ['students'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      Alert.alert('Student Updated', 'Student details have been saved.');
     },
     onError: (err) => {
-      Alert.alert('Update Failed', err instanceof ApiError ? err.message : 'Unable to update status');
+      if (err instanceof ApiError) {
+        const msg = err.details?.length
+          ? err.details.map((d) => d.message).join('\n')
+          : err.message;
+        setEditServerError(msg);
+        return;
+      }
+      setEditServerError('Unable to update student details');
     },
   });
 
@@ -163,8 +210,28 @@ export default function StudentProfileScreen() {
           hasPermission('canEditStudents') ? (
             <Pressable
               onPress={() => {
+                const { firstName, lastName } = splitStudentFullName(s.fullName);
+                const snapshot: EditStudentFormState = {
+                  firstName,
+                  lastName,
+                  fatherName: s.fatherName || s.parents[0]?.parent.fullName || '',
+                  motherName: s.motherName || '',
+                  mobile: s.mobile || '',
+                  alternateMobile: s.alternateMobile || '',
+                  status: s.status,
+                };
+                setEditInitialState(snapshot);
+                setEditFirstName(snapshot.firstName);
+                setEditLastName(snapshot.lastName);
+                setEditFatherName(snapshot.fatherName);
+                setEditMotherName(snapshot.motherName);
+                setEditMobile(snapshot.mobile);
+                setEditAlternateMobile(snapshot.alternateMobile);
                 setSelectedStatus(s.status);
-                setStatusModalOpen(true);
+                setEditTouched({});
+                setEditSubmitted(false);
+                setEditServerError(null);
+                setEditModalOpen(true);
               }}
               style={styles.headerAction}
             >
@@ -497,12 +564,101 @@ export default function StudentProfileScreen() {
         </EditorialCard>
       </ScrollView>
 
-      {/* Status Update Modal */}
-      <Modal visible={statusModalOpen} transparent animationType="fade" onRequestClose={() => setStatusModalOpen(false)}>
-        <Pressable style={styles.backdrop} onPress={() => setStatusModalOpen(false)}>
-          <Pressable style={styles.modalCard} onPress={() => undefined}>
-            <Text style={typography.h2}>Update Student Status</Text>
-            <View style={{ marginTop: 12 }}>
+      {/* Edit Student Modal */}
+      <Modal visible={editModalOpen} transparent animationType="slide" onRequestClose={() => setEditModalOpen(false)}>
+        <Pressable style={styles.backdrop} onPress={() => setEditModalOpen(false)}>
+          <Pressable style={[styles.modalCard, { maxHeight: '86%' }]} onPress={() => undefined}>
+            <Text style={typography.h2}>Edit Student Details</Text>
+            {editServerError ? (
+              <View style={[styles.onboardingAlert, styles.onboardingErrBox]}>
+                <Text style={[styles.onboardingAlertText, { color: colors.overdue }]}>
+                  {editServerError}
+                </Text>
+              </View>
+            ) : null}
+            <ScrollView style={{ marginTop: 12 }} keyboardShouldPersistTaps="handled">
+              <FormField
+                label="First Name"
+                required
+                keyboardType="default"
+                autoCapitalize="words"
+                value={editFirstName}
+                onChangeText={setEditFirstName}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, firstName: true }))}
+                error={
+                  editSubmitted || editTouched.firstName
+                    ? (editValidationErrors.firstName ?? undefined)
+                    : undefined
+                }
+              />
+              <FormField
+                label="Last Name"
+                required
+                keyboardType="default"
+                autoCapitalize="words"
+                value={editLastName}
+                onChangeText={setEditLastName}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, lastName: true }))}
+                error={
+                  editSubmitted || editTouched.lastName
+                    ? (editValidationErrors.lastName ?? undefined)
+                    : undefined
+                }
+              />
+              <FormField
+                label="Father's Name"
+                required
+                keyboardType="default"
+                autoCapitalize="words"
+                value={editFatherName}
+                onChangeText={setEditFatherName}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, fatherName: true }))}
+                error={
+                  editSubmitted || editTouched.fatherName
+                    ? (editValidationErrors.fatherName ?? undefined)
+                    : undefined
+                }
+              />
+              <FormField
+                label="Mother's Name (Optional)"
+                keyboardType="default"
+                autoCapitalize="words"
+                value={editMotherName}
+                onChangeText={setEditMotherName}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, motherName: true }))}
+                error={
+                  editSubmitted || editTouched.motherName
+                    ? (editValidationErrors.motherName ?? undefined)
+                    : undefined
+                }
+              />
+              <FormField
+                label="Mobile Number"
+                required
+                keyboardType="number-pad"
+                maxLength={10}
+                value={editMobile}
+                onChangeText={setEditMobile}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, mobile: true }))}
+                error={
+                  editSubmitted || editTouched.mobile
+                    ? (editValidationErrors.mobile ?? undefined)
+                    : undefined
+                }
+              />
+              <FormField
+                label="Alternate Mobile (Optional)"
+                keyboardType="number-pad"
+                maxLength={10}
+                value={editAlternateMobile}
+                onChangeText={setEditAlternateMobile}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, alternateMobile: true }))}
+                error={
+                  editSubmitted || editTouched.alternateMobile
+                    ? (editValidationErrors.alternateMobile ?? undefined)
+                    : undefined
+                }
+              />
               <OptionPicker
                 label="Enrollment Status"
                 value={selectedStatus}
@@ -514,14 +670,23 @@ export default function StudentProfileScreen() {
                   { label: 'Left', value: 'LEFT' },
                 ]}
               />
-            </View>
+            </ScrollView>
             <View style={styles.modalBtns}>
-              <Button title="Cancel" variant="secondary" compact onPress={() => setStatusModalOpen(false)} style={{ flex: 1 }} />
+              <Button title="Cancel" variant="secondary" compact onPress={() => setEditModalOpen(false)} style={{ flex: 1 }} />
               <Button
-                title="Save"
+                title="Save Changes"
                 compact
-                loading={statusMutation.isPending}
-                onPress={() => statusMutation.mutate(selectedStatus)}
+                loading={editMutation.isPending}
+                onPress={() => {
+                  setEditSubmitted(true);
+                  setEditServerError(null);
+                  if (editEvaluation.hasErrors) return;
+                  if (Object.keys(editEvaluation.payload).length === 0) {
+                    setEditModalOpen(false);
+                    return;
+                  }
+                  editMutation.mutate(editEvaluation.payload);
+                }}
                 style={{ flex: 1 }}
               />
             </View>

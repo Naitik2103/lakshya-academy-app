@@ -34,6 +34,13 @@ import { nextReceiptNumber, nextStudentCode } from '../services/sequenceService.
 import { createRouter } from '../utils/createRouter.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
 import { generateTemporaryPassword } from '../utils/password.js';
+import {
+  resolveStudentFullName,
+  validateOptionalMobile,
+  validateOptionalName,
+  validateRequiredMobile,
+  validateRequiredName,
+} from '../utils/studentValidation.js';
 
 const router = createRouter();
 const upload = multer({
@@ -55,64 +62,171 @@ const upload = multer({
   },
 });
 
-const createStudentSchema = z.object({
-  fullName: z.string().min(2, 'Full name is required'),
-  fatherName: z.string().min(2, "Father's name is required").optional(),
-  motherName: z.string().optional().nullable(),
-  dob: z.string().optional().nullable(),
-  gender: z.nativeEnum(Gender).default(Gender.OTHER),
-  mobile: z.string().min(8, 'Valid mobile number is required'),
-  alternateMobile: z.string().optional().nullable(),
-  email: z.string().email().optional().or(z.literal('')),
-  avatarUrl: z.string().optional().nullable(),
-  address: z.string().optional(),
-  branchId: z.string().min(1),
-  courseId: z.string().min(1),
-  classId: z.string().min(1),
-  batchId: z.string().min(1),
-  academicYearId: z.string().optional(),
-  admissionDate: z.string().optional(),
-  totalCourseFees: z.coerce.number().min(0),
-  discount: z.coerce.number().min(0).default(0),
-  feeFrequency: z.nativeEnum(FeeFrequency).default(FeeFrequency.QUARTERLY),
-  status: z.nativeEnum(StudentStatus).default(StudentStatus.ACTIVE),
-  parentName: z.string().min(2).optional(),
-  parentMobile: z.string().min(8).optional(),
-  parentEmail: z.string().email().optional().or(z.literal('')),
-  parentRelation: z.string().default('Father'),
-  dueDate: z.string().optional(),
-  initialPayment: z
-    .object({
-      amount: z.coerce.number().positive(),
-      paymentMethod: z.nativeEnum(PaymentMethod).default(PaymentMethod.CASH),
-      referenceNumber: z.string().optional(),
-      notes: z.string().optional(),
-    })
-    .optional(),
-});
+const createStudentSchema = z
+  .object({
+    firstName: z.string().optional(),
+    lastName: z.string().optional(),
+    fullName: z.string().optional(),
+    fatherName: z.string().optional(),
+    motherName: z.string().optional().nullable(),
+    dob: z.string().optional().nullable(),
+    gender: z.nativeEnum(Gender).default(Gender.OTHER),
+    mobile: z.string({ required_error: 'Mobile number is required' }),
+    alternateMobile: z.string().optional().nullable(),
+    email: z.string().email().optional().or(z.literal('')),
+    avatarUrl: z.string().optional().nullable(),
+    address: z.string().optional(),
+    branchId: z.string().min(1),
+    courseId: z.string().min(1),
+    classId: z.string().min(1),
+    batchId: z.string().min(1),
+    academicYearId: z.string().optional(),
+    admissionDate: z.string().optional(),
+    totalCourseFees: z.coerce.number().min(0),
+    discount: z.coerce.number().min(0).default(0),
+    feeFrequency: z.nativeEnum(FeeFrequency).default(FeeFrequency.QUARTERLY),
+    status: z.nativeEnum(StudentStatus).default(StudentStatus.ACTIVE),
+    parentName: z.string().min(2).optional(),
+    parentMobile: z.string().min(8).optional(),
+    parentEmail: z.string().email().optional().or(z.literal('')),
+    parentRelation: z.string().default('Father'),
+    dueDate: z.string().optional(),
+    initialPayment: z
+      .object({
+        amount: z.coerce.number().positive(),
+        paymentMethod: z.nativeEnum(PaymentMethod).default(PaymentMethod.CASH),
+        referenceNumber: z.string().optional(),
+        notes: z.string().optional(),
+      })
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    const hasSplitNames = data.firstName !== undefined || data.lastName !== undefined;
+    if (hasSplitNames) {
+      const fnErr = validateRequiredName(data.firstName, 'First name');
+      if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
+      const lnErr = validateRequiredName(data.lastName, 'Last name');
+      if (lnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lastName'], message: lnErr });
+    }
+    if (!hasSplitNames || data.fullName !== undefined) {
+      const fullErr = validateRequiredName(data.fullName, 'Full name');
+      if (fullErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fullName'], message: fullErr });
+    }
+
+    if (data.fatherName !== undefined) {
+      const fatherErr = validateRequiredName(data.fatherName, "Father's name");
+      if (fatherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: fatherErr });
+    } else if (!data.parentName?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: "Father's name is required" });
+    }
+
+    const motherErr = validateOptionalName(data.motherName, "Mother's name");
+    if (motherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['motherName'], message: motherErr });
+
+    const mobileErr = validateRequiredMobile(data.mobile, 'Mobile number');
+    if (mobileErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mobile'], message: mobileErr });
+
+    const altMobileErr = validateOptionalMobile(data.alternateMobile, 'Alternate mobile number');
+    if (altMobileErr) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['alternateMobile'], message: altMobileErr });
+    }
+  });
+
+const updateStudentSchema = z
+  .object({
+    firstName: z.string().optional(),
+    lastName: z.string().optional(),
+    fullName: z.string().optional(),
+    fatherName: z.string().optional(),
+    motherName: z.string().optional().nullable(),
+    dob: z.string().optional().nullable(),
+    gender: z.nativeEnum(Gender).optional(),
+    mobile: z.string().optional(),
+    alternateMobile: z.string().optional().nullable(),
+    email: z.string().email().optional().or(z.literal('')).nullable(),
+    address: z.string().optional().nullable(),
+    courseId: z.string().min(1).optional(),
+    classId: z.string().min(1).optional(),
+    batchId: z.string().min(1).optional(),
+    status: z.nativeEnum(StudentStatus).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .superRefine((data, ctx) => {
+    const hasSplitNames = data.firstName !== undefined || data.lastName !== undefined;
+    if (hasSplitNames) {
+      const fnErr = validateRequiredName(data.firstName, 'First name');
+      if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
+      const lnErr = validateRequiredName(data.lastName, 'Last name');
+      if (lnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lastName'], message: lnErr });
+    }
+    if (data.fullName !== undefined) {
+      const fullErr = validateRequiredName(data.fullName, 'Full name');
+      if (fullErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fullName'], message: fullErr });
+    }
+    if (data.fatherName !== undefined) {
+      const fatherErr = validateRequiredName(data.fatherName, "Father's name");
+      if (fatherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: fatherErr });
+    }
+    if (data.motherName !== undefined) {
+      const motherErr = validateOptionalName(data.motherName, "Mother's name");
+      if (motherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['motherName'], message: motherErr });
+    }
+    if (data.mobile !== undefined) {
+      const mobileErr = validateRequiredMobile(data.mobile, 'Mobile number');
+      if (mobileErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mobile'], message: mobileErr });
+    }
+    if (data.alternateMobile !== undefined) {
+      const altErr = validateOptionalMobile(data.alternateMobile, 'Alternate mobile number');
+      if (altErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['alternateMobile'], message: altErr });
+    }
+  });
 
 const commitImportSchema = z.object({
   overwriteExisting: z.boolean().default(false),
   branchId: z.string().optional(),
   rows: z
     .array(
-      z.object({
-        rowNumber: z.number().int(),
-        studentCode: z.string().optional(),
-        fullName: z.string().min(2),
-        fatherName: z.string().optional(),
-        motherName: z.string().optional(),
-        mobile: z.string().min(8),
-        alternateMobile: z.string().optional(),
-        email: z.string().optional(),
-        gender: z.nativeEnum(Gender).default(Gender.OTHER),
-        address: z.string().optional(),
-        courseCodeOrName: z.string().optional(),
-        batchCodeOrName: z.string().optional(),
-        totalCourseFees: z.coerce.number().min(0),
-        discount: z.coerce.number().min(0).default(0),
-        status: z.nativeEnum(StudentStatus).default(StudentStatus.ACTIVE),
-      })
+      z
+        .object({
+          rowNumber: z.number().int(),
+          studentCode: z.string().optional(),
+          firstName: z.string().optional(),
+          lastName: z.string().optional(),
+          fullName: z.string().optional(),
+          fatherName: z.string().optional(),
+          motherName: z.string().optional(),
+          mobile: z.string({ required_error: 'Mobile number is required' }),
+          alternateMobile: z.string().optional(),
+          email: z.string().optional(),
+          gender: z.nativeEnum(Gender).default(Gender.OTHER),
+          address: z.string().optional(),
+          courseCodeOrName: z.string().optional(),
+          batchCodeOrName: z.string().optional(),
+          totalCourseFees: z.coerce.number().min(0),
+          discount: z.coerce.number().min(0).default(0),
+          status: z.nativeEnum(StudentStatus).default(StudentStatus.ACTIVE),
+        })
+        .superRefine((row, ctx) => {
+          const hasSplitNames = row.firstName !== undefined || row.lastName !== undefined;
+          if (hasSplitNames) {
+            const fnErr = validateRequiredName(row.firstName, 'First name');
+            if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
+            const lnErr = validateRequiredName(row.lastName, 'Last name');
+            if (lnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lastName'], message: lnErr });
+          }
+          if (!hasSplitNames || row.fullName !== undefined) {
+            const fullErr = validateRequiredName(row.fullName, 'Full name');
+            if (fullErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fullName'], message: fullErr });
+          }
+          const fatherErr = validateOptionalName(row.fatherName, "Father's name");
+          if (fatherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: fatherErr });
+          const motherErr = validateOptionalName(row.motherName, "Mother's name");
+          if (motherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['motherName'], message: motherErr });
+          const mobileErr = validateRequiredMobile(row.mobile, 'Mobile number');
+          if (mobileErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mobile'], message: mobileErr });
+          const altErr = validateOptionalMobile(row.alternateMobile, 'Alternate mobile number');
+          if (altErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['alternateMobile'], message: altErr });
+        })
     )
     .min(1),
 });
@@ -364,7 +478,7 @@ router.post(
       prisma.batch.findMany({ select: { id: true, code: true, name: true } }),
     ]);
 
-    const existingMobiles = new Set(existingStudents.map((s) => normalizePhone(s.mobile)));
+    const existingMobiles = new Set(existingStudents.map((s) => s.mobile.trim()));
     const existingCodes = new Set(existingStudents.map((s) => s.studentCode.toUpperCase()));
     const seenMobilesInFile = new Set<string>();
     const seenCodesInFile = new Set<string>();
@@ -373,11 +487,24 @@ router.post(
       const rowNumber = idx + 2;
       const errors: string[] = [];
       const studentCode = String(r['Student ID'] || r['studentCode'] || '').trim().toUpperCase() || undefined;
-      const fullName = String(r['Full Name'] || r['fullName'] || r['Name'] || '').trim();
-      const fatherName = String(r["Father's Name"] || r['Father Name'] || r['fatherName'] || '').trim();
-      const motherName = String(r["Mother's Name"] || r['Mother Name'] || r['motherName'] || '').trim() || undefined;
-      const mobile = normalizePhone(r['Mobile'] || r['mobile']);
-      const alternateMobile = normalizePhone(r['Alternate Mobile'] || r['alternateMobile']) || undefined;
+      const rawFirstName = r['First Name'] ?? r['firstName'];
+      const rawLastName = r['Last Name'] ?? r['lastName'];
+      const rawFullName = String(r['Full Name'] || r['fullName'] || r['Name'] || '').trim();
+      const firstNameStr = rawFirstName !== undefined ? String(rawFirstName).trim() : '';
+      const lastNameStr = rawLastName !== undefined ? String(rawLastName).trim() : '';
+      const fullName =
+        firstNameStr || lastNameStr
+          ? [firstNameStr, lastNameStr].filter(Boolean).join(' ')
+          : rawFullName;
+      const rawFather = String(r["Father's Name"] || r['Father Name'] || r['fatherName'] || '');
+      const fatherName = rawFather.trim();
+      const rawMother = String(r["Mother's Name"] || r['Mother Name'] || r['motherName'] || '');
+      const motherName = rawMother.trim() || undefined;
+      const rawMobileVal = r['Mobile'] ?? r['mobile'];
+      const mobile = rawMobileVal === undefined || rawMobileVal === null ? '' : String(rawMobileVal);
+      const rawAltVal = r['Alternate Mobile'] ?? r['alternateMobile'];
+      const alternateMobile =
+        rawAltVal === undefined || rawAltVal === null || rawAltVal === '' ? undefined : String(rawAltVal);
       const email = String(r['Email'] || r['email'] || '').trim() || undefined;
       const address = String(r['Address'] || r['address'] || '').trim() || undefined;
       const courseCodeOrName = String(r['Course'] || r['course'] || '').trim() || undefined;
@@ -386,8 +513,28 @@ router.post(
       const totalCourseFees = rawTotal === '' || rawTotal === undefined ? 0 : Number(rawTotal);
       const discount = Number(r['Discount'] || r['discount'] || 0);
 
-      if (!fullName || fullName.length < 2) errors.push('Full Name is required (min 2 chars)');
-      if (!mobile || !/^\+?\d{8,15}$/.test(mobile)) errors.push('Valid Mobile number (8-15 digits) is required');
+      if (rawFirstName !== undefined && firstNameStr) {
+        const fnErr = validateRequiredName(firstNameStr, 'First name');
+        if (fnErr) errors.push(fnErr);
+      }
+      if (rawLastName !== undefined && lastNameStr) {
+        const lnErr = validateRequiredName(lastNameStr, 'Last name');
+        if (lnErr) errors.push(lnErr);
+      }
+      const fullNameErr = validateRequiredName(fullName, 'Full name');
+      if (fullNameErr) errors.push(fullNameErr);
+      if (rawFather !== '') {
+        const fatherErr = validateOptionalName(rawFather, "Father's name");
+        if (fatherErr) errors.push(fatherErr);
+      }
+      if (rawMother !== '') {
+        const motherErr = validateOptionalName(rawMother, "Mother's name");
+        if (motherErr) errors.push(motherErr);
+      }
+      const mobileErr = validateRequiredMobile(mobile, 'Mobile number');
+      if (mobileErr) errors.push(mobileErr);
+      const altErr = validateOptionalMobile(alternateMobile, 'Alternate mobile number');
+      if (altErr) errors.push(altErr);
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.push('Invalid email format');
       if (Number.isNaN(totalCourseFees) || totalCourseFees < 0) errors.push('Total Fees must be a valid non-negative number');
       if (Number.isNaN(discount) || discount < 0 || discount > totalCourseFees) {
@@ -508,6 +655,7 @@ router.post(
     const rejectedRows: Array<{ rowNumber: number; fullName: string; mobile: string; reason: string }> = [];
 
     for (const row of body.rows) {
+      const resolvedRowName = resolveStudentFullName(row)!;
       try {
         const matchedBatch = row.batchCodeOrName
           ? batches.find(
@@ -540,7 +688,7 @@ router.post(
         if (existingStudent && !body.overwriteExisting) {
           rejectedRows.push({
             rowNumber: row.rowNumber,
-            fullName: row.fullName,
+            fullName: resolvedRowName,
             mobile: row.mobile,
             reason: `Duplicate student (${existingStudent.studentCode}) skipped without overwrite confirmation`,
           });
@@ -551,10 +699,10 @@ router.post(
           await prisma.student.update({
             where: { id: existingStudent.id },
             data: {
-              fullName: row.fullName,
-              fatherName: row.fatherName || existingStudent.fatherName,
-              motherName: row.motherName ?? existingStudent.motherName,
-              alternateMobile: row.alternateMobile ?? existingStudent.alternateMobile,
+              fullName: resolvedRowName,
+              fatherName: row.fatherName?.trim() || existingStudent.fatherName,
+              motherName: row.motherName?.trim() || existingStudent.motherName,
+              alternateMobile: row.alternateMobile || existingStudent.alternateMobile,
               email: row.email || existingStudent.email,
               address: row.address ?? existingStudent.address,
               gender: row.gender,
@@ -575,9 +723,9 @@ router.post(
             data: {
               studentCode,
               userId: null,
-              fullName: row.fullName,
-              fatherName: row.fatherName || null,
-              motherName: row.motherName || null,
+              fullName: resolvedRowName,
+              fatherName: row.fatherName?.trim() || null,
+              motherName: row.motherName?.trim() || null,
               mobile: row.mobile,
               alternateMobile: row.alternateMobile || null,
               email: normalizedRowEmail,
@@ -627,7 +775,7 @@ router.post(
       } catch (err) {
         rejectedRows.push({
           rowNumber: row.rowNumber,
-          fullName: row.fullName,
+          fullName: resolvedRowName,
           mobile: row.mobile,
           reason: (err as Error).message,
         });
@@ -781,9 +929,17 @@ router.post(
     for (let idx = 0; idx < rows.length; idx++) {
       const r = rows[idx];
       const fullName = String(r['Full Name'] || r['fullName'] || r['Name'] || '').trim();
-      const mobile = normalizePhone(r['Mobile'] || r['mobile']);
-      if (!fullName || !mobile) {
-        errors.push(`Row ${idx + 2}: Missing Full Name or Mobile`);
+      const rawFather = String(r["Father's Name"] || r['Father Name'] || r['fatherName'] || '');
+      const rawMother = String(r["Mother's Name"] || r['Mother Name'] || r['motherName'] || '');
+      const rawMobile = r['Mobile'] ?? r['mobile'];
+      const mobile = rawMobile === undefined || rawMobile === null ? '' : String(rawMobile);
+      const nameErr = validateRequiredName(fullName, 'Full name');
+      const fatherErr = rawFather ? validateOptionalName(rawFather, "Father's name") : null;
+      const motherErr = rawMother ? validateOptionalName(rawMother, "Mother's name") : null;
+      const mobileErr = validateRequiredMobile(mobile, 'Mobile number');
+      const rowErr = nameErr || fatherErr || motherErr || mobileErr;
+      if (rowErr) {
+        errors.push(`Row ${idx + 2}: ${rowErr}`);
         continue;
       }
 
@@ -807,6 +963,8 @@ router.post(
               studentCode,
               userId: null,
               fullName,
+              fatherName: rawFather.trim() || null,
+              motherName: rawMother.trim() || null,
               mobile,
               email: normalizedImportEmail,
               address: String(r['Address'] || ''),
@@ -1088,7 +1246,8 @@ router.post(
         ? req.user!.branchId!
         : body.branchId;
 
-    const normalizedMobile = normalizePhone(body.mobile);
+    const resolvedFullName = resolveStudentFullName(body)!;
+    const normalizedMobile = body.mobile;
     const rawEmail = body.email?.trim() || '';
     const normalizedEmail = rawEmail ? normalizeEmailAddress(rawEmail) : null;
     if (rawEmail && !normalizedEmail) {
@@ -1177,7 +1336,7 @@ router.post(
           data: {
             email: normalizedEmail,
             mobile: normalizedMobile,
-            fullName: body.fullName.trim(),
+            fullName: resolvedFullName,
             avatarUrl: body.avatarUrl ?? null,
             passwordHash: studentPasswordHash,
             roleId: studentRole.id,
@@ -1201,13 +1360,13 @@ router.post(
         data: {
           studentCode,
           userId: pendingStudentUserId,
-          fullName: body.fullName.trim(),
+          fullName: resolvedFullName,
           fatherName,
           motherName: body.motherName?.trim() || null,
           dob: body.dob ? new Date(body.dob) : null,
           gender: body.gender,
           mobile: normalizedMobile,
-          alternateMobile: body.alternateMobile ? normalizePhone(body.alternateMobile) : null,
+          alternateMobile: body.alternateMobile || null,
           email: normalizedEmail,
           avatarUrl: body.avatarUrl ?? null,
           address: body.address ?? null,
@@ -1541,6 +1700,7 @@ router.put(
   '/:id',
   authenticate,
   requirePermission('canEditStudents'),
+  validateBody(updateStudentSchema),
   async (req, res) => {
     const id = String(req.params.id);
     const allowed = await canAccessStudent(req.user!, id);
@@ -1549,10 +1709,11 @@ router.put(
       return;
     }
 
-    const body = req.body as Partial<z.infer<typeof createStudentSchema>> & {
-      isActive?: boolean;
-      status?: StudentStatus;
-    };
+    const body = req.body as z.infer<typeof updateStudentSchema>;
+    const resolvedFullName =
+      body.firstName !== undefined || body.lastName !== undefined || body.fullName !== undefined
+        ? resolveStudentFullName(body) ?? undefined
+        : undefined;
 
     const nextStatus =
       body.status ?? (body.isActive !== undefined ? (body.isActive ? StudentStatus.ACTIVE : StudentStatus.INACTIVE) : undefined);
@@ -1560,13 +1721,15 @@ router.put(
     const updated = await prisma.student.update({
       where: { id },
       data: {
-        fullName: body.fullName,
-        fatherName: body.fatherName,
-        motherName: body.motherName,
+        fullName: resolvedFullName,
+        fatherName: body.fatherName !== undefined ? body.fatherName.trim() : undefined,
+        motherName:
+          body.motherName !== undefined ? (body.motherName?.trim() || null) : undefined,
         dob: body.dob ? new Date(body.dob) : undefined,
         gender: body.gender,
-        mobile: body.mobile ? normalizePhone(body.mobile) : undefined,
-        alternateMobile: body.alternateMobile ? normalizePhone(body.alternateMobile) : undefined,
+        mobile: body.mobile,
+        alternateMobile:
+          body.alternateMobile !== undefined ? (body.alternateMobile || null) : undefined,
         email: body.email || undefined,
         address: body.address,
         courseId: body.courseId,
