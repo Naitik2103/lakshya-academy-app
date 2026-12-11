@@ -567,7 +567,8 @@ router.post(
         }
 
         await prisma.$transaction(async (tx) => {
-          const studentCode = row.studentCode || (await nextStudentCode(tx));
+          const studentCode =
+            row.studentCode || (await nextStudentCode(tx, { branchId: scopedBranchId }));
           const normalizedRowEmail = row.email ? normalizeEmailAddress(row.email) : null;
 
           const st = await tx.student.create({
@@ -797,7 +798,7 @@ router.post(
 
       try {
         await prisma.$transaction(async (tx) => {
-          const studentCode = await nextStudentCode(tx);
+          const studentCode = await nextStudentCode(tx, { branchId: defaultBranchId });
           const rawImportEmail = String(r['Email'] || r['email'] || '').trim();
           const normalizedImportEmail = rawImportEmail ? normalizeEmailAddress(rawImportEmail) : null;
 
@@ -1160,8 +1161,15 @@ router.post(
       : null;
     const dueDate = body.dueDate ? new Date(body.dueDate) : new Date(Date.now() + 15 * 24 * 60 * 60 * 1000);
 
+    const admissionYear = body.admissionDate
+      ? new Date(body.admissionDate).getFullYear()
+      : new Date().getFullYear();
+
     const created = await prisma.$transaction(async (tx) => {
-      const studentCode = await nextStudentCode(tx);
+      const studentCode = await nextStudentCode(tx, {
+        branchId,
+        year: Number.isFinite(admissionYear) ? admissionYear : new Date().getFullYear(),
+      });
 
       let pendingStudentUserId: string | null = null;
       if (shouldProvisionEmailPortal && normalizedEmail && studentPasswordHash) {
@@ -1310,7 +1318,11 @@ router.post(
         });
 
         const updatedLedger = await recalculateAssignmentTx(tx, feeAssignment.id);
-        const receiptNumber = await nextReceiptNumber(tx);
+        const receiptNumber = await nextReceiptNumber(tx, {
+          branchId,
+          academicYearId: body.academicYearId,
+          paymentDate,
+        });
         initialReceipt = await tx.receipt.create({
           data: {
             receiptNumber,

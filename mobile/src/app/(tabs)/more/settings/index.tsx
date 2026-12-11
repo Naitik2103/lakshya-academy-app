@@ -137,8 +137,8 @@ function SettingsForm({
           value={receiptFormat}
           onSelect={(v) => setReceiptFormat(v as 'ACADEMIC_YEAR_SLASH' | 'LEGACY_DASH')}
           options={[
-            { label: 'Academic Year Slash (LA/2026-27/0001)', value: 'ACADEMIC_YEAR_SLASH' },
-            { label: 'Legacy Dash (LA-RCP-2026-1001)', value: 'LEGACY_DASH' },
+            { label: 'Branch Academic Year (LA-UNAI-26-27-0001)', value: 'ACADEMIC_YEAR_SLASH' },
+            { label: 'Legacy Dash (LA-UNAI-2026-1001)', value: 'LEGACY_DASH' },
           ]}
         />
         <FormField label="Authorized Signatory" value={authorizedSignatory} onChangeText={setAuthorizedSignatory} editable={isSuperAdmin} />

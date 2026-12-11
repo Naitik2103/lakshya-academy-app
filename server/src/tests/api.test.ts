@@ -157,7 +157,9 @@ describe('Lakshya Academy End-to-End API Integration', () => {
       });
     expect(okVerify.status).toBe(200);
     expect(okVerify.body.verified).toBe(true);
-    expect(okVerify.body.receipt.receiptNumber).toMatch(/^LA\/\d{4}-\d{2}\/\d{4}$/);
+    expect(okVerify.body.receipt.receiptNumber).toMatch(
+      /^LA(?:-[A-Z0-9]+-\d{2}-\d{2}-|\/\d{4}-\d{2}\/)\d{4,}$/
+    );
 
     // 4. Idempotent duplicate call returns alreadyProcessed without double-charging
     const dupVerify = await request(app)
@@ -258,7 +260,9 @@ describe('Lakshya Academy End-to-End API Integration', () => {
         referenceNumber: `UPI-TEST-${uniq}`,
       });
     expect(payRes.status).toBe(201);
-    expect(payRes.body.receipt.receiptNumber).toMatch(/^LA\/\d{4}-\d{2}\/\d{4}$/);
+    expect(payRes.body.receipt.receiptNumber).toMatch(
+      /^LA(?:-[A-Z0-9]+-\d{2}-\d{2}-|\/\d{4}-\d{2}\/)\d{4,}$/
+    );
 
     const historyRes = await request(app)
       .get(`/api/payments?studentId=${studentId}`)

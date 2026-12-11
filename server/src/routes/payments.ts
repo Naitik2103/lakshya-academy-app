@@ -292,7 +292,11 @@ router.post(
       });
 
       const updatedAssignment = await recalculateAssignmentTx(tx, assignment.id);
-      const receiptNumber = await nextReceiptNumber(tx);
+      const receiptNumber = await nextReceiptNumber(tx, {
+        branchId: assignment.student.branchId,
+        academicYearId: assignment.academicYearId,
+        paymentDate,
+      });
 
       const receipt = await tx.receipt.create({
         data: {

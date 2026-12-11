@@ -469,7 +469,11 @@ export async function finalizeVerifiedRazorpayTx(params: {
       });
 
       const updatedAssignment = await recalculateAssignmentTx(tx, gatewayTx.feeAssignmentId);
-      const receiptNumber = await nextReceiptNumber(tx);
+      const receiptNumber = await nextReceiptNumber(tx, {
+        branchId: gatewayTx.branchId,
+        academicYearId: assignmentBefore.academicYearId,
+        paymentDate,
+      });
 
       const receipt = await tx.receipt.create({
         data: {

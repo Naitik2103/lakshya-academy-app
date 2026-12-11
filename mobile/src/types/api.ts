@@ -180,6 +180,24 @@ export interface ReceiptItem {
   paymentDate: string;
   issuedBy: string;
   branch?: BranchItem;
+  feePayment?: {
+    feeAssignmentId?: string;
+    status: PaymentRecordStatus;
+    isRefund: boolean;
+    feeAssignment?: {
+      id: string;
+      remainingAmount: number | string;
+      discountAmount?: number | string;
+      scholarshipAmount?: number | string;
+      academicYear?: { name: string } | null;
+    } | null;
+  } | null;
+  student?: {
+    mobile?: string | null;
+    fatherName?: string | null;
+    academicYear?: { name: string } | null;
+    parents?: { parent: { fullName: string; mobile: string } }[];
+  } | null;
 }
 
 export interface PaymentItem {

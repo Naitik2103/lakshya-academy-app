@@ -69,21 +69,32 @@ export async function buildReceiptPdfBuffer(params: {
     .filter(Boolean)
     .join('  •  ');
 
+  const academicYear =
+    enrichment?.feePayment?.feeAssignment?.academicYear?.name ||
+    enrichment?.student?.academicYear?.name ||
+    undefined;
+
+  const headerMeta: PdfMetaItem[] = [
+    { label: 'Payment Date', value: formatPdfDateTime(receipt.paymentDate) },
+    { label: 'Payment Mode', value: receipt.paymentMethod.replace(/_/g, ' ') },
+  ];
+  if (academicYear) {
+    headerMeta.push({ label: 'Academic Year', value: academicYear });
+  } else if (branch?.name) {
+    headerMeta.push({ label: 'Branch', value: branch.name });
+  }
+
   const builder = new LakshyaPdfBuilder(
     {
       academyName,
       tagline: settings.tagline || 'HERE WE CREATE AWAKENED MINDS',
       branchLine: branchParts || undefined,
       contactLine: contactParts || undefined,
-      documentTitle: 'FEE PAYMENT RECEIPT',
+      documentTitle: 'OFFICIAL FEE RECEIPT',
       documentNumber: receipt.receiptNumber,
       statusBadge: statusInfo,
       generatedAt: new Date(),
-      metadata: [
-        { label: 'Payment Date', value: formatPdfDateTime(receipt.paymentDate) },
-        { label: 'Payment Mode', value: receipt.paymentMethod.replace(/_/g, ' ') },
-        { label: 'Reference ID', value: receipt.transactionRef || receipt.feePaymentId.slice(0, 14) },
-      ],
+      metadata: headerMeta,
     },
     `${academyName} - Receipt ${receipt.receiptNumber}`
   );
@@ -91,7 +102,7 @@ export async function buildReceiptPdfBuffer(params: {
   const { doc, fonts } = builder;
   const inr = (v: unknown) => formatIndianCurrency(v, fonts.supportsRupee, 2);
 
-  // Student Information (snapshot values preserved; optional guardian/mobile/year only when present)
+  // Student Details (clearly separated identification fields; preserves legacy snapshot values)
   const guardianName =
     enrichment?.student?.fatherName ||
     enrichment?.student?.parents?.[0]?.parent.fullName ||
@@ -100,26 +111,22 @@ export async function buildReceiptPdfBuffer(params: {
     enrichment?.student?.mobile ||
     enrichment?.student?.parents?.[0]?.parent.mobile ||
     undefined;
-  const academicYear =
-    enrichment?.feePayment?.feeAssignment?.academicYear?.name ||
-    enrichment?.student?.academicYear?.name ||
-    undefined;
 
   const studentMeta: PdfMetaItem[] = [
     { label: 'Student Name', value: receipt.studentName },
     { label: 'Student ID', value: receipt.studentCode },
-    { label: 'Class / Course', value: `${receipt.courseName} (${receipt.className})` },
-    { label: 'Batch', value: receipt.batchName || receipt.className },
   ];
-  if (guardianName) studentMeta.push({ label: 'Parent / Guardian', value: guardianName });
-  if (studentMobile) studentMeta.push({ label: 'Mobile Number', value: studentMobile });
-  if (academicYear) studentMeta.push({ label: 'Academic Year', value: academicYear });
   if (branch?.name) studentMeta.push({ label: 'Branch', value: branch.name });
+  if (receipt.className) studentMeta.push({ label: 'Class', value: receipt.className });
+  if (receipt.courseName) studentMeta.push({ label: 'Course', value: receipt.courseName });
+  if (receipt.batchName) studentMeta.push({ label: 'Batch', value: receipt.batchName });
+  if (guardianName) studentMeta.push({ label: 'Guardian', value: guardianName });
+  if (studentMobile) studentMeta.push({ label: 'Mobile', value: studentMobile });
 
-  builder.drawKeyValueCard('Student & Enrolment Details', studentMeta, 2);
+  builder.drawKeyValueCard('Student Details', studentMeta, 2);
 
-  // Financial Breakdown
-  builder.drawSectionHeading('Fee Payment Breakdown', 'Verified ledger snapshot at time of receipt issuance');
+  // Payment Details
+  builder.drawSectionHeading('Payment Details', 'Verified fee ledger breakdown at receipt issuance');
 
   const totalCourseFees =
     receipt.totalCourseFees !== null && receipt.totalCourseFees !== undefined
@@ -149,18 +156,18 @@ export async function buildReceiptPdfBuffer(params: {
   }
   rows.push(
     {
-      desc: 'Previous Payments',
+      desc: 'Previously Paid',
       detail: 'Cumulative verified payments prior to this receipt',
       amount: inr(previouslyPaid),
     },
     {
-      desc: 'Balance Before This Payment',
+      desc: 'Balance Before Payment',
       detail: 'Outstanding balance prior to transaction',
       amount: inr(receipt.previousBalance),
     },
     {
       desc: statusInfo.label === 'REFUNDED' ? 'Refunded Amount' : 'Current Payment',
-      detail: `${receipt.paymentMethod.replace(/_/g, ' ')} • Ref: ${receipt.transactionRef || '—'}`,
+      detail: `${receipt.paymentMethod.replace(/_/g, ' ')} payment verified`,
       amount: inr(Math.abs(Number(receipt.amountPaid))),
       color: statusInfo.label === 'REFUNDED' ? PDF_COLORS.overdue : PDF_COLORS.paid,
     }
@@ -174,14 +181,14 @@ export async function buildReceiptPdfBuffer(params: {
     ],
     rows,
     totalsRow: {
-      desc: 'Remaining Pending Amount',
+      desc: 'Remaining Balance',
       detail: Number(receipt.remainingBalance) <= 0 ? 'All dues settled' : 'Balance payable in upcoming schedule',
       amount: inr(receipt.remainingBalance),
     },
   });
 
-  // Prominent Current Payment & Amount in Words Callout
-  builder.ensureSpace(150);
+  // Current Payment & Amount in Words Callout
+  builder.ensureSpace(140);
   const x = PDF_PAGE.marginX;
   const calloutY = builder.y;
   const isRefund = statusInfo.label === 'REFUNDED';
@@ -190,125 +197,105 @@ export async function buildReceiptPdfBuffer(params: {
   const calloutText = isRefund ? PDF_COLORS.overdue : PDF_COLORS.primaryDark;
 
   const words = receipt.amountInWords || amountToIndianWords(Math.abs(Number(receipt.amountPaid)));
-  doc.roundedRect(x, calloutY, PDF_PAGE.contentWidth, 56, 6).fillAndStroke(calloutBg, calloutBorder);
+  doc.roundedRect(x, calloutY, PDF_PAGE.contentWidth, 54, 6).fillAndStroke(calloutBg, calloutBorder);
   doc.fillColor(PDF_COLORS.muted).font(fonts.bold).fontSize(7.5).text(
     isRefund ? 'REFUNDED AMOUNT' : 'CURRENT PAYMENT RECEIVED',
     x + 14,
-    calloutY + 10
+    calloutY + 9
   );
   doc.fillColor(calloutText).font(fonts.bold).fontSize(15).text(
     inr(Math.abs(Number(receipt.amountPaid))),
     x + 14,
-    calloutY + 22
+    calloutY + 21
   );
 
-  doc.fillColor(PDF_COLORS.muted).font(fonts.bold).fontSize(7.5).text('AMOUNT IN INDIAN RUPEES (WORDS)', x + 190, calloutY + 10, {
+  doc.fillColor(PDF_COLORS.muted).font(fonts.bold).fontSize(7.5).text('AMOUNT IN INDIAN RUPEES (WORDS)', x + 190, calloutY + 9, {
     width: PDF_PAGE.contentWidth - 204,
   });
-  doc.fillColor(PDF_COLORS.charcoal).font(fonts.bold).fontSize(9.2).text(words, x + 190, calloutY + 23, {
+  doc.fillColor(PDF_COLORS.charcoal).font(fonts.bold).fontSize(9).text(words, x + 190, calloutY + 22, {
     width: PDF_PAGE.contentWidth - 204,
   });
 
-  builder.y = calloutY + 70;
+  builder.y = calloutY + 64;
 
-  // Confirmation, Official QR Code & Authorized Signature Section
+  // Payment Reference Section (non-overlapping structured metadata)
+  const paymentRefMeta: PdfMetaItem[] = [
+    { label: 'Payment Mode', value: receipt.paymentMethod.replace(/_/g, ' ') },
+    { label: 'Reference ID', value: receipt.transactionRef || receipt.feePaymentId },
+    { label: 'Issued By', value: receipt.issuedBy },
+    { label: 'Status', value: statusInfo.label },
+  ];
+  builder.drawKeyValueCard('Payment Reference', paymentRefMeta, 2);
+
+  // Embedded QR Code & Authorized Signature Row
   builder.ensureSpace(96);
   const sigTop = builder.y;
 
-  const stampBg =
-    statusInfo.tone === 'paid'
-      ? PDF_COLORS.paidBg
-      : statusInfo.tone === 'overdue'
-      ? PDF_COLORS.overdueBg
-      : PDF_COLORS.saffronSoft;
-  const stampBorder =
-    statusInfo.tone === 'paid'
-      ? PDF_COLORS.paidBorder
-      : statusInfo.tone === 'overdue'
-      ? PDF_COLORS.overdueBorder
-      : PDF_COLORS.saffronBorder;
-  const stampColor =
-    statusInfo.tone === 'paid'
-      ? PDF_COLORS.paid
-      : statusInfo.tone === 'overdue'
-      ? PDF_COLORS.overdue
-      : PDF_COLORS.saffronDark;
-
-  doc.roundedRect(x, sigTop + 4, 178, 56, 6).fillAndStroke(PDF_COLORS.paperBg, PDF_COLORS.border);
-  doc.roundedRect(x + 10, sigTop + 13, 134, 17, 4).fillAndStroke(stampBg, stampBorder);
-  doc.fillColor(stampColor).font(fonts.bold).fontSize(7.8).text(`STATUS: ${statusInfo.label}`, x + 10, sigTop + 17, {
-    width: 134,
-    align: 'center',
-  });
-  doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(7.6).text(
-    `Issued by: ${receipt.issuedBy}`,
-    x + 10,
-    sigTop + 37,
-    { width: 158, ellipsis: true }
-  );
-
-  // Embedded QR Code (Balance OTP Payment Link for partial dues, or Official Receipt Verification QR)
   const hasBalanceLink = Number(receipt.remainingBalance) > 0 && Boolean(enrichment?.balancePaymentUrl);
   const qrPayload = hasBalanceLink
     ? enrichment!.balancePaymentUrl!
     : `LAKSHYA-RECEIPT|NO:${receipt.receiptNumber}|ID:${receipt.studentCode}|PAID:${Number(receipt.amountPaid).toFixed(2)}|BAL:${Number(receipt.remainingBalance).toFixed(2)}|STATUS:${statusInfo.label}`;
   let qrPng: Buffer | null = null;
   try {
-    qrPng = await QRCode.toBuffer(qrPayload, { width: 120, margin: 1 });
+    qrPng = await QRCode.toBuffer(qrPayload, { width: 132, margin: 1 });
   } catch {
     qrPng = null;
   }
 
-  const qrBoxX = x + 188;
-  const qrBoxW = 152;
-  doc.roundedRect(qrBoxX, sigTop + 4, qrBoxW, 56, 6).fillAndStroke(
+  const qrBoxW = 304;
+  const qrBoxH = 68;
+  doc.roundedRect(x, sigTop, qrBoxW, qrBoxH, 6).fillAndStroke(
     hasBalanceLink ? PDF_COLORS.softTeal : PDF_COLORS.paperBg,
     hasBalanceLink ? PDF_COLORS.tealBorder : PDF_COLORS.border
   );
   if (qrPng) {
-    doc.image(qrPng, qrBoxX + 6, sigTop + 10, { width: 44, height: 44 });
+    doc.roundedRect(x + 8, sigTop + 8, 52, 52, 4).fillAndStroke(PDF_COLORS.white, PDF_COLORS.border);
+    doc.image(qrPng, x + 10, sigTop + 10, { width: 48, height: 48 });
   }
+  const qrTextX = x + 70;
+  const qrTextW = qrBoxW - 82;
   doc
     .fillColor(hasBalanceLink ? PDF_COLORS.primaryDark : PDF_COLORS.charcoal)
     .font(fonts.bold)
-    .fontSize(6.8)
-    .text(hasBalanceLink ? 'PAY BALANCE QR' : 'RECEIPT VERIFY QR', qrBoxX + 55, sigTop + 11, {
-      width: qrBoxW - 60,
+    .fontSize(8.2)
+    .text(hasBalanceLink ? 'PAY REMAINING BALANCE QR' : 'OFFICIAL RECEIPT VERIFICATION QR', qrTextX, sigTop + 13, {
+      width: qrTextW,
     });
   doc
     .fillColor(PDF_COLORS.muted)
     .font(fonts.regular)
-    .fontSize(6.6)
+    .fontSize(7.6)
     .text(
       hasBalanceLink
-        ? `Scan to pay remaining ${inr(receipt.remainingBalance)} securely via OTP.`
-        : `Ref ${receipt.receiptNumber} (${receipt.studentCode}) verified.`,
-      qrBoxX + 55,
-      sigTop + 22,
-      { width: qrBoxW - 60, lineGap: 1 }
+        ? `Scan QR to pay remaining ${inr(receipt.remainingBalance)} securely via OTP & Razorpay.`
+        : `Scan QR to verify official payment record for Student ID ${receipt.studentCode}.`,
+      qrTextX,
+      sigTop + 27,
+      { width: qrTextW, lineGap: 1.5 }
     );
 
-  const signLineX = PDF_PAGE.width - PDF_PAGE.marginX - 164;
-  doc.moveTo(signLineX, sigTop + 36).lineTo(signLineX + 164, sigTop + 36).strokeColor(PDF_COLORS.charcoal).lineWidth(0.9).stroke();
+  const signBoxW = 190;
+  const signLineX = PDF_PAGE.width - PDF_PAGE.marginX - signBoxW;
+  doc.moveTo(signLineX, sigTop + 34).lineTo(signLineX + signBoxW, sigTop + 34).strokeColor(PDF_COLORS.charcoal).lineWidth(0.9).stroke();
   doc.fillColor(PDF_COLORS.charcoal).font(fonts.bold).fontSize(8.8).text(
     settings.authorizedSignatory || 'Authorized Signatory',
     signLineX,
-    sigTop + 42,
-    { width: 164, align: 'center' }
+    sigTop + 40,
+    { width: signBoxW, align: 'center' }
   );
   doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(7.4).text(
     `${academyName} — Accounts & Finance`,
     signLineX,
-    sigTop + 53,
-    { width: 164, align: 'center' }
+    sigTop + 52,
+    { width: signBoxW, align: 'center' }
   );
 
-  builder.y = sigTop + 74;
+  builder.y = sigTop + qrBoxH + 12;
   const rawFooter = (settings.receiptFooterNote || '').trim();
   const noteLine = rawFooter.toLowerCase().includes('system-generated')
     ? rawFooter
     : `${rawFooter ? `${rawFooter} ` : ''}This is a system-generated official fee receipt from ${academyName}.`;
-  doc.fillColor(PDF_COLORS.muted).font(fonts.italic).fontSize(7.8).text(
+  doc.fillColor(PDF_COLORS.muted).font(fonts.italic).fontSize(7.6).text(
     `Note: ${noteLine}`,
     x,
     builder.y,
