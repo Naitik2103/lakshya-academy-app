@@ -252,7 +252,7 @@ router.get(
       },
       metricDefinitions: {
         totalFeesExpected: 'Sum of net payable course/installment fees across all active fee ledgers (after discounts & charges).',
-        totalFeeCollection: 'Actual verified cash/UPI/bank/online payments received (net of refunds & reversals).',
+        totalFeeCollection: 'Actual verified fee payments received (net of refunds & reversals).',
         totalPendingFees: 'Total outstanding dues remaining across all fee assignments.',
         monthlyCollection: `Actual verified payments received since ${startOfMonth.toISOString().slice(0, 10)}.`,
         collectionToday: `Actual verified payments received since ${startOfToday.toISOString().slice(0, 10)}.`,

@@ -15,7 +15,7 @@ export default function MoreMenuScreen() {
   const menuItems = [
     hasPermission('canViewReports') && {
       title: 'Reports & Analytics',
-      subtitle: 'Collections, batch-wise, overdue, discounts & refunds',
+      subtitle: 'Cash collections, month-wise, batch-wise, overdue & refunds',
       icon: 'bar-chart-outline' as const,
       route: '/(tabs)/more/reports',
     },
@@ -45,7 +45,7 @@ export default function MoreMenuScreen() {
     },
     isAdmin() && {
       title: 'Academy Settings',
-      subtitle: 'Branding, receipt numbering, reminders & gateway status',
+      subtitle: 'Branding, GSTIN, receipt numbering & reminders',
       icon: 'settings-outline' as const,
       route: '/(tabs)/more/settings',
     },

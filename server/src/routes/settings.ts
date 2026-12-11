@@ -6,10 +6,30 @@ import { authenticate } from '../middleware/auth.js';
 import { requireRoles } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
-import { getRazorpayRuntimeInfo } from '../services/razorpayService.js';
+import { getAcademySettingsOrDefault, INDIAN_GSTIN_REGEX } from '../services/pdfDesignSystem.js';
 import { createRouter } from '../utils/createRouter.js';
 
 const router = createRouter();
+
+const gstNumberSchema = z
+  .preprocess(
+    (val) => {
+      if (val === null || val === undefined) return null;
+      if (typeof val === 'string') {
+        const trimmed = val.trim().toUpperCase();
+        return trimmed === '' ? null : trimmed;
+      }
+      return val;
+    },
+    z
+      .string()
+      .regex(
+        INDIAN_GSTIN_REGEX,
+        'Enter a valid 15-character Indian GSTIN (2 state digits, 5 letters, 4 digits, 1 letter, 1 entity code, Z, 1 checksum character) or leave blank.'
+      )
+      .nullable()
+  )
+  .optional();
 
 const settingsSchema = z.object({
   academyName: z.string().min(2).optional(),
@@ -19,7 +39,7 @@ const settingsSchema = z.object({
   phone: z.string().optional(),
   website: z.string().optional(),
   address: z.string().optional(),
-  gstNumber: z.string().nullable().optional(),
+  gstNumber: gstNumberSchema,
   defaultCurrency: z.string().min(3).max(6).optional(),
   receiptPrefix: z.string().min(1).max(15).optional(),
   receiptFormat: z.enum(['ACADEMIC_YEAR_SLASH', 'LEGACY_DASH']).optional(),
@@ -42,7 +62,7 @@ const academicYearSchema = z.object({
 
 router.get('/', authenticate, async (_req, res) => {
   const [settings, academicYears, roles] = await Promise.all([
-    prisma.academySettings.findUnique({ where: { id: 'default' } }),
+    getAcademySettingsOrDefault(),
     prisma.academicYear.findMany({ orderBy: { startDate: 'desc' } }),
     prisma.role.findMany({
       include: {
@@ -51,26 +71,14 @@ router.get('/', authenticate, async (_req, res) => {
     }),
   ]);
 
-  let razorpayInfo: { mode: 'test' | 'live'; gatewayMode: string; hasRealCredentials: boolean } = {
-    mode: env.razorpayMode,
-    gatewayMode: 'sandbox_simulation',
-    hasRealCredentials: false,
-  };
-  try {
-    razorpayInfo = getRazorpayRuntimeInfo();
-  } catch {
-    // Keep safe degraded indicator if misconfigured
-  }
-
   res.json({
     settings,
     academicYears,
     roles,
     integrations: {
       googleSignInConfigured: env.googleClientIds.length > 0,
-      razorpayMode: razorpayInfo.mode,
-      razorpayGatewayMode: razorpayInfo.gatewayMode,
-      razorpayConfigured: razorpayInfo.hasRealCredentials,
+      cashCollectionOnly: true,
+      gstConfigured: Boolean(settings.gstNumber?.trim()),
       pushNotificationsConfigured: true,
     },
   });

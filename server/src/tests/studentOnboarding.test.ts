@@ -811,7 +811,7 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
         batchId: 'batch_1',
         totalCourseFees: 18000,
         discount: 0,
-        initialPayment: { amount: 4000, paymentMethod: PaymentMethod.UPI },
+        initialPayment: { amount: 4000, paymentMethod: PaymentMethod.CASH },
       });
 
     expect(createRes.status).toBe(201);

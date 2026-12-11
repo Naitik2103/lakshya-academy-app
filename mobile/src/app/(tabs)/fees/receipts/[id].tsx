@@ -3,7 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import * as Print from 'expo-print';
 import { useLocalSearchParams } from 'expo-router';
-import { Alert, Image, Platform, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
@@ -20,13 +20,6 @@ interface ReceiptDetailResponse {
   receipt: ReceiptItem;
   settings: AcademySettingsData['settings'];
   receiptQrDataUrl?: string | null;
-  paymentCommunication?: {
-    portalUrl: string;
-    deepLinkUrl: string;
-    qrDataUrl: string | null;
-    communicationMessage: string;
-    expiresAt: string;
-  } | null;
 }
 
 function escapeHtml(raw: string): string {
@@ -86,9 +79,12 @@ export default function ReceiptDetailScreen() {
     );
   }
 
-  const { receipt, settings, receiptQrDataUrl, paymentCommunication } = query.data;
+  const { receipt, settings, receiptQrDataUrl } = query.data;
   const academyName = settings?.academyName || 'Lakshya Academy';
   const tagline = settings?.tagline || 'HERE WE CREATE AWAKENED MINDS';
+  const gstDisplay = settings?.gstNumber?.trim()
+    ? `GSTIN: ${settings.gstNumber.trim().toUpperCase()}`
+    : 'GSTIN: Not Configured';
   const branchAddress = [receipt.branch?.address || settings?.address, receipt.branch?.city]
     .filter(Boolean)
     .join(', ');
@@ -111,7 +107,6 @@ export default function ReceiptDetailScreen() {
     receipt.student?.academicYear?.name ||
     null;
   const statusInfo = resolveReceiptStatusLabel(receipt);
-  const hasBalanceLink = remainingBalance > 0 && Boolean(paymentCommunication);
 
   const handlePrint = async () => {
     try {
@@ -146,6 +141,7 @@ export default function ReceiptDetailScreen() {
                 <p style="margin:3px 0; color:#B87400; font-size:10px; font-weight:700;">${escapeHtml(tagline)}</p>
                 ${branchAddress ? `<p style="margin:4px 0; color:#737D83; font-size:12px;">${escapeHtml(branchAddress)}</p>` : ''}
                 ${contactLine ? `<p style="margin:2px 0; color:#737D83; font-size:12px;">${escapeHtml(contactLine)}</p>` : ''}
+                <p style="margin:3px 0 0; color:#202A32; font-size:12px; font-weight:700;">${escapeHtml(gstDisplay)}</p>
               </div>
               <div style="background:#EAF7F3; border: 1px solid #BCE8DC; padding:12px 16px; border-radius:8px; text-align:right; min-width:190px;">
                 <div style="font-size:10px; font-weight:700; color:#1A6B57;">RECEIPT INFORMATION</div>
@@ -239,6 +235,7 @@ export default function ReceiptDetailScreen() {
                 ) : null}
                 {branchAddress ? <Text style={styles.academySub}>{branchAddress}</Text> : null}
                 {contactLine ? <Text style={styles.academySub}>{contactLine}</Text> : null}
+                <Text style={[styles.academySub, { fontWeight: '700', color: colors.ink }]}>{gstDisplay}</Text>
               </View>
             </View>
           </View>
@@ -349,16 +346,12 @@ export default function ReceiptDetailScreen() {
           </View>
 
           {receiptQrDataUrl ? (
-            <View style={[styles.qrRow, hasBalanceLink && styles.qrRowActive]}>
+            <View style={styles.qrRow}>
               <Image source={{ uri: receiptQrDataUrl }} style={styles.qrImg} resizeMode="contain" />
               <View style={styles.qrContent}>
-                <Text style={styles.qrKicker}>
-                  {hasBalanceLink ? 'PAY REMAINING BALANCE QR' : 'OFFICIAL RECEIPT VERIFICATION QR'}
-                </Text>
+                <Text style={styles.qrKicker}>OFFICIAL RECEIPT VERIFICATION QR</Text>
                 <Text style={styles.qrDesc}>
-                  {hasBalanceLink
-                    ? `Scan QR to pay remaining ${formatINR(remainingBalance)} securely via OTP & Razorpay.`
-                    : `Scan to verify authenticity for Student ID ${receipt.studentCode}.`}
+                  Scan to verify authenticity of this {formatPaymentMethod(receipt.paymentMethod)} receipt for Student ID {receipt.studentCode}.
                 </Text>
               </View>
             </View>
@@ -366,19 +359,6 @@ export default function ReceiptDetailScreen() {
         </EditorialCard>
 
         <View style={styles.actions}>
-          {hasBalanceLink && paymentCommunication ? (
-            <Button
-              title="Share Balance Payment Link & QR"
-              variant="accent"
-              icon={<Ionicons name="qr-code-outline" size={18} color={colors.ink} />}
-              onPress={() => {
-                void Share.share({
-                  message: paymentCommunication.communicationMessage,
-                  title: `Fee Balance Link - ${receipt.studentCode}`,
-                });
-              }}
-            />
-          ) : null}
           <Button
             title="Download / Share PDF (WhatsApp)"
             icon={<Ionicons name="share-social-outline" size={18} color={colors.white} />}

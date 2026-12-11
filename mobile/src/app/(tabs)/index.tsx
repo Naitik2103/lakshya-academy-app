@@ -81,7 +81,7 @@ export default function DashboardScreen() {
     {
       label: 'Total Collected',
       value: formatShortINR(kpis.totalFeeCollection),
-      sub: 'Verified cash & online receipts',
+      sub: 'Verified cash fee receipts',
       accent: 'none' as const,
       valueColor: colors.paid,
     },

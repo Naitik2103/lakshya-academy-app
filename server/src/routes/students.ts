@@ -94,7 +94,12 @@ const createStudentSchema = z
     initialPayment: z
       .object({
         amount: z.coerce.number().positive(),
-        paymentMethod: z.nativeEnum(PaymentMethod).default(PaymentMethod.CASH),
+        paymentMethod: z
+          .nativeEnum(PaymentMethod)
+          .default(PaymentMethod.CASH)
+          .refine((val) => val === PaymentMethod.CASH, {
+            message: 'Only CASH fee payments are accepted.',
+          }),
         referenceNumber: z.string().optional(),
         notes: z.string().optional(),
       })

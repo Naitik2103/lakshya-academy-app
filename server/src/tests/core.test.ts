@@ -1,13 +1,12 @@
-import crypto from 'crypto';
 import { describe, expect, it } from 'vitest';
 import { FeeStatus, RoleType, type AcademySettings, type Branch, type Prisma, type Receipt } from '@prisma/client';
 import { computeFeeLedger } from '../services/feeCalculator.js';
-import {
-  generateRazorpaySignature,
-  verifyRazorpaySignature,
-  verifyRazorpayWebhookSignature,
-} from '../services/razorpayService.js';
+import { formatGstinDisplay, INDIAN_GSTIN_REGEX } from '../services/pdfDesignSystem.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
+import {
+  aggregateMonthWiseCollections,
+  buildFinancialAndModuleReportPdf,
+} from '../services/reportPdf.js';
 import {
   nextReceiptNumber,
   nextStudentCode,
@@ -16,7 +15,6 @@ import {
 } from '../services/sequenceService.js';
 import { resolveStaffPermissions } from '../services/staffPermissions.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
-import { env } from '../config/env.js';
 
 describe('Fee Ledger Calculator', () => {
   it('computes Remaining Fees = Total + Additional - Discounts - Verified Payments', () => {
@@ -93,26 +91,72 @@ describe('Fee Ledger Calculator', () => {
   });
 });
 
-describe('Razorpay HMAC Signature & Webhook Verification', () => {
-  it('accepts valid HMAC-SHA256 signature and rejects tampered signatures', () => {
-    const orderId = 'order_test_123456';
-    const paymentId = 'pay_test_abcdef';
-    const validSig = generateRazorpaySignature(orderId, paymentId);
-
-    expect(verifyRazorpaySignature({ orderId, paymentId, signature: validSig })).toBe(true);
-    expect(verifyRazorpaySignature({ orderId, paymentId, signature: 'tampered_sig' })).toBe(false);
-    expect(verifyRazorpaySignature({ orderId: 'order_other', paymentId, signature: validSig })).toBe(false);
+describe('GSTIN Formatting & Month-Wise Aggregation', () => {
+  it('validates 15-character Indian GSTIN and formats unconfigured fallback safely', () => {
+    expect(INDIAN_GSTIN_REGEX.test('24AABCU9603R1ZM')).toBe(true);
+    expect(INDIAN_GSTIN_REGEX.test('INVALID123')).toBe(false);
+    expect(formatGstinDisplay(null)).toBe('GSTIN: Not Configured');
+    expect(formatGstinDisplay(' 24aabcu9603r1zm ')).toBe('GSTIN: 24AABCU9603R1ZM');
   });
 
-  it('verifies webhook payload HMAC signature', () => {
-    const rawBody = JSON.stringify({
-      event: 'payment.captured',
-      payload: { payment: { entity: { id: 'pay_1', order_id: 'order_1' } } },
-    });
-    const sig = crypto.createHmac('sha256', env.razorpayWebhookSecret).update(rawBody).digest('hex');
+  it('aggregates month-wise cash collections and refunds in IST', async () => {
+    const summary = aggregateMonthWiseCollections([
+      { amount: 15000, paymentDate: new Date('2026-11-30T19:30:00.000Z'), paymentMethod: 'CASH', isRefund: false },
+      { amount: 10000, paymentDate: new Date('2026-12-05T10:00:00.000Z'), paymentMethod: 'CASH', isRefund: false },
+      { amount: -2000, paymentDate: new Date('2026-12-10T10:00:00.000Z'), paymentMethod: 'CASH', isRefund: true },
+    ]);
 
-    expect(verifyRazorpayWebhookSignature(rawBody, sig)).toBe(true);
-    expect(verifyRazorpayWebhookSignature(rawBody, 'invalid_webhook_sig')).toBe(false);
+    expect(summary).toHaveLength(1);
+    expect(summary[0].monthKey).toBe('2026-12');
+    expect(summary[0].transactionCount).toBe(2);
+    expect(summary[0].refundCount).toBe(1);
+    expect(summary[0].grossCollected).toBe(25000);
+    expect(summary[0].refunded).toBe(2000);
+    expect(summary[0].netCollected).toBe(23000);
+    expect(summary[0].cashCollected).toBe(25000);
+
+    const settings = {
+      id: 'default',
+      academyName: 'Lakshya Academy',
+      tagline: 'HERE WE CREATE AWAKENED MINDS',
+      email: 'accounts@lakshyaacademy.edu.in',
+      phone: '9876543210',
+      address: 'Unai, Gujarat',
+      gstNumber: null,
+      receiptPrefix: 'LA',
+      receiptFormat: 'ACADEMIC_YEAR_SLASH',
+      receiptFooterNote: 'Official cash fee receipt.',
+      authorizedSignatory: 'Controller of Finance',
+    } as unknown as AcademySettings;
+
+    const monthlyPdf = await buildFinancialAndModuleReportPdf({
+      reportType: 'monthly',
+      settings,
+      payments: [
+        {
+          id: 'p1',
+          amount: 15000,
+          paymentDate: new Date('2026-12-05T10:00:00.000Z'),
+          paymentMethod: 'CASH',
+          referenceNumber: 'CASH-1001',
+          isRefund: false,
+          isCorrection: false,
+          correctionReason: null,
+          notes: null,
+          student: {
+            studentCode: 'LA-UNAI-2026-0001',
+            fullName: 'Aarav Patel',
+            course: { name: 'JEE Foundation' },
+            batch: { id: 'b1', name: 'Morning Batch', code: 'JEE-M1' },
+          },
+          branch: { id: 'br1', name: 'Unai' },
+          receipt: { id: 'r1', receiptNumber: 'LA-UNAI-26-27-0001' },
+        },
+      ],
+      assignments: [],
+      batches: [],
+    });
+    expect(monthlyPdf.subarray(0, 5).toString('utf8')).toBe('%PDF-');
   });
 });
 
@@ -252,10 +296,10 @@ describe('Receipt Helpers & Staff Permissions', () => {
       previouslyPaid: 20000,
       amountPaid: 15000,
       amountInWords: 'Rupees Fifteen Thousand Only',
-      paymentMethod: 'ONLINE_GATEWAY',
+      paymentMethod: 'CASH',
       previousBalance: 45000,
       remainingBalance: 30000,
-      transactionRef: 'pay_Q9xYz123456789',
+      transactionRef: 'CASH-1733911200',
       paymentDate: new Date('2026-12-11T10:00:00Z'),
       issuedBy: 'Arjun Rajeshbhai Mehta (Controller)',
       createdAt: new Date('2026-12-11T10:00:00Z'),

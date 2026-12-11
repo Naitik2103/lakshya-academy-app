@@ -50,7 +50,7 @@ const schema = z
     totalCourseFees: z.string().min(1, 'Total course fees required'),
     discount: z.string().optional(),
     initialPaymentAmount: z.string().optional(),
-    initialPaymentMethod: z.enum(['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE']),
+    initialPaymentMethod: z.literal('CASH'),
     status: z.enum(['ACTIVE', 'INACTIVE', 'COMPLETED', 'LEFT']),
   })
   .superRefine((data, ctx) => {
@@ -180,6 +180,10 @@ export default function NewStudentScreen() {
       return apiRequest<{
         id: string;
         studentCode: string;
+        initialReceipt?: {
+          id: string;
+          receiptNumber: string;
+        } | null;
         onboarding?: {
           status: 'EMAIL_SENT' | 'EMAIL_FAILED' | 'ALTERNATIVE_ONBOARDING_REQUIRED';
           emailSent: boolean;
@@ -260,13 +264,27 @@ export default function NewStudentScreen() {
         return;
       }
 
-      const detailMessage = onboarding?.message
-        ? `Student ID ${created.studentCode} created.\n\n${onboarding.message}`
-        : `Student ID ${created.studentCode} created successfully.`;
+      const detailMessage = [
+        `Student ID ${created.studentCode} created successfully.`,
+        created.initialReceipt ? `Cash Receipt ${created.initialReceipt.receiptNumber} generated.` : null,
+        onboarding?.message || null,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
-      Alert.alert('Student Registered', detailMessage, [
+      const buttons = [
+        ...(created.initialReceipt?.id
+          ? [
+              {
+                text: 'View Cash Receipt',
+                onPress: () => router.replace(`/(tabs)/fees/receipts/${created.initialReceipt!.id}`),
+              },
+            ]
+          : []),
         { text: 'View Profile', onPress: () => router.replace(`/(tabs)/students/${created.id}`) },
-      ]);
+      ];
+
+      Alert.alert('Student Registered', detailMessage, buttons);
     },
     onError: (err) => {
       if (err instanceof ApiError) {
@@ -698,31 +716,18 @@ export default function NewStudentScreen() {
             name="initialPaymentAmount"
             render={({ field: { onChange, value } }) => (
               <FormField
-                label="Initial Payment Received Now (Optional, INR)"
+                label="Initial Cash Payment Received Now (Optional, INR)"
                 keyboardType="numeric"
                 value={value ?? '0'}
                 onChangeText={onChange}
-                hint="Leave 0 if fee will be collected later."
+                hint="Leave 0 if fee will be collected later. Payment Mode: CASH."
               />
             )}
           />
-          <Controller
-            control={control}
-            name="initialPaymentMethod"
-            render={({ field: { onChange, value } }) => (
-              <OptionPicker
-                label="Initial Payment Mode"
-                value={value}
-                onSelect={onChange}
-                options={[
-                  { label: 'Cash', value: 'CASH' },
-                  { label: 'UPI', value: 'UPI' },
-                  { label: 'Bank Transfer', value: 'BANK_TRANSFER' },
-                  { label: 'Cheque', value: 'CHEQUE' },
-                ]}
-              />
-            )}
-          />
+          <View style={styles.cashModeStrip}>
+            <Text style={styles.cashModeTitle}>Initial Payment Mode</Text>
+            <Text style={styles.cashModeValue}>CASH (Auto-generates Official Receipt)</Text>
+          </View>
         </EditorialCard>
 
         <Button
@@ -773,4 +778,17 @@ const styles = StyleSheet.create({
   },
   payableLabel: { fontSize: 13, fontWeight: '600', color: colors.primary },
   payableVal: { fontSize: 18, fontWeight: '700', color: colors.primary },
+  cashModeStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: colors.paidBg,
+    borderWidth: 1,
+    borderColor: colors.paidBorder,
+    borderRadius: radius.md,
+    padding: 10,
+    marginTop: 2,
+  },
+  cashModeTitle: { fontSize: 12.5, fontWeight: '600', color: colors.slate },
+  cashModeValue: { fontSize: 12.5, fontWeight: '700', color: colors.paid },
 });

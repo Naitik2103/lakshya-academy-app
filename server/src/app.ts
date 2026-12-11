@@ -13,14 +13,12 @@ import academicRoutes from './routes/academics.js';
 import studentRoutes from './routes/students.js';
 import teacherRoutes from './routes/teachers.js';
 import feeRoutes from './routes/fees.js';
-import paymentLinkRoutes from './routes/paymentLinks.js';
 import paymentRoutes from './routes/payments.js';
 import receiptRoutes from './routes/receipts.js';
 import reportRoutes from './routes/reports.js';
 import notificationRoutes from './routes/notifications.js';
 import activityLogRoutes from './routes/activityLogs.js';
 import settingsRoutes from './routes/settings.js';
-import { renderPublicPaymentLinkPage } from './views/hostedCheckout.js';
 import { resolveEmailLogoAsset } from './services/emailOtpService.js';
 
 export function createApp() {
@@ -53,15 +51,7 @@ export function createApp() {
     })
   );
 
-  // Preserve rawBody for Razorpay webhook HMAC verification
-  app.use(
-    express.json({
-      limit: '2mb',
-      verify: (req, _res, buf) => {
-        (req as unknown as { rawBody?: Buffer }).rawBody = buf;
-      },
-    })
-  );
+  app.use(express.json({ limit: '2mb' }));
 
   app.use('/api', apiRateLimiter);
 
@@ -93,7 +83,6 @@ export function createApp() {
   app.use('/api/staff', teacherRoutes);
   app.use('/api/fees', feeRoutes);
   app.use('/api/payments', paymentRoutes);
-  app.use('/api/payment-links', paymentLinkRoutes);
   app.use('/api/receipts', receiptRoutes);
   app.use('/api/reports', reportRoutes);
   app.use('/api/notifications', notificationRoutes);
@@ -109,15 +98,6 @@ export function createApp() {
     res.setHeader('Content-Type', asset.contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.sendFile(asset.filePath);
-  });
-
-  app.get('/pay/:token', (req, res) => {
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'self' https://checkout.razorpay.com https://api.razorpay.com 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com;"
-    );
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(renderPublicPaymentLinkPage(String(req.params.token)));
   });
 
   app.use(errorHandler);

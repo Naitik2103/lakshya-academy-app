@@ -57,7 +57,6 @@ function AuthGate() {
     if (!isHydrated) return;
     const inAuthGroup = segments[0] === '(auth)';
     const authSegment = segments[1] as string | undefined;
-    const isDedicatedPayLink = inAuthGroup && authSegment === 'pay-link';
     const isWelcomeScreen = inAuthGroup && authSegment === 'change-temporary-password';
 
     if (!token || !user) {
@@ -74,7 +73,7 @@ function AuthGate() {
       return;
     }
 
-    if (inAuthGroup && !isDedicatedPayLink) {
+    if (inAuthGroup) {
       router.replace('/(tabs)');
     }
     void registerDevicePushTokenIfSupported();

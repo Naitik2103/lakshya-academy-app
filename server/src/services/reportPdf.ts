@@ -11,6 +11,7 @@ import {
 export type SupportedPdfReportType =
   | 'financial'
   | 'collections'
+  | 'monthly'
   | 'student_wise'
   | 'students'
   | 'batch'
@@ -19,6 +20,74 @@ export type SupportedPdfReportType =
   | 'discounts'
   | 'refunds'
   | 'staff';
+
+export interface MonthWiseCollectionSummary {
+  monthKey: string;
+  monthLabel: string;
+  transactionCount: number;
+  refundCount: number;
+  grossCollected: number;
+  refunded: number;
+  netCollected: number;
+  cashCollected: number;
+}
+
+export function getIstDateKey(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(value);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+export function aggregateMonthWiseCollections(
+  payments: Array<{
+    amount: unknown;
+    paymentDate: Date;
+    paymentMethod: string;
+    isRefund?: boolean;
+  }>
+): MonthWiseCollectionSummary[] {
+  const monthLabelFormatter = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const bucket = new Map<string, MonthWiseCollectionSummary>();
+  for (const p of payments) {
+    const dt = p.paymentDate instanceof Date ? p.paymentDate : new Date(p.paymentDate);
+    const monthKey = getIstDateKey(dt).slice(0, 7);
+    const cur = bucket.get(monthKey) ?? {
+      monthKey,
+      monthLabel: monthLabelFormatter.format(dt),
+      transactionCount: 0,
+      refundCount: 0,
+      grossCollected: 0,
+      refunded: 0,
+      netCollected: 0,
+      cashCollected: 0,
+    };
+
+    const amt = Number(p.amount);
+    if (p.isRefund || amt < 0) {
+      cur.refundCount += 1;
+      cur.refunded += Math.abs(amt);
+    } else if (amt > 0) {
+      cur.transactionCount += 1;
+      cur.grossCollected += amt;
+      if (p.paymentMethod === 'CASH') {
+        cur.cashCollected += amt;
+      }
+    }
+    cur.netCollected += amt;
+    bucket.set(monthKey, cur);
+  }
+
+  return Array.from(bucket.values()).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+}
 
 export interface ReportPdfPayment {
   id: string;
@@ -129,6 +198,7 @@ export interface StudentProfilePdfInput {
 const REPORT_TITLES: Record<SupportedPdfReportType, { title: string; subtitle: string }> = {
   financial: { title: 'Financial Report', subtitle: 'Comprehensive Institutional Fee Summary' },
   collections: { title: 'Payment History Report', subtitle: 'Verified Fee Receipts & Transactions' },
+  monthly: { title: 'Month-Wise Fee Collection Report', subtitle: 'Monthly Cash Collections & Net Receipts' },
   student_wise: { title: 'Student-Wise Fee Report', subtitle: 'Student Ledger & Balance Breakdown' },
   students: { title: 'Student-Wise Fee Report', subtitle: 'Student Ledger & Balance Breakdown' },
   batch: { title: 'Batch-Wise Fee Report', subtitle: 'Batch Collection & Outstanding Summary' },
@@ -158,6 +228,7 @@ export function buildReportPdfFilename(reportType: SupportedPdfReportType): stri
   const labelMap: Record<SupportedPdfReportType, string> = {
     financial: 'Financial_Report',
     collections: 'Payment_History_Report',
+    monthly: 'Month_Wise_Collection_Report',
     student_wise: 'Student_Wise_Fee_Report',
     students: 'Student_Wise_Fee_Report',
     batch: 'Batch_Wise_Report',
@@ -266,6 +337,8 @@ export async function buildFinancialAndModuleReportPdf(params: {
       };
     })
     .filter((b) => b.studentCount > 0 || b.collected !== 0 || b.payable > 0);
+
+  const monthSummaryRows = aggregateMonthWiseCollections(payments);
 
   const methodMap = new Map<string, { method: string; amount: number; count: number }>();
   for (const p of positivePayments) {
@@ -411,8 +484,37 @@ export async function buildFinancialAndModuleReportPdf(params: {
       });
     }
 
+    if (monthSummaryRows.length > 0) {
+      builder.drawSectionHeading('5. Month-Wise Fee Collection', 'Monthly gross collections, refunds, and net cash inflow');
+      builder.drawTable({
+        columns: [
+          { key: 'month', label: 'MONTH', width: 115, bold: true },
+          { key: 'txCount', label: 'PAYMENTS', width: 70, align: 'center' },
+          { key: 'gross', label: 'GROSS COLLECTED', width: 110, align: 'right' },
+          { key: 'refunded', label: 'REFUNDED', width: 100, align: 'right', colorKey: 'refundColor' },
+          { key: 'net', label: 'NET COLLECTED', width: 120, align: 'right', bold: true, colorKey: 'netColor' },
+        ],
+        rows: monthSummaryRows.map((m) => ({
+          month: m.monthLabel,
+          txCount: String(m.transactionCount),
+          gross: inr(m.grossCollected),
+          refunded: inr(m.refunded),
+          refundColor: m.refunded > 0 ? PDF_COLORS.overdue : PDF_COLORS.muted,
+          net: inr(m.netCollected),
+          netColor: m.netCollected >= 0 ? PDF_COLORS.paid : PDF_COLORS.overdue,
+        })),
+        totalsRow: {
+          month: 'ALL MONTHS TOTAL',
+          txCount: String(monthSummaryRows.reduce((s, m) => s + m.transactionCount, 0)),
+          gross: inr(monthSummaryRows.reduce((s, m) => s + m.grossCollected, 0)),
+          refunded: inr(monthSummaryRows.reduce((s, m) => s + m.refunded, 0)),
+          net: inr(monthSummaryRows.reduce((s, m) => s + m.netCollected, 0)),
+        },
+      });
+    }
+
     if (methodRows.length > 0) {
-      builder.drawSectionHeading('5. Payment Method Breakdown', 'Verified inflow distribution across payment channels');
+      builder.drawSectionHeading('6. Payment Method Breakdown', 'Verified inflow distribution across payment channels');
       builder.drawTable({
         columns: [
           { key: 'method', label: 'PAYMENT METHOD', width: 225, bold: true },
@@ -467,6 +569,57 @@ export async function buildFinancialAndModuleReportPdf(params: {
         amount: inr(totalCollected),
       },
       emptyMessage: 'No payment transactions matched the selected filters.',
+    });
+  } else if (reportType === 'monthly') {
+    const totalMonthNet = monthSummaryRows.reduce((s, m) => s + m.netCollected, 0);
+    const totalMonthTx = monthSummaryRows.reduce((s, m) => s + m.transactionCount, 0);
+    builder.drawKpiRow([
+      {
+        label: 'Months Covered',
+        value: String(monthSummaryRows.length),
+        sublabel: `${totalMonthTx} verified transaction(s)`,
+        tone: 'primary',
+      },
+      {
+        label: 'Gross Collected',
+        value: inr(monthSummaryRows.reduce((s, m) => s + m.grossCollected, 0)),
+        sublabel: 'Total fee inflows received',
+        tone: 'paid',
+      },
+      {
+        label: 'Net Collection',
+        value: inr(totalMonthNet),
+        sublabel: `After ${inr(monthSummaryRows.reduce((s, m) => s + m.refunded, 0))} refunds`,
+        tone: totalMonthNet >= 0 ? 'paid' : 'overdue',
+      },
+    ]);
+
+    builder.drawSectionHeading('Month-Wise Collection Breakdown', 'Monthly verified fee receipts, refunds, and net collections');
+    builder.drawTable({
+      columns: [
+        { key: 'month', label: 'MONTH', width: 115, bold: true },
+        { key: 'txCount', label: 'RECEIPTS', width: 65, align: 'center' },
+        { key: 'cash', label: 'CASH COLLECTED', width: 115, align: 'right' },
+        { key: 'refunded', label: 'REFUNDED', width: 100, align: 'right', colorKey: 'refundColor' },
+        { key: 'net', label: 'NET COLLECTED', width: 120, align: 'right', bold: true, colorKey: 'netColor' },
+      ],
+      rows: monthSummaryRows.map((m) => ({
+        month: m.monthLabel,
+        txCount: String(m.transactionCount),
+        cash: inr(m.cashCollected),
+        refunded: inr(m.refunded),
+        refundColor: m.refunded > 0 ? PDF_COLORS.overdue : PDF_COLORS.muted,
+        net: inr(m.netCollected),
+        netColor: m.netCollected >= 0 ? PDF_COLORS.paid : PDF_COLORS.overdue,
+      })),
+      totalsRow: {
+        month: 'TOTAL',
+        txCount: String(totalMonthTx),
+        cash: inr(monthSummaryRows.reduce((s, m) => s + m.cashCollected, 0)),
+        refunded: inr(monthSummaryRows.reduce((s, m) => s + m.refunded, 0)),
+        net: inr(totalMonthNet),
+      },
+      emptyMessage: 'No monthly fee collection records matched the selected filters.',
     });
   } else if (reportType === 'student_wise' || reportType === 'students') {
     builder.drawKpiRow([

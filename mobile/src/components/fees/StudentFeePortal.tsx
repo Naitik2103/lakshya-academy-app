@@ -5,7 +5,6 @@ import { router, useFocusEffect } from 'expo-router';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest } from '@/api/client';
-import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { LakshyaLogo } from '@/components/ui/LakshyaLogo';
 import { ErrorState, LoadingState, SectionHeader } from '@/components/ui/StateViews';
@@ -13,7 +12,6 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type {
-  GatewayTransactionItem,
   ParentDashboardResponse,
   StudentDashboardResponse,
   StudentPortalData,
@@ -31,7 +29,6 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
     useCallback(() => {
       if (user?.roleType === 'STUDENT' || user?.roleType === 'PARENT') {
         void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-        void queryClient.invalidateQueries({ queryKey: ['gateway-transactions'] });
       }
     }, [queryClient, user?.roleType])
   );
@@ -56,19 +53,10 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
     ? parentQuery.data?.activeChild ?? null
     : studentQuery.data?.student ?? null;
 
-  const txQuery = useQuery({
-    queryKey: ['gateway-transactions', student?.id],
-    queryFn: () =>
-      apiRequest<GatewayTransactionItem[]>('/api/payments/transactions', {
-        params: student?.id ? { studentId: student.id } : undefined,
-      }),
-    enabled: Boolean(student?.id),
-  });
-
   if (activeQuery.isLoading && !student) {
     return (
       <View style={styles.screen}>
-        <LoadingState message="Loading fee ledger & payment portal…" />
+        <LoadingState message="Loading fee ledger & receipts…" />
       </View>
     );
   }
@@ -88,9 +76,6 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
   const paidFees = student.feeAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
   const pendingFees = student.feeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
   const pendingAssignment = student.feeAssignments.find((a) => Number(a.remainingAmount) > 0);
-  const unresolvedOrders = (txQuery.data ?? []).filter(
-    (t) => t.status === 'PENDING_VERIFICATION' || t.status === 'FAILED'
-  );
 
   return (
     <View style={styles.screen}>
@@ -124,11 +109,8 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
         contentContainerStyle={styles.scrollContent}
         refreshControl={
           <RefreshControl
-            refreshing={activeQuery.isRefetching || txQuery.isRefetching}
-            onRefresh={() => {
-              void activeQuery.refetch();
-              void txQuery.refetch();
-            }}
+            refreshing={activeQuery.isRefetching}
+            onRefresh={() => void activeQuery.refetch()}
             tintColor={colors.primary}
           />
         }
@@ -190,17 +172,12 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
           </View>
 
           {pendingAssignment ? (
-            <Button
-              title={`Pay Now (${formatINR(pendingFees)}) via Razorpay`}
-              icon={<Ionicons name="card-outline" size={18} color={colors.white} />}
-              onPress={() =>
-                router.push({
-                  pathname: '/(tabs)/fees/collect',
-                  params: { studentId: student.id, assignmentId: pendingAssignment.id },
-                })
-              }
-              style={{ marginTop: 14 }}
-            />
+            <View style={styles.cashNoticeBox}>
+              <Ionicons name="cash-outline" size={18} color={colors.primaryDark} />
+              <Text style={styles.cashNoticeText}>
+                Pending Balance ({formatINR(pendingFees)}): Fees are collected in CASH at the Lakshya Academy fee counter.
+              </Text>
+            </View>
           ) : (
             <View style={styles.paidAllBox}>
               <Ionicons name="checkmark-circle" size={18} color={colors.paid} />
@@ -208,42 +185,6 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
             </View>
           )}
         </EditorialCard>
-
-        {unresolvedOrders.length > 0 ? (
-          <EditorialCard accent="accent" style={styles.card}>
-            <SectionHeader
-              title="Recover Interrupted Checkout"
-              subtitle="Verify or retry recent Razorpay orders"
-            />
-            {unresolvedOrders.slice(0, 3).map((tx) => (
-              <Pressable
-                key={tx.id}
-                onPress={() =>
-                  router.push({
-                    pathname: '/(tabs)/fees/payment-status',
-                    params: {
-                      orderId: tx.gatewayOrderId,
-                      studentId: tx.studentId,
-                      assignmentId: tx.feeAssignmentId || '',
-                    },
-                  })
-                }
-                style={styles.listRow}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.rowTitle}>{tx.gatewayOrderId}</Text>
-                  <Text style={styles.rowSub}>
-                    {formatDate(tx.createdAt)} • {tx.failureReason || 'Awaiting confirmation'}
-                  </Text>
-                </View>
-                <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                  <Text style={[styles.rowAmt, typography.tabular]}>{formatINR(tx.amount)}</Text>
-                  <StatusBadge label={tx.status} />
-                </View>
-              </Pressable>
-            ))}
-          </EditorialCard>
-        ) : null}
 
         <EditorialCard style={styles.card}>
           <SectionHeader title="Fee Breakdown" subtitle="Course & installment status" />
@@ -264,6 +205,43 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
         </EditorialCard>
 
         <EditorialCard style={styles.card}>
+          <SectionHeader title={`Payment History (${student.payments.length})`} subtitle="Verified academy payments" />
+          {student.payments.length === 0 ? (
+            <Text style={styles.emptyTxt}>No fee payments recorded yet.</Text>
+          ) : (
+            student.payments.map((pay) => (
+              <View key={pay.id} style={styles.listRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.rowTitle}>
+                    {formatPaymentMethod(pay.paymentMethod)}
+                    {pay.isRefund ? ' (Refund)' : pay.isCorrection ? ' (Correction)' : ''}
+                  </Text>
+                  <Text style={styles.rowSub}>
+                    {formatDate(pay.paymentDate)} • Ref: {pay.referenceNumber || '—'}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                  <Text
+                    style={[
+                      styles.rowAmt,
+                      typography.tabular,
+                      { color: Number(pay.amount) < 0 ? colors.overdue : colors.paid },
+                    ]}
+                  >
+                    {formatINR(pay.amount)}
+                  </Text>
+                  {pay.receipt ? (
+                    <Pressable onPress={() => router.push(`/(tabs)/fees/receipts/${pay.receipt!.id}`)}>
+                      <Text style={styles.receiptLink}>{pay.receipt.receiptNumber}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            ))
+          )}
+        </EditorialCard>
+
+        <EditorialCard style={styles.card}>
           <SectionHeader title={`Official Receipts (${student.receipts.length})`} subtitle="Verified payments only" />
           {student.receipts.length === 0 ? (
             <Text style={styles.emptyTxt}>No verified receipts issued yet.</Text>
@@ -277,7 +255,7 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
                 <View style={{ flex: 1 }}>
                   <Text style={styles.rowTitle}>{rcp.receiptNumber}</Text>
                   <Text style={styles.rowSub}>
-                    {formatDate(rcp.paymentDate)} • {formatPaymentMethod(rcp.paymentMethod)}
+                    {formatDate(rcp.paymentDate)} • Mode: {formatPaymentMethod(rcp.paymentMethod)}
                   </Text>
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -353,6 +331,18 @@ const styles = StyleSheet.create({
   finBox: { flex: 1 },
   finLbl: { fontSize: 11, fontWeight: '600', color: colors.slateMuted },
   finVal: { fontSize: 16, fontWeight: '700', color: colors.ink, marginTop: 2 },
+  cashNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    borderRadius: radius.md,
+    padding: 12,
+    marginTop: 14,
+  },
+  cashNoticeText: { fontSize: 12.5, fontWeight: '600', color: colors.primaryDark, flex: 1, lineHeight: 17 },
   paidAllBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -377,5 +367,6 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 13.5, fontWeight: '600', color: colors.ink },
   rowSub: { fontSize: 12, color: colors.slateMuted, marginTop: 2 },
   rowAmt: { fontSize: 14, fontWeight: '700', color: colors.ink },
+  receiptLink: { fontSize: 11.5, fontWeight: '700', color: colors.primary },
   emptyTxt: { fontSize: 13, color: colors.slateMuted, paddingVertical: 8 },
 });

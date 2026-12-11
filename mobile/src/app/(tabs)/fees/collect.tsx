@@ -1,8 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import * as Crypto from 'expo-crypto';
-import * as Linking from 'expo-linking';
-import * as WebBrowser from 'expo-web-browser';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import {
@@ -15,58 +13,29 @@ import {
   Text,
   View,
 } from 'react-native';
-import { API_BASE_URL, ApiError, apiRequest } from '@/api/client';
+import { ApiError, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { FormField } from '@/components/ui/FormField';
 import { LakshyaLogo } from '@/components/ui/LakshyaLogo';
 import { OptionPicker } from '@/components/ui/OptionPicker';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { EmptyState } from '@/components/ui/StateViews';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type {
-  FeeAssignmentItem,
-  PaymentMethod,
-  RazorpayOrderResponse,
-  ReceiptItem,
-  StudentDetailResponse,
-} from '@/types/api';
+import type { FeeAssignmentItem, ReceiptItem, StudentDetailResponse } from '@/types/api';
 import { formatINR } from '@/utils/format';
-import {
-  buildRazorpayCheckoutOptions,
-  loadNativeRazorpayCheckout,
-} from '@/utils/razorpayCheckout';
-
-type OnlineMethodChoice = 'UPI' | 'UPI_QR' | 'CARD' | 'NETBANKING';
-
-const ONLINE_METHOD_CHOICES: {
-  key: OnlineMethodChoice;
-  label: string;
-  sub: string;
-  icon: keyof typeof Ionicons.glyphMap;
-}[] = [
-  { key: 'UPI', label: 'UPI Apps', sub: 'GPay, PhonePe, Paytm', icon: 'phone-portrait-outline' },
-  { key: 'UPI_QR', label: 'UPI QR Code', sub: 'Scan & Pay dynamically', icon: 'qr-code-outline' },
-  { key: 'CARD', label: 'Card', sub: 'Credit / Debit Cards', icon: 'card-outline' },
-  { key: 'NETBANKING', label: 'Net Banking', sub: 'All major Indian banks', icon: 'business-outline' },
-];
 
 export default function CollectFeeScreen() {
   const params = useLocalSearchParams<{ studentId?: string; assignmentId?: string }>();
   const queryClient = useQueryClient();
   const { user, hasPermission } = useAuthStore();
   const isStudentOrParent = user?.roleType === 'STUDENT' || user?.roleType === 'PARENT';
-  const defaultSelfStudentId =
-    params.studentId ||
-    user?.studentProfile?.id ||
-    user?.linkedChildren?.[0]?.id ||
-    '';
+  const canCollectCash = !isStudentOrParent && hasPermission('canCollectFees');
 
-  const [studentId, setStudentId] = useState(defaultSelfStudentId);
+  const [studentId, setStudentId] = useState(params.studentId || '');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState(params.assignmentId || '');
   const [amountDraft, setAmountDraft] = useState<string | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('ONLINE_GATEWAY');
-  const [onlineChoice, setOnlineChoice] = useState<OnlineMethodChoice>('UPI');
   const [referenceNumber, setReferenceNumber] = useState('');
   const [notes, setNotes] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(() => Crypto.randomUUID());
@@ -79,13 +48,13 @@ export default function CollectFeeScreen() {
         '/api/students',
         { params: { limit: 100 } }
       ),
-    enabled: !isStudentOrParent && hasPermission('canCollectFees'),
+    enabled: canCollectCash,
   });
 
   const studentDetailQuery = useQuery({
     queryKey: ['student', studentId],
     queryFn: () => apiRequest<StudentDetailResponse>(`/api/students/${studentId}`),
-    enabled: Boolean(studentId),
+    enabled: canCollectCash && Boolean(studentId),
   });
 
   const assignments = useMemo(
@@ -107,7 +76,7 @@ export default function CollectFeeScreen() {
       ? String(selectedAssignment.remainingAmount)
       : '';
 
-  const manualMutation = useMutation({
+  const cashMutation = useMutation({
     mutationFn: () =>
       apiRequest<{ receipt: ReceiptItem }>('/api/payments/record', {
         method: 'POST',
@@ -115,7 +84,7 @@ export default function CollectFeeScreen() {
           studentId,
           feeAssignmentId: assignmentId,
           amount: Number(amount),
-          paymentMethod,
+          paymentMethod: 'CASH',
           referenceNumber: referenceNumber.trim() || undefined,
           idempotencyKey,
           notes: notes.trim() || undefined,
@@ -127,174 +96,25 @@ export default function CollectFeeScreen() {
       router.replace(`/(tabs)/fees/receipts/${res.receipt.id}`);
     },
     onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to record payment');
+      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to record cash payment');
     },
   });
 
-  const razorpayMutation = useMutation({
-    mutationFn: async () => {
-      const numericAmt = Number(amount);
-      const isFull = Math.abs(numericAmt - maxRemaining) < 0.01;
-      const order = await apiRequest<RazorpayOrderResponse>('/api/payments/razorpay/order', {
-        method: 'POST',
-        body: JSON.stringify({
-          studentId,
-          feeAssignmentId: assignmentId,
-          paymentOption: isFull ? 'FULL' : 'PARTIAL',
-          amount: numericAmt,
-          preferredMethod: onlineChoice,
-          idempotencyKey,
-        }),
-      });
-      return order;
-    },
-    onSuccess: async (order) => {
-      try {
-        if (order.status === 'VERIFIED') {
-          setIdempotencyKey(Crypto.randomUUID());
-          void queryClient.invalidateQueries();
-          router.replace({
-            pathname: '/(tabs)/fees/payment-status',
-            params: { orderId: order.orderId, studentId, assignmentId },
-          });
-          return;
-        }
-
-        // 1. Dynamic Razorpay UPI QR flow when selected and issued by Razorpay QR Code API
-        if (order.gatewayMode === 'razorpay_api' && onlineChoice === 'UPI_QR' && order.qrImageUrl) {
-          setIdempotencyKey(Crypto.randomUUID());
-          router.replace({
-            pathname: '/(tabs)/fees/payment-status',
-            params: {
-              orderId: order.orderId,
-              studentId,
-              assignmentId,
-              mode: order.mode,
-              gatewayMode: order.gatewayMode,
-              preferredMethod: onlineChoice,
-              qrImageUrl: order.qrImageUrl,
-              qrExpiresAt: order.qrExpiresAt || '',
-              hostedCheckoutUrl: order.hostedCheckoutUrl || '',
-            },
-          });
-          return;
-        }
-
-        // 2. Native Razorpay SDK Checkout (EAS Dev/Production APK builds with real Razorpay keys)
-        const RazorpayCheckout = loadNativeRazorpayCheckout();
-
-        if (order.gatewayMode === 'razorpay_api' && RazorpayCheckout) {
-          const checkoutRes = await RazorpayCheckout.open(
-            buildRazorpayCheckoutOptions({
-              order,
-              description: `Lakshya Academy Fee (${selectedAssignment?.title || order.courseName})`,
-              preferredMethod: onlineChoice,
-              themeColor: colors.primary,
-            })
-          );
-
-          await apiRequest('/api/payments/razorpay/verify', {
-            method: 'POST',
-            body: JSON.stringify({
-              orderId: checkoutRes.razorpay_order_id || order.orderId,
-              paymentId: checkoutRes.razorpay_payment_id,
-              signature: checkoutRes.razorpay_signature,
-              methodDetail: onlineChoice,
-            }),
-          });
-
-          setIdempotencyKey(Crypto.randomUUID());
-          await queryClient.invalidateQueries();
-          router.replace({
-            pathname: '/(tabs)/fees/payment-status',
-            params: { orderId: order.orderId, studentId, assignmentId },
-          });
-          return;
-        }
-
-        // 3. Hosted Razorpay Web Checkout in Expo Go / Web when real Razorpay API keys are configured
-        if (order.gatewayMode === 'razorpay_api' && order.hostedCheckoutUrl) {
-          const returnUrl = Linking.createURL('/(tabs)/fees/payment-status');
-          const fullUrl = `${API_BASE_URL}${order.hostedCheckoutUrl}&returnUrl=${encodeURIComponent(returnUrl)}`;
-          const authRes = await WebBrowser.openAuthSessionAsync(fullUrl, returnUrl);
-          if (authRes.type === 'cancel' || authRes.type === 'dismiss') {
-            const currentStatus = await apiRequest<{ status: string }>(
-              `/api/payments/razorpay/order/${order.orderId}/status`
-            ).catch(() => null);
-            if (currentStatus?.status === 'PENDING_VERIFICATION') {
-              await apiRequest('/api/payments/razorpay/cancel', {
-                method: 'POST',
-                body: JSON.stringify({ orderId: order.orderId, reason: 'Hosted checkout dismissed' }),
-              }).catch(() => undefined);
-            }
-          }
-          setIdempotencyKey(Crypto.randomUUID());
-          await queryClient.invalidateQueries();
-          router.replace({
-            pathname: '/(tabs)/fees/payment-status',
-            params: {
-              orderId: order.orderId,
-              studentId,
-              assignmentId,
-              gatewayMode: order.gatewayMode,
-              mode: order.mode,
-              preferredMethod: onlineChoice,
-              hostedCheckoutUrl: order.hostedCheckoutUrl || '',
-            },
-          });
-          return;
-        }
-
-        // 4. Local Non-Production Sandbox Mode: route to explicit local test view
-        setIdempotencyKey(Crypto.randomUUID());
-        router.replace({
-          pathname: '/(tabs)/fees/payment-status',
-          params: {
-            orderId: order.orderId,
-            studentId,
-            assignmentId,
-            mode: order.mode,
-            gatewayMode: order.gatewayMode,
-            preferredMethod: onlineChoice,
-            qrDataUrl: order.qrDataUrl || '',
-            qrPayload: order.qrPayload || '',
-            simPaymentId: order.testSimulation?.simulatedPaymentId || '',
-            simSignature: order.testSimulation?.simulatedSignature || '',
-          },
-        });
-      } catch (sdkErr: unknown) {
-        const message =
-          typeof sdkErr === 'object' && sdkErr !== null && 'description' in sdkErr
-            ? String((sdkErr as { description: unknown }).description)
-            : 'Checkout was cancelled or interrupted.';
-        const isCancelled = message.toLowerCase().includes('cancel');
-        if (isCancelled) {
-          await apiRequest('/api/payments/razorpay/cancel', {
-            method: 'POST',
-            body: JSON.stringify({ orderId: order.orderId, reason: message }),
-          }).catch(() => undefined);
-        } else {
-          await apiRequest('/api/payments/razorpay/fail', {
-            method: 'POST',
-            body: JSON.stringify({ orderId: order.orderId, reason: message }),
-          }).catch(() => undefined);
-        }
-        setIdempotencyKey(Crypto.randomUUID());
-        router.replace({
-          pathname: '/(tabs)/fees/payment-status',
-          params: { orderId: order.orderId, studentId, assignmentId, error: message },
-        });
-      }
-    },
-    onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to create Razorpay order');
-    },
-  });
-
-  const isSubmitting = manualMutation.isPending || razorpayMutation.isPending;
+  if (!canCollectCash) {
+    return (
+      <View style={styles.flex}>
+        <ScreenHeader title="Cash Fee Counter" subtitle="Authorized staff only" showBack />
+        <EmptyState
+          icon="cash-outline"
+          title="Cash Collection Restricted"
+          description="Lakshya Academy collects all student fees in CASH at the academy office. Contact your branch desk for receipts."
+        />
+      </View>
+    );
+  }
 
   const handleSubmit = () => {
-    if (isSubmitting) return;
+    if (cashMutation.isPending) return;
     setErrorMsg(null);
     if (!studentId || !assignmentId) {
       setErrorMsg('Select a student and pending fee ledger.');
@@ -302,7 +122,7 @@ export default function CollectFeeScreen() {
     }
     const amt = Number(amount);
     if (!amt || amt <= 0) {
-      setErrorMsg('Enter a valid positive payment amount.');
+      setErrorMsg('Enter a valid positive cash amount.');
       return;
     }
     if (amt > maxRemaining) {
@@ -310,17 +130,12 @@ export default function CollectFeeScreen() {
       return;
     }
 
-    if (isStudentOrParent || paymentMethod === 'ONLINE_GATEWAY') {
-      razorpayMutation.mutate();
-      return;
-    }
-
     Alert.alert(
-      'Confirm Fee Collection',
-      `Record ${paymentMethod.replace(/_/g, ' ')} payment of ${formatINR(amt)}?`,
+      'Confirm Cash Collection',
+      `Record CASH payment of ${formatINR(amt)} for ${studentDetailQuery.data?.fullName || 'student'} and issue an official receipt?`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Confirm', onPress: () => manualMutation.mutate() },
+        { text: 'Confirm Cash Receipt', onPress: () => cashMutation.mutate() },
       ]
     );
   };
@@ -330,8 +145,8 @@ export default function CollectFeeScreen() {
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScreenHeader
-        title={isStudentOrParent ? 'Pay Academy Fees' : 'Collect Fee'}
-        subtitle="Server-verified Razorpay checkout & official receipt"
+        title="Collect Cash Fee"
+        subtitle="Record cash payment & issue official receipt"
         showBack
       />
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
@@ -345,44 +160,26 @@ export default function CollectFeeScreen() {
           <View style={styles.brandStrip}>
             <LakshyaLogo size={38} bordered borderRadius={8} padding={2} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.brandKicker}>LAKSHYA ACADEMY • FEE CHECKOUT</Text>
-              <Text style={styles.brandSub}>Authoritative server amount & encrypted verification</Text>
+              <Text style={styles.brandKicker}>LAKSHYA ACADEMY • CASH COUNTER</Text>
+              <Text style={styles.brandSub}>Instant verified ledger update & official GST receipt</Text>
             </View>
           </View>
 
-          {!isStudentOrParent ? (
-            <OptionPicker
-              label="Select Student"
-              required
-              value={studentId}
-              onSelect={(val) => {
-                setStudentId(val);
-                setSelectedAssignmentId('');
-                setAmountDraft(null);
-              }}
-              options={(studentsQuery.data?.data ?? []).map((st) => ({
-                label: `${st.fullName} (${st.studentCode})`,
-                subtitle: st.mobile,
-                value: st.id,
-              }))}
-            />
-          ) : user?.linkedChildren && user.linkedChildren.length > 1 ? (
-            <OptionPicker
-              label="Select Child"
-              required
-              value={studentId}
-              onSelect={(val) => {
-                setStudentId(val);
-                setSelectedAssignmentId('');
-                setAmountDraft(null);
-              }}
-              options={user.linkedChildren.map((ch) => ({
-                label: `${ch.fullName} (${ch.studentCode})`,
-                subtitle: ch.course?.name || '',
-                value: ch.id,
-              }))}
-            />
-          ) : null}
+          <OptionPicker
+            label="Select Student"
+            required
+            value={studentId}
+            onSelect={(val) => {
+              setStudentId(val);
+              setSelectedAssignmentId('');
+              setAmountDraft(null);
+            }}
+            options={(studentsQuery.data?.data ?? []).map((st) => ({
+              label: `${st.fullName} (${st.studentCode})`,
+              subtitle: st.mobile,
+              value: st.id,
+            }))}
+          />
 
           {studentDetail ? (
             <View style={styles.studentInfoBox}>
@@ -449,8 +246,21 @@ export default function CollectFeeScreen() {
         </EditorialCard>
 
         <EditorialCard style={styles.card}>
+          <View style={styles.cashModeBanner}>
+            <View style={styles.cashIconBox}>
+              <Ionicons name="cash-outline" size={20} color={colors.paid} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.cashModeLabel}>PAYMENT MODE</Text>
+              <Text style={styles.cashModeVal}>CASH (Academy Counter)</Text>
+            </View>
+            <View style={styles.cashBadge}>
+              <Text style={styles.cashBadgeText}>CASH</Text>
+            </View>
+          </View>
+
           <FormField
-            label="Amount to Pay (INR)"
+            label="Cash Amount Received (INR)"
             required
             keyboardType="numeric"
             value={amount}
@@ -481,74 +291,24 @@ export default function CollectFeeScreen() {
             </View>
           ) : null}
 
-          {!isStudentOrParent ? (
-            <OptionPicker
-              label="Collection Mode"
-              required
-              value={paymentMethod}
-              onSelect={(v) => setPaymentMethod(v as PaymentMethod)}
-              options={[
-                { label: 'Razorpay Online (UPI / QR / Card / NetBanking)', value: 'ONLINE_GATEWAY' },
-                { label: 'Cash Counter', value: 'CASH' },
-                { label: 'Direct UPI Transfer', value: 'UPI' },
-                { label: 'Bank Transfer (NEFT / IMPS)', value: 'BANK_TRANSFER' },
-                { label: 'Cheque', value: 'CHEQUE' },
-              ]}
-            />
-          ) : null}
+          <FormField
+            label="Cash Voucher / Register Ref (Optional)"
+            placeholder="Auto-generated if left blank"
+            value={referenceNumber}
+            onChangeText={setReferenceNumber}
+          />
 
-          {isStudentOrParent || paymentMethod === 'ONLINE_GATEWAY' ? (
-            <View style={{ marginBottom: spacing.md }}>
-              <Text style={styles.methodTitle}>Choose Razorpay Payment Method</Text>
-              <View style={styles.methodGrid}>
-                {ONLINE_METHOD_CHOICES.map((m) => {
-                  const selected = m.key === onlineChoice;
-                  return (
-                    <Pressable
-                      key={m.key}
-                      onPress={() => setOnlineChoice(m.key)}
-                      style={[styles.methodCard, selected && styles.methodCardActive]}
-                    >
-                      <Ionicons
-                        name={m.icon}
-                        size={18}
-                        color={selected ? colors.primaryDark : colors.slateMuted}
-                      />
-                      <Text style={[styles.methodLabel, selected && { color: colors.primaryDark }]}>
-                        {m.label}
-                      </Text>
-                      <Text style={styles.methodSub}>{m.sub}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          ) : (
-            <FormField
-              label="Transaction / Reference Number (Optional)"
-              placeholder="UTR / UPI Ref / Cheque No."
-              value={referenceNumber}
-              onChangeText={setReferenceNumber}
-            />
-          )}
-
-          {!isStudentOrParent && paymentMethod !== 'ONLINE_GATEWAY' ? (
-            <FormField
-              label="Remarks / Notes (Optional)"
-              placeholder="Installment #1 / Term fee"
-              value={notes}
-              onChangeText={setNotes}
-            />
-          ) : null}
+          <FormField
+            label="Remarks / Notes (Optional)"
+            placeholder="Installment #1 / Term cash payment"
+            value={notes}
+            onChangeText={setNotes}
+          />
 
           <Button
-            title={
-              isStudentOrParent || paymentMethod === 'ONLINE_GATEWAY'
-                ? `Pay Now ${amount ? formatINR(Number(amount)) : ''}`
-                : 'Verify & Issue Official Receipt'
-            }
-            loading={isSubmitting}
-            disabled={isSubmitting}
+            title={`Record Cash & Generate Receipt${amount ? ` (${formatINR(Number(amount))})` : ''}`}
+            loading={cashMutation.isPending}
+            disabled={cashMutation.isPending}
             onPress={handleSubmit}
           />
         </EditorialCard>
@@ -600,6 +360,34 @@ const styles = StyleSheet.create({
   sumRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 10 },
   sumLabel: { fontSize: 12.5, color: colors.slate },
   sumVal: { fontSize: 13, fontWeight: '700', color: colors.ink, textAlign: 'right', flexShrink: 1 },
+  cashModeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.paidBg,
+    borderWidth: 1,
+    borderColor: colors.paidBorder,
+    borderRadius: radius.md,
+    padding: 10,
+    marginBottom: spacing.md,
+  },
+  cashIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.sm,
+    backgroundColor: colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cashModeLabel: { fontSize: 10, fontWeight: '700', color: colors.paid, letterSpacing: 0.6 },
+  cashModeVal: { fontSize: 13.5, fontWeight: '700', color: colors.ink, marginTop: 1 },
+  cashBadge: {
+    backgroundColor: colors.paid,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+  },
+  cashBadgeText: { fontSize: 11, fontWeight: '700', color: colors.white, letterSpacing: 0.6 },
   quickAmtRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: spacing.md },
   quickChip: {
     paddingHorizontal: 10,
@@ -610,21 +398,4 @@ const styles = StyleSheet.create({
     borderColor: colors.primaryBorder,
   },
   quickChipText: { fontSize: 12, fontWeight: '600', color: colors.primaryDark },
-  methodTitle: { fontSize: 12.5, fontWeight: '700', color: colors.ink, marginBottom: 8 },
-  methodGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  methodCard: {
-    width: '48.4%',
-    padding: 10,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceAlt,
-    gap: 3,
-  },
-  methodCardActive: {
-    backgroundColor: colors.primarySoft,
-    borderColor: colors.primary,
-  },
-  methodLabel: { fontSize: 13, fontWeight: '700', color: colors.ink, marginTop: 2 },
-  methodSub: { fontSize: 11, color: colors.slateMuted },
 });

@@ -45,14 +45,14 @@ export function formatDateTime(value: string | Date | null | undefined): string 
 export function formatPaymentMethod(method?: string | null): string {
   if (!method) return '—';
   switch (method) {
+    case 'CASH':
+      return 'CASH';
     case 'ONLINE_GATEWAY':
-      return 'Razorpay Online';
+      return 'Online (Legacy)';
     case 'BANK_TRANSFER':
       return 'Bank Transfer';
     case 'UPI':
       return 'UPI';
-    case 'CASH':
-      return 'Cash';
     case 'CHEQUE':
       return 'Cheque';
     default:

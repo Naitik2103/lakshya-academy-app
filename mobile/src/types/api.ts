@@ -386,9 +386,8 @@ export interface AcademySettingsData {
   academicYears: AcademicYearItem[];
   integrations: {
     googleSignInConfigured: boolean;
-    razorpayMode: 'test' | 'live';
-    razorpayGatewayMode?: 'razorpay_api' | 'sandbox_simulation';
-    razorpayConfigured: boolean;
+    cashCollectionOnly?: boolean;
+    gstConfigured?: boolean;
     pushNotificationsConfigured: boolean;
   };
 }
@@ -434,65 +433,4 @@ export interface ParentDashboardResponse {
     pendingFees: number;
   }[];
   activeChild: StudentPortalData | null;
-}
-
-export interface GatewayTransactionItem {
-  id: string;
-  studentId: string;
-  feeAssignmentId: string | null;
-  gatewayOrderId: string;
-  gatewayPaymentId: string | null;
-  amount: number | string;
-  status: PaymentRecordStatus;
-  methodDetail: string | null;
-  failureReason: string | null;
-  createdAt: string;
-  verifiedAt: string | null;
-  cancelledAt: string | null;
-  student?: {
-    id: string;
-    studentCode: string;
-    fullName: string;
-    batch?: { name: string };
-    academicYear?: { name: string };
-  };
-  feePayment?: {
-    id: string;
-    receipt?: ReceiptItem | null;
-  } | null;
-}
-
-export interface RazorpayOrderResponse {
-  idempotentReplay?: boolean;
-  transactionId: string;
-  orderId: string;
-  amountPaise: number;
-  amountInr: number;
-  currency: string;
-  keyId: string;
-  mode: 'test' | 'live';
-  gatewayMode: 'razorpay_api' | 'sandbox_simulation';
-  status: PaymentRecordStatus;
-  qrPayload?: string | null;
-  qrDataUrl?: string | null;
-  qrCodeId?: string | null;
-  qrImageUrl?: string | null;
-  qrExpiresAt?: string | null;
-  qrFallbackToCheckout?: boolean;
-  hostedCheckoutUrl?: string;
-  studentName: string;
-  studentCode: string;
-  studentEmail?: string | null;
-  studentMobile?: string | null;
-  batchName: string;
-  courseName: string;
-  academicYear: string;
-  totalFees: number;
-  previouslyPaid: number;
-  pendingFees: number;
-  receipt?: ReceiptItem | null;
-  testSimulation?: {
-    simulatedPaymentId: string;
-    simulatedSignature: string;
-  };
 }

@@ -5,25 +5,35 @@ import { authenticate } from '../middleware/auth.js';
 import { requirePermission, resolveBranchFilter } from '../middleware/rbac.js';
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import {
+  aggregateMonthWiseCollections,
   buildFinancialAndModuleReportPdf,
   buildReportPdfFilename,
   buildStaffReportPdfBuffer,
+  getIstDateKey,
   type SupportedPdfReportType,
 } from '../services/reportPdf.js';
 import { createRouter } from '../utils/createRouter.js';
 
 const router = createRouter();
 
-function buildDateFilter(fromDate?: string, toDate?: string) {
-  if (!fromDate && !toDate) return undefined;
+function buildDateFilter(fromDate?: string, toDate?: string, month?: string) {
+  if (!fromDate && !toDate && !month) return undefined;
   const range: { gte?: Date; lte?: Date } = {};
-  if (fromDate) range.gte = new Date(fromDate);
-  if (toDate) {
-    const end = new Date(toDate);
-    end.setHours(23, 59, 59, 999);
-    range.lte = end;
+
+  if (month && /^\d{4}-\d{2}$/.test(month.trim())) {
+    const [yearStr, monthStr] = month.trim().split('-');
+    const yearNum = Number(yearStr);
+    const monthNum = Number(monthStr);
+    if (monthNum >= 1 && monthNum <= 12) {
+      const lastDay = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+      range.gte = new Date(`${yearStr}-${monthStr}-01T00:00:00.000+05:30`);
+      range.lte = new Date(`${yearStr}-${monthStr}-${String(lastDay).padStart(2, '0')}T23:59:59.999+05:30`);
+    }
   }
-  return range;
+
+  if (fromDate) range.gte = new Date(`${fromDate.trim()}T00:00:00.000+05:30`);
+  if (toDate) range.lte = new Date(`${toDate.trim()}T23:59:59.999+05:30`);
+  return Object.keys(range).length > 0 ? range : undefined;
 }
 
 async function queryReportData(params: {
@@ -32,11 +42,12 @@ async function queryReportData(params: {
   classId?: string;
   batchId?: string;
   paymentMethod?: string;
+  month?: string;
   fromDate?: string;
   toDate?: string;
 }) {
   const scopedBranchId = resolveBranchFilter(params.user, params.branchId);
-  const dateRange = buildDateFilter(params.fromDate, params.toDate);
+  const dateRange = buildDateFilter(params.fromDate, params.toDate, params.month);
 
   const paymentWhere: Record<string, unknown> = {
     status: { in: [PaymentRecordStatus.VERIFIED, PaymentRecordStatus.REFUNDED] },
@@ -117,7 +128,7 @@ router.get(
   authenticate,
   requirePermission('canViewReports'),
   async (req, res) => {
-    const { branchId, classId, batchId, paymentMethod, fromDate, toDate } = req.query as Record<
+    const { branchId, classId, batchId, paymentMethod, month, fromDate, toDate } = req.query as Record<
       string,
       string | undefined
     >;
@@ -128,6 +139,7 @@ router.get(
       classId,
       batchId,
       paymentMethod,
+      month,
       fromDate,
       toDate,
     });
@@ -190,15 +202,19 @@ router.get(
     const batchWise = batches.map((b) => {
       const batchAssignments = assignments.filter((a) => a.student.batch.id === b.id);
       const batchPayments = payments.filter((p) => p.student.batch.id === b.id);
+      const totalPayable = batchAssignments.reduce((s, a) => s + Number(a.totalPayable), 0);
+      const collected = batchPayments.reduce((s, p) => s + Number(p.amount), 0);
       return {
         batchId: b.id,
         batchName: b.name,
         code: b.code,
         courseName: b.course.name,
         studentCount: new Set(batchAssignments.map((a) => a.student.id)).size,
-        totalPayable: batchAssignments.reduce((s, a) => s + Number(a.totalPayable), 0),
-        collected: batchPayments.reduce((s, p) => s + Number(p.amount), 0),
+        transactionCount: batchPayments.filter((p) => !p.isRefund && Number(p.amount) > 0).length,
+        totalPayable,
+        collected,
         pending: batchAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0),
+        collectionRate: totalPayable > 0 ? Math.round((Math.max(0, collected) / totalPayable) * 100) : 0,
         discounts: batchAssignments.reduce(
           (s, a) => s + Number(a.discountAmount) + Number(a.scholarshipAmount),
           0
@@ -206,9 +222,11 @@ router.get(
       };
     });
 
+    const monthWise = aggregateMonthWiseCollections(payments);
+
     const dateTrendMap = new Map<string, number>();
     for (const p of payments) {
-      const key = p.paymentDate.toISOString().slice(0, 10);
+      const key = getIstDateKey(p.paymentDate);
       dateTrendMap.set(key, (dateTrendMap.get(key) ?? 0) + Number(p.amount));
     }
     const collectionTimeline = Array.from(dateTrendMap.entries())
@@ -266,6 +284,7 @@ router.get(
       byMethod: Array.from(methodMap.values()),
       branchRevenue,
       batchWise,
+      monthWise,
       collectionTimeline,
       studentWise,
       pendingReport,
@@ -288,6 +307,7 @@ router.get(
       classId,
       batchId,
       paymentMethod,
+      month,
       fromDate,
       toDate,
     } = req.query as Record<string, string | undefined>;
@@ -298,6 +318,7 @@ router.get(
       classId,
       batchId,
       paymentMethod,
+      month,
       fromDate,
       toDate,
     });
@@ -327,6 +348,18 @@ router.get(
         'Paid (INR)': Number(a.paidAmount),
         'Pending (INR)': Number(a.remainingAmount),
         Status: a.status,
+      }));
+    } else if (reportType === 'monthly') {
+      sheetName = 'Month-Wise Fee Report';
+      rows = aggregateMonthWiseCollections(payments).map((m) => ({
+        Month: m.monthLabel,
+        'Period Key': m.monthKey,
+        'Verified Payments': m.transactionCount,
+        'Refund Entries': m.refundCount,
+        'Cash Collected (INR)': m.cashCollected,
+        'Gross Collected (INR)': m.grossCollected,
+        'Refunded (INR)': m.refunded,
+        'Net Collected (INR)': m.netCollected,
       }));
     } else if (reportType === 'batch') {
       sheetName = 'Batch Fee Report';
@@ -407,6 +440,7 @@ router.get(
       classId,
       batchId,
       paymentMethod,
+      month,
       fromDate,
       toDate,
     } = req.query as Record<string, string | undefined>;
@@ -414,6 +448,7 @@ router.get(
     const validTypes: SupportedPdfReportType[] = [
       'financial',
       'collections',
+      'monthly',
       'student_wise',
       'students',
       'batch',
@@ -471,6 +506,7 @@ router.get(
       classId,
       batchId,
       paymentMethod,
+      month,
       fromDate,
       toDate,
     });
@@ -484,7 +520,7 @@ router.get(
       branch: activeBranch,
       batchLabel: selectedBatch ? `${selectedBatch.name} (${selectedBatch.code})` : undefined,
       paymentMethod,
-      fromDate,
+      fromDate: fromDate || (month ? `${month} (Full Month)` : undefined),
       toDate,
       payments,
       assignments,

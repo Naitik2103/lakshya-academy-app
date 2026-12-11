@@ -1,7 +1,6 @@
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
-import { generateRazorpaySignature } from '../services/razorpayService.js';
 
 const app = createApp();
 
@@ -108,81 +107,7 @@ describe('Lakshya Academy End-to-End API Integration', () => {
     expect(prDash.body.children.length).toBe(2);
   });
 
-  it('verifies Razorpay order + HMAC signature, prevents duplicates, and generates PDF receipt', async () => {
-    const stDash = await request(app)
-      .get('/api/dashboard/student')
-      .set('Authorization', `Bearer ${studentToken}`);
-    expect(stDash.status).toBe(200);
-
-    const assignment = stDash.body.student.feeAssignments.find(
-      (a: { remainingAmount: string }) => Number(a.remainingAmount) > 0
-    );
-    expect(assignment).toBeTruthy();
-
-    // 1. Create order for INR 500 (or remaining balance if smaller)
-    const testAmount = Math.min(500, Number(assignment.remainingAmount));
-    const orderRes = await request(app)
-      .post('/api/payments/razorpay/order')
-      .set('Authorization', `Bearer ${studentToken}`)
-      .send({
-        studentId: stDash.body.student.id,
-        feeAssignmentId: assignment.id,
-        amount: testAmount,
-      });
-    expect(orderRes.status).toBe(201);
-    const { orderId } = orderRes.body as { orderId: string };
-
-    // 2. Reject invalid signature
-    const badVerify = await request(app)
-      .post('/api/payments/razorpay/verify')
-      .set('Authorization', `Bearer ${studentToken}`)
-      .send({
-        orderId,
-        paymentId: 'pay_test_verify_001',
-        signature: 'forged_signature',
-      });
-    expect(badVerify.status).toBe(400);
-
-    // 3. Accept valid HMAC signature
-    const payId = `pay_test_valid_${Date.now()}`;
-    const validSig = generateRazorpaySignature(orderId, payId);
-    const okVerify = await request(app)
-      .post('/api/payments/razorpay/verify')
-      .set('Authorization', `Bearer ${studentToken}`)
-      .send({
-        orderId,
-        paymentId: payId,
-        signature: validSig,
-        methodDetail: 'UPI',
-      });
-    expect(okVerify.status).toBe(200);
-    expect(okVerify.body.verified).toBe(true);
-    expect(okVerify.body.receipt.receiptNumber).toMatch(
-      /^LA(?:-[A-Z0-9]+-\d{2}-\d{2}-|\/\d{4}-\d{2}\/)\d{4,}$/
-    );
-
-    // 4. Idempotent duplicate call returns alreadyProcessed without double-charging
-    const dupVerify = await request(app)
-      .post('/api/payments/razorpay/verify')
-      .set('Authorization', `Bearer ${studentToken}`)
-      .send({
-        orderId,
-        paymentId: payId,
-        signature: validSig,
-      });
-    expect(dupVerify.status).toBe(200);
-    expect(dupVerify.body.alreadyProcessed).toBe(true);
-
-    // 5. Download generated PDF receipt binary
-    const pdfRes = await request(app)
-      .get(`/api/receipts/${okVerify.body.receipt.id}/pdf`)
-      .set('Authorization', `Bearer ${studentToken}`);
-    expect(pdfRes.status).toBe(200);
-    expect(pdfRes.headers['content-type']).toContain('application/pdf');
-    expect(pdfRes.body.slice(0, 4).toString()).toBe('%PDF');
-  });
-
-  it('supports student creation/update, fee assignment, payment recording, and payment history', async () => {
+  it('supports student creation/update, fee assignment, cash payment recording, and payment history', async () => {
     const branchesRes = await request(app)
       .get('/api/branches')
       .set('Authorization', `Bearer ${superToken}`);
@@ -248,7 +173,7 @@ describe('Lakshya Academy End-to-End API Integration', () => {
     expect(feeRes.status).toBe(201);
     expect(Number(feeRes.body.remainingAmount)).toBe(5000);
 
-    // 4. Record payment & verify payment history + receipt
+    // 4. Record CASH payment & verify payment history + receipt
     const payRes = await request(app)
       .post('/api/payments/record')
       .set('Authorization', `Bearer ${superToken}`)
@@ -256,8 +181,8 @@ describe('Lakshya Academy End-to-End API Integration', () => {
         studentId,
         feeAssignmentId: feeRes.body.id,
         amount: 2500,
-        paymentMethod: 'UPI',
-        referenceNumber: `UPI-TEST-${uniq}`,
+        paymentMethod: 'CASH',
+        referenceNumber: `CASH-TEST-${uniq}`,
       });
     expect(payRes.status).toBe(201);
     expect(payRes.body.receipt.receiptNumber).toMatch(

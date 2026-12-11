@@ -2,6 +2,7 @@ import type { AcademySettings, Branch, PaymentRecordStatus, Receipt } from '@pri
 import QRCode from 'qrcode';
 import { amountToIndianWords } from '../utils/numberToWords.js';
 import {
+  formatGstinDisplay,
   formatIndianCurrency,
   formatPdfDateTime,
   LakshyaPdfBuilder,
@@ -26,7 +27,6 @@ export interface ReceiptPdfEnrichment {
     academicYear?: { name: string } | null;
     parents?: { parent: { fullName: string; mobile: string } }[];
   } | null;
-  balancePaymentUrl?: string | null;
 }
 
 function resolveReceiptStatus(
@@ -64,7 +64,7 @@ export async function buildReceiptPdfBuffer(params: {
   const contactParts = [
     branch?.phone || settings.phone ? `Phone: ${branch?.phone || settings.phone}` : null,
     branch?.email || settings.email ? `Email: ${branch?.email || settings.email}` : null,
-    settings.gstNumber ? `GSTIN: ${settings.gstNumber}` : null,
+    formatGstinDisplay(settings.gstNumber),
   ]
     .filter(Boolean)
     .join('  •  ');
@@ -231,10 +231,7 @@ export async function buildReceiptPdfBuffer(params: {
   builder.ensureSpace(96);
   const sigTop = builder.y;
 
-  const hasBalanceLink = Number(receipt.remainingBalance) > 0 && Boolean(enrichment?.balancePaymentUrl);
-  const qrPayload = hasBalanceLink
-    ? enrichment!.balancePaymentUrl!
-    : `LAKSHYA-RECEIPT|NO:${receipt.receiptNumber}|ID:${receipt.studentCode}|PAID:${Number(receipt.amountPaid).toFixed(2)}|BAL:${Number(receipt.remainingBalance).toFixed(2)}|STATUS:${statusInfo.label}`;
+  const qrPayload = `LAKSHYA-RECEIPT|NO:${receipt.receiptNumber}|ID:${receipt.studentCode}|MODE:${receipt.paymentMethod}|PAID:${Number(receipt.amountPaid).toFixed(2)}|BAL:${Number(receipt.remainingBalance).toFixed(2)}|STATUS:${statusInfo.label}`;
   let qrPng: Buffer | null = null;
   try {
     qrPng = await QRCode.toBuffer(qrPayload, { width: 132, margin: 1 });
@@ -244,10 +241,7 @@ export async function buildReceiptPdfBuffer(params: {
 
   const qrBoxW = 304;
   const qrBoxH = 68;
-  doc.roundedRect(x, sigTop, qrBoxW, qrBoxH, 6).fillAndStroke(
-    hasBalanceLink ? PDF_COLORS.softTeal : PDF_COLORS.paperBg,
-    hasBalanceLink ? PDF_COLORS.tealBorder : PDF_COLORS.border
-  );
+  doc.roundedRect(x, sigTop, qrBoxW, qrBoxH, 6).fillAndStroke(PDF_COLORS.paperBg, PDF_COLORS.border);
   if (qrPng) {
     doc.roundedRect(x + 8, sigTop + 8, 52, 52, 4).fillAndStroke(PDF_COLORS.white, PDF_COLORS.border);
     doc.image(qrPng, x + 10, sigTop + 10, { width: 48, height: 48 });
@@ -255,10 +249,10 @@ export async function buildReceiptPdfBuffer(params: {
   const qrTextX = x + 70;
   const qrTextW = qrBoxW - 82;
   doc
-    .fillColor(hasBalanceLink ? PDF_COLORS.primaryDark : PDF_COLORS.charcoal)
+    .fillColor(PDF_COLORS.charcoal)
     .font(fonts.bold)
     .fontSize(8.2)
-    .text(hasBalanceLink ? 'PAY REMAINING BALANCE QR' : 'OFFICIAL RECEIPT VERIFICATION QR', qrTextX, sigTop + 13, {
+    .text('OFFICIAL RECEIPT VERIFICATION QR', qrTextX, sigTop + 13, {
       width: qrTextW,
     });
   doc
@@ -266,9 +260,7 @@ export async function buildReceiptPdfBuffer(params: {
     .font(fonts.regular)
     .fontSize(7.6)
     .text(
-      hasBalanceLink
-        ? `Scan QR to pay remaining ${inr(receipt.remainingBalance)} securely via OTP & Razorpay.`
-        : `Scan QR to verify official payment record for Student ID ${receipt.studentCode}.`,
+      `Scan QR to verify official ${receipt.paymentMethod.replace(/_/g, ' ')} payment record for Student ID ${receipt.studentCode}.`,
       qrTextX,
       sigTop + 27,
       { width: qrTextW, lineGap: 1.5 }

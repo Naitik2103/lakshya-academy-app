@@ -3,11 +3,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AcademySettings } from '@prisma/client';
 import PDFDocument from 'pdfkit';
+import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
+
+export const INDIAN_GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+
+export function formatGstinDisplay(gstNumber?: string | null): string {
+  const normalized = (gstNumber || '').trim().toUpperCase();
+  return normalized ? `GSTIN: ${normalized}` : 'GSTIN: Not Configured';
+}
 
 export async function getAcademySettingsOrDefault(): Promise<AcademySettings> {
   const existing = await prisma.academySettings.findUnique({ where: { id: 'default' } });
-  if (existing) return existing;
+  const envGstin = env.academyGstin && INDIAN_GSTIN_REGEX.test(env.academyGstin) ? env.academyGstin : null;
+  if (existing) {
+    const normalizedDbGstin = (existing.gstNumber || '').trim().toUpperCase();
+    return {
+      ...existing,
+      gstNumber: normalizedDbGstin || envGstin,
+    };
+  }
   return {
     id: 'default',
     academyName: 'Lakshya Academy',
@@ -17,7 +32,7 @@ export async function getAcademySettingsOrDefault(): Promise<AcademySettings> {
     phone: '',
     website: '',
     address: '',
-    gstNumber: null,
+    gstNumber: envGstin,
     defaultCurrency: 'INR',
     receiptPrefix: 'LA',
     receiptFormat: 'ACADEMIC_YEAR_SLASH',

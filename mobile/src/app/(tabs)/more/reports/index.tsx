@@ -35,10 +35,22 @@ interface ReportSummaryResponse {
     code: string;
     courseName: string;
     studentCount: number;
+    transactionCount?: number;
     totalPayable: number;
     collected: number;
     pending: number;
+    collectionRate?: number;
     discounts: number;
+  }[];
+  monthWise?: {
+    monthKey: string;
+    monthLabel: string;
+    transactionCount: number;
+    refundCount: number;
+    grossCollected: number;
+    refunded: number;
+    netCollected: number;
+    cashCollected: number;
   }[];
   pendingReport: {
     assignmentId: string;
@@ -67,10 +79,11 @@ interface ReportSummaryResponse {
   transactions: PaymentItem[];
 }
 
-type ReportTab = 'collections' | 'batch' | 'overdue' | 'discounts' | 'methods';
+type ReportTab = 'collections' | 'monthly' | 'batch' | 'overdue' | 'discounts';
 type PdfReportType =
   | 'financial'
   | 'collections'
+  | 'monthly'
   | 'student_wise'
   | 'batch'
   | 'pending'
@@ -80,9 +93,10 @@ type PdfReportType =
 
 const PDF_REPORT_OPTIONS: { label: string; value: PdfReportType; fileSlug: string }[] = [
   { label: 'Full Financial Report (All Sections)', value: 'financial', fileSlug: 'Financial_Report' },
+  { label: 'Month-Wise Collection Report', value: 'monthly', fileSlug: 'Month_Wise_Collection_Report' },
+  { label: 'Batch-Wise Fee Report', value: 'batch', fileSlug: 'Batch_Wise_Report' },
   { label: 'Payment History Report', value: 'collections', fileSlug: 'Payment_History_Report' },
   { label: 'Student-Wise Fee Report', value: 'student_wise', fileSlug: 'Student_Wise_Fee_Report' },
-  { label: 'Batch-Wise Fee Report', value: 'batch', fileSlug: 'Batch_Wise_Report' },
   { label: 'Pending Fees Report', value: 'pending', fileSlug: 'Pending_Fees_Report' },
   { label: 'Overdue Fees Report', value: 'overdue', fileSlug: 'Overdue_Fees_Report' },
   { label: 'Discount & Scholarship Report', value: 'discounts', fileSlug: 'Discount_Report' },
@@ -121,7 +135,9 @@ export default function ReportsScreen() {
       setExporting(kind);
       if (kind === 'xlsx') {
         const reportType =
-          tab === 'batch'
+          tab === 'monthly'
+            ? 'monthly'
+            : tab === 'batch'
             ? 'batch'
             : tab === 'overdue'
             ? 'overdue'
@@ -195,12 +211,8 @@ export default function ReportsScreen() {
             value={paymentMethod}
             onSelect={setPaymentMethod}
             options={[
-              { label: 'All Payment Modes', value: 'ALL' },
-              { label: 'Cash', value: 'CASH' },
-              { label: 'UPI', value: 'UPI' },
-              { label: 'Razorpay Online', value: 'ONLINE_GATEWAY' },
-              { label: 'Bank Transfer', value: 'BANK_TRANSFER' },
-              { label: 'Cheque', value: 'CHEQUE' },
+              { label: 'All Recorded Payments', value: 'ALL' },
+              { label: 'Cash Only', value: 'CASH' },
             ]}
           />
           <View style={styles.dateRow}>
@@ -259,9 +271,9 @@ export default function ReportsScreen() {
               {(
                 [
                   { key: 'collections', label: 'Collections' },
+                  { key: 'monthly', label: 'Month-Wise' },
                   { key: 'batch', label: 'Batch-Wise' },
                   { key: 'overdue', label: 'Pending & Overdue' },
-                  { key: 'methods', label: 'Payment Modes' },
                   { key: 'discounts', label: 'Discounts & Refunds' },
                 ] as { key: ReportTab; label: string }[]
               ).map((t) => {
@@ -299,13 +311,43 @@ export default function ReportsScreen() {
                 )
               ) : null}
 
+              {tab === 'monthly' ? (
+                (r.monthWise ?? []).length === 0 ? (
+                  <Text style={styles.muted}>No monthly collections recorded for the selected filters.</Text>
+                ) : (
+                  (r.monthWise ?? []).map((m) => (
+                    <View key={m.monthKey} style={styles.row}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.rowTitle}>{m.monthLabel}</Text>
+                        <Text style={styles.rowSub}>
+                          {m.transactionCount} receipt(s) • Cash {formatINR(m.cashCollected)}
+                          {m.refunded > 0 ? ` • Refunds ${formatINR(m.refunded)}` : ''}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.rowVal,
+                          typography.tabular,
+                          { color: m.netCollected < 0 ? colors.overdue : colors.paid },
+                        ]}
+                      >
+                        {formatINR(m.netCollected)}
+                      </Text>
+                    </View>
+                  ))
+                )
+              ) : null}
+
               {tab === 'batch' ? (
                 r.batchWise.map((b) => (
                   <View key={b.batchId} style={styles.row}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.rowTitle}>{b.batchName} ({b.studentCount} students)</Text>
+                      <Text style={styles.rowTitle}>
+                        {b.batchName} ({b.studentCount} students)
+                      </Text>
                       <Text style={styles.rowSub}>
                         Payable {formatINR(b.totalPayable)} • Pending {formatINR(b.pending)}
+                        {typeof b.collectionRate === 'number' ? ` • ${b.collectionRate}% collected` : ''}
                       </Text>
                     </View>
                     <Text style={[styles.rowVal, typography.tabular, { color: colors.paid }]}>
@@ -325,18 +367,6 @@ export default function ReportsScreen() {
                     <Text style={[styles.rowVal, typography.tabular, { color: colors.overdue }]}>
                       {formatINR(o.remainingAmount)}
                     </Text>
-                  </View>
-                ))
-              ) : null}
-
-              {tab === 'methods' ? (
-                r.byMethod.map((m) => (
-                  <View key={m.method} style={styles.row}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.rowTitle}>{formatPaymentMethod(m.method)}</Text>
-                      <Text style={styles.rowSub}>{m.count} transactions</Text>
-                    </View>
-                    <Text style={[styles.rowVal, typography.tabular]}>{formatINR(m.amount)}</Text>
                   </View>
                 ))
               ) : null}

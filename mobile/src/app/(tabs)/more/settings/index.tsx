@@ -24,6 +24,8 @@ import { colors, spacing, typography } from '@/theme/tokens';
 import type { AcademySettingsData } from '@/types/api';
 import { downloadAndShareBackendFile } from '@/utils/files';
 
+const INDIAN_GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+
 function SettingsForm({
   data,
   isSuperAdmin,
@@ -39,7 +41,8 @@ function SettingsForm({
   const [email, setEmail] = useState(s?.email || '');
   const [phone, setPhone] = useState(s?.phone || '');
   const [address, setAddress] = useState(s?.address || '');
-  const [gstNumber, setGstNumber] = useState(s?.gstNumber || '');
+  const [gstNumber, setGstNumber] = useState((s?.gstNumber || '').trim().toUpperCase());
+  const [gstError, setGstError] = useState<string | null>(null);
   const [receiptPrefix, setReceiptPrefix] = useState(s?.receiptPrefix || 'LA');
   const [receiptFormat, setReceiptFormat] = useState<'ACADEMIC_YEAR_SLASH' | 'LEGACY_DASH'>(
     s?.receiptFormat || 'ACADEMIC_YEAR_SLASH'
@@ -51,6 +54,17 @@ function SettingsForm({
   const [reminderDaysAfter, setReminderDaysAfter] = useState(String(s?.reminderDaysAfter ?? 3));
   const [backingUp, setBackingUp] = useState(false);
 
+  const normalizedGst = gstNumber.trim().toUpperCase();
+
+  const handleSave = () => {
+    if (normalizedGst && !INDIAN_GSTIN_REGEX.test(normalizedGst)) {
+      setGstError('Enter a valid 15-character Indian GSTIN or leave blank.');
+      return;
+    }
+    setGstError(null);
+    saveMutation.mutate();
+  };
+
   const saveMutation = useMutation({
     mutationFn: () =>
       apiRequest('/api/settings', {
@@ -61,7 +75,7 @@ function SettingsForm({
           email: email.trim(),
           phone: phone.trim(),
           address: address.trim(),
-          gstNumber: gstNumber.trim() || null,
+          gstNumber: normalizedGst || null,
           receiptPrefix: receiptPrefix.trim(),
           receiptFormat,
           authorizedSignatory: authorizedSignatory.trim(),
@@ -73,6 +87,7 @@ function SettingsForm({
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['academy-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['receipt'] });
       Alert.alert('Settings Saved', 'Lakshya Academy configuration updated.');
     },
     onError: (err) => {
@@ -81,6 +96,7 @@ function SettingsForm({
   });
 
   const integrations = data.integrations;
+  const gstConfigured = Boolean(normalizedGst || s?.gstNumber?.trim());
 
   return (
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
@@ -97,13 +113,18 @@ function SettingsForm({
       </EditorialCard>
 
       <EditorialCard accent="primary" style={styles.card}>
-        <Text style={typography.h2}>Backend Integration Status</Text>
-        <Text style={styles.sub}>Credentials remain strictly server-side.</Text>
+        <Text style={typography.h2}>System & Receipt Status</Text>
+        <Text style={styles.sub}>Cash-only counter fee collection with GST-ready receipts.</Text>
         <View style={styles.statusList}>
           <StatusRow
-            label="Razorpay Gateway"
-            status={integrations.razorpayConfigured ? 'LIVE' : 'TEST MODE'}
-            tone={integrations.razorpayConfigured ? 'paid' : 'partial'}
+            label="Fee Collection Mode"
+            status="CASH ONLY"
+            tone="paid"
+          />
+          <StatusRow
+            label="Academy GSTIN"
+            status={gstConfigured ? 'CONFIGURED' : 'NOT CONFIGURED'}
+            tone={gstConfigured ? 'paid' : 'partial'}
           />
           <StatusRow
             label="Google Sign-In (OAuth)"
@@ -130,7 +151,20 @@ function SettingsForm({
         <FormField label="Official Email" value={email} onChangeText={setEmail} editable={isSuperAdmin} />
         <FormField label="Phone" value={phone} onChangeText={setPhone} editable={isSuperAdmin} />
         <FormField label="Address" multiline value={address} onChangeText={setAddress} editable={isSuperAdmin} />
-        <FormField label="GSTIN (Optional)" value={gstNumber} onChangeText={setGstNumber} editable={isSuperAdmin} />
+        <FormField
+          label="Academy GSTIN (15 Characters)"
+          value={gstNumber}
+          onChangeText={(text) => {
+            setGstNumber(text.toUpperCase());
+            if (gstError) setGstError(null);
+          }}
+          autoCapitalize="characters"
+          maxLength={15}
+          placeholder="Leave blank until GSTIN is available"
+          hint="Printed on every official fee receipt. Blank shows 'GSTIN: Not Configured'."
+          error={gstError ?? undefined}
+          editable={isSuperAdmin}
+        />
         <FormField label="Receipt Prefix" value={receiptPrefix} onChangeText={setReceiptPrefix} editable={isSuperAdmin} />
         <OptionPicker
           label="Receipt Numbering Format"
@@ -158,7 +192,7 @@ function SettingsForm({
           <Button
             title="Save Academy Settings"
             loading={saveMutation.isPending}
-            onPress={() => saveMutation.mutate()}
+            onPress={handleSave}
             style={{ marginTop: 8 }}
           />
         ) : (
