@@ -8,6 +8,7 @@ import {
   LakshyaPdfBuilder,
   PDF_COLORS,
   PDF_PAGE,
+  resolveFounderSignaturePath,
   type PdfMetaItem,
 } from './pdfDesignSystem.js';
 
@@ -227,8 +228,8 @@ export async function buildReceiptPdfBuffer(params: {
   ];
   builder.drawKeyValueCard('Payment Reference', paymentRefMeta, 2);
 
-  // Embedded QR Code & Authorized Signature Row
-  builder.ensureSpace(96);
+  // Embedded QR Code & Founder Signature Row
+  builder.ensureSpace(100);
   const sigTop = builder.y;
 
   const qrPayload = `LAKSHYA-RECEIPT|NO:${receipt.receiptNumber}|ID:${receipt.studentCode}|MODE:${receipt.paymentMethod}|PAID:${Number(receipt.amountPaid).toFixed(2)}|BAL:${Number(receipt.remainingBalance).toFixed(2)}|STATUS:${statusInfo.label}`;
@@ -240,11 +241,11 @@ export async function buildReceiptPdfBuffer(params: {
   }
 
   const qrBoxW = 304;
-  const qrBoxH = 68;
+  const qrBoxH = 74;
   doc.roundedRect(x, sigTop, qrBoxW, qrBoxH, 6).fillAndStroke(PDF_COLORS.paperBg, PDF_COLORS.border);
   if (qrPng) {
-    doc.roundedRect(x + 8, sigTop + 8, 52, 52, 4).fillAndStroke(PDF_COLORS.white, PDF_COLORS.border);
-    doc.image(qrPng, x + 10, sigTop + 10, { width: 48, height: 48 });
+    doc.roundedRect(x + 8, sigTop + 11, 52, 52, 4).fillAndStroke(PDF_COLORS.white, PDF_COLORS.border);
+    doc.image(qrPng, x + 10, sigTop + 13, { width: 48, height: 48 });
   }
   const qrTextX = x + 70;
   const qrTextW = qrBoxW - 82;
@@ -252,7 +253,7 @@ export async function buildReceiptPdfBuffer(params: {
     .fillColor(PDF_COLORS.charcoal)
     .font(fonts.bold)
     .fontSize(8.2)
-    .text('OFFICIAL RECEIPT VERIFICATION QR', qrTextX, sigTop + 13, {
+    .text('OFFICIAL RECEIPT VERIFICATION QR', qrTextX, sigTop + 16, {
       width: qrTextW,
     });
   doc
@@ -262,23 +263,40 @@ export async function buildReceiptPdfBuffer(params: {
     .text(
       `Scan QR to verify official ${receipt.paymentMethod.replace(/_/g, ' ')} payment record for Student ID ${receipt.studentCode}.`,
       qrTextX,
-      sigTop + 27,
+      sigTop + 30,
       { width: qrTextW, lineGap: 1.5 }
     );
 
   const signBoxW = 190;
   const signLineX = PDF_PAGE.width - PDF_PAGE.marginX - signBoxW;
-  doc.moveTo(signLineX, sigTop + 34).lineTo(signLineX + signBoxW, sigTop + 34).strokeColor(PDF_COLORS.charcoal).lineWidth(0.9).stroke();
-  doc.fillColor(PDF_COLORS.charcoal).font(fonts.bold).fontSize(8.8).text(
-    settings.authorizedSignatory || 'Authorized Signatory',
+  const founderSigPath = resolveFounderSignaturePath();
+  if (founderSigPath) {
+    const sigImgW = 134;
+    const sigImgH = 32;
+    const sigImgX = signLineX + (signBoxW - sigImgW) / 2;
+    doc.image(founderSigPath, sigImgX, sigTop + 4, {
+      fit: [sigImgW, sigImgH],
+      align: 'center',
+      valign: 'bottom',
+    });
+  }
+
+  doc
+    .moveTo(signLineX + 20, sigTop + 40)
+    .lineTo(signLineX + signBoxW - 20, sigTop + 40)
+    .strokeColor(PDF_COLORS.borderStrong)
+    .lineWidth(0.75)
+    .stroke();
+  doc.fillColor(PDF_COLORS.charcoal).font(fonts.bold).fontSize(9).text(
+    'Jignesh Chaudhari',
     signLineX,
-    sigTop + 40,
+    sigTop + 45,
     { width: signBoxW, align: 'center' }
   );
-  doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(7.4).text(
-    `${academyName} — Accounts & Finance`,
+  doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(7.8).text(
+    'Founder, Lakshya Academy',
     signLineX,
-    sigTop + 52,
+    sigTop + 57,
     { width: signBoxW, align: 'center' }
   );
 

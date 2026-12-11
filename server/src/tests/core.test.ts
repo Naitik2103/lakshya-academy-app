@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { FeeStatus, RoleType, type AcademySettings, type Branch, type Prisma, type Receipt } from '@prisma/client';
 import { computeFeeLedger } from '../services/feeCalculator.js';
-import { formatGstinDisplay, INDIAN_GSTIN_REGEX } from '../services/pdfDesignSystem.js';
+import {
+  formatGstinDisplay,
+  INDIAN_GSTIN_REGEX,
+  resolveFounderSignaturePath,
+} from '../services/pdfDesignSystem.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
 import {
   aggregateMonthWiseCollections,
@@ -305,6 +309,7 @@ describe('Receipt Helpers & Staff Permissions', () => {
       createdAt: new Date('2026-12-11T10:00:00Z'),
     } as unknown as Receipt;
 
+    expect(resolveFounderSignaturePath()).toBeTruthy();
     const pdf = await buildReceiptPdfBuffer({
       receipt,
       branch,
@@ -315,6 +320,8 @@ describe('Receipt Helpers & Staff Permissions', () => {
     });
     expect(Buffer.isBuffer(pdf)).toBe(true);
     expect(pdf.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    // Confirm single-page A4 receipt output (/Count 1 in PDF page tree)
+    expect(pdf.toString('latin1')).toContain('/Count 1');
   });
 
   it('enforces granular staff permissions while keeping admin full access', () => {

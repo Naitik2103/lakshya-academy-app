@@ -20,6 +20,7 @@ import notificationRoutes from './routes/notifications.js';
 import activityLogRoutes from './routes/activityLogs.js';
 import settingsRoutes from './routes/settings.js';
 import { resolveEmailLogoAsset } from './services/emailOtpService.js';
+import { resolveFounderSignaturePath } from './services/pdfDesignSystem.js';
 
 export function createApp() {
   const app = express();
@@ -98,6 +99,17 @@ export function createApp() {
     res.setHeader('Content-Type', asset.contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.sendFile(asset.filePath);
+  });
+
+  app.get('/branding/founder-signature.png', (_req, res) => {
+    const sigPath = resolveFounderSignaturePath();
+    if (!sigPath) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(sigPath);
   });
 
   app.use(errorHandler);

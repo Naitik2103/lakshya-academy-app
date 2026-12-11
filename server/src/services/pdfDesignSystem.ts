@@ -129,7 +129,7 @@ export interface PdfTableRow {
   [key: string]: string | number | undefined;
 }
 
-function resolveLogoPath(): string | null {
+export function resolveLogoPath(): string | null {
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.resolve(process.cwd(), 'assets/lakshya-academy-logo.png'),
@@ -137,6 +137,16 @@ function resolveLogoPath(): string | null {
     path.resolve(dir, '../../assets/lakshya-academy-logo.png'),
     path.resolve(dir, '../../assets/lakshya-logo.jpg'),
     path.resolve(process.cwd(), '../mobile/assets/branding/lakshya-academy-logo.png'),
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+}
+
+export function resolveFounderSignaturePath(): string | null {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(process.cwd(), 'assets/founder-signature.png'),
+    path.resolve(dir, '../../assets/founder-signature.png'),
+    path.resolve(process.cwd(), '../mobile/assets/branding/founder-signature.png'),
   ];
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
 }

@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import * as Print from 'expo-print';
 import { useLocalSearchParams } from 'expo-router';
 import { Alert, Image, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { apiRequest } from '@/api/client';
+import { API_BASE_URL, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { LakshyaLogo } from '@/components/ui/LakshyaLogo';
@@ -21,6 +21,8 @@ interface ReceiptDetailResponse {
   settings: AcademySettingsData['settings'];
   receiptQrDataUrl?: string | null;
 }
+
+const FOUNDER_SIGNATURE = require('../../../../../assets/branding/founder-signature.png');
 
 function escapeHtml(raw: string): string {
   return raw
@@ -130,6 +132,49 @@ export default function ReceiptDetailScreen() {
       const ayCell = academicYear
         ? `<tr><td style="padding:6px 0; color:#737D83;">Academic Year</td><td style="font-weight:700;">${escapeHtml(academicYear)}</td></tr>`
         : '';
+      const rawSigRef =
+        typeof FOUNDER_SIGNATURE === 'string'
+          ? FOUNDER_SIGNATURE
+          : typeof FOUNDER_SIGNATURE === 'object' &&
+            FOUNDER_SIGNATURE !== null &&
+            'uri' in FOUNDER_SIGNATURE &&
+            typeof (FOUNDER_SIGNATURE as { uri?: unknown }).uri === 'string'
+          ? (FOUNDER_SIGNATURE as { uri: string }).uri
+          : Image.resolveAssetSource?.(FOUNDER_SIGNATURE)?.uri ||
+            `${API_BASE_URL}/branding/founder-signature.png`;
+      const resolvedUrl =
+        rawSigRef.startsWith('http') || rawSigRef.startsWith('data:')
+          ? rawSigRef
+          : typeof window !== 'undefined' && window.location?.origin
+          ? new URL(rawSigRef, window.location.origin).href
+          : `${API_BASE_URL}/branding/founder-signature.png`;
+      let sigSrc = resolvedUrl;
+      if (!resolvedUrl.startsWith('data:') && typeof fetch === 'function' && typeof FileReader !== 'undefined') {
+        try {
+          const resp = await fetch(resolvedUrl);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            sigSrc = await new Promise<string>((resolve) => {
+              const reader = new FileReader();
+              reader.onloadend = () =>
+                resolve(typeof reader.result === 'string' ? reader.result : resolvedUrl);
+              reader.onerror = () => resolve(resolvedUrl);
+              reader.readAsDataURL(blob);
+            });
+          }
+        } catch {
+          // Keep resolvedUrl fallback if fetch/FileReader fails
+        }
+      }
+      const qrBlock = receiptQrDataUrl
+        ? `<div style="display:flex; align-items:center; gap:10px; background:#F7F8F6; border:1px solid #E3E6E2; border-radius:6px; padding:10px; max-width:340px;">
+            <img src="${escapeHtml(receiptQrDataUrl)}" alt="Receipt Verification QR" style="width:54px; height:54px; border:1px solid #E3E6E2; border-radius:4px; background:#fff;" />
+            <div>
+              <div style="font-size:10px; font-weight:700; color:#202A32;">OFFICIAL RECEIPT VERIFICATION QR</div>
+              <div style="font-size:10.5px; color:#737D83; margin-top:2px;">Scan QR to verify official ${escapeHtml(formatPaymentMethod(receipt.paymentMethod))} payment record for Student ID ${escapeHtml(receipt.studentCode)}.</div>
+            </div>
+          </div>`
+        : '<div></div>';
 
       const html = `
         <html>
@@ -185,8 +230,15 @@ export default function ReceiptDetailScreen() {
               <div style="margin-top:4px;"><strong>Reference ID:</strong> ${escapeHtml(receipt.transactionRef || '—')}</div>
               <div style="margin-top:4px;"><strong>Issued By:</strong> ${escapeHtml(receipt.issuedBy)}</div>
             </div>
-            <div style="margin-top:36px; text-align:right; font-size:12px;">
-              <span style="display:inline-block; border-top:1px solid #202A32; padding-top:6px; color:#202A32; font-weight:700;">${escapeHtml(settings?.authorizedSignatory || 'Authorized Signatory')}</span>
+            <div style="margin-top:24px; display:flex; justify-content:space-between; align-items:flex-end; gap:18px;">
+              ${qrBlock}
+              <div style="text-align:center; min-width:190px;">
+                <img src="${escapeHtml(sigSrc)}" alt="Founder Signature" style="width:140px; height:auto; max-height:38px; object-fit:contain; display:block; margin:0 auto 4px;" />
+                <div style="border-top:1px solid #CFD5D1; padding-top:5px;">
+                  <div style="color:#202A32; font-size:12.5px; font-weight:700;">Jignesh Chaudhari</div>
+                  <div style="color:#737D83; font-size:11px; margin-top:2px;">Founder, Lakshya Academy</div>
+                </div>
+              </div>
             </div>
           </body>
         </html>
@@ -333,16 +385,6 @@ export default function ReceiptDetailScreen() {
               <MetaRow label="Reference ID" value={receipt.transactionRef || '—'} selectable />
               <MetaRow label="Issued By" value={receipt.issuedBy} />
             </View>
-
-            <View style={styles.signArea}>
-              <View style={styles.sigBlock}>
-                <View style={styles.sigLine} />
-                <Text style={styles.sigLabel}>
-                  {settings?.authorizedSignatory || 'Authorized Signatory'}
-                </Text>
-                <Text style={styles.sigSubLabel}>{academyName} — Accounts</Text>
-              </View>
-            </View>
           </View>
 
           {receiptQrDataUrl ? (
@@ -356,6 +398,20 @@ export default function ReceiptDetailScreen() {
               </View>
             </View>
           ) : null}
+
+          <View style={styles.signArea}>
+            <View style={styles.sigBlock}>
+              <Image
+                source={FOUNDER_SIGNATURE}
+                style={styles.sigImage}
+                resizeMode="contain"
+                accessibilityLabel="Signature of Jignesh Chaudhari, Founder, Lakshya Academy"
+              />
+              <View style={styles.sigLine} />
+              <Text style={styles.sigLabel}>Jignesh Chaudhari</Text>
+              <Text style={styles.sigSubLabel}>Founder, Lakshya Academy</Text>
+            </View>
+          </View>
         </EditorialCard>
 
         <View style={styles.actions}>
@@ -537,15 +593,16 @@ const styles = StyleSheet.create({
   wordsLabel: { fontSize: 10, fontWeight: '700', color: colors.accentDark },
   wordsVal: { fontSize: 12.5, fontWeight: '600', color: colors.ink, marginTop: 2, lineHeight: 18 },
   signArea: {
-    marginTop: 10,
-    paddingTop: 12,
+    marginTop: 16,
+    paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: colors.surfaceAlt,
     alignItems: 'flex-end',
   },
-  sigBlock: { alignItems: 'center', maxWidth: '80%' },
-  sigLine: { width: 150, height: 1, backgroundColor: colors.ink, marginBottom: 6 },
-  sigLabel: { fontSize: 12, fontWeight: '700', color: colors.ink, textAlign: 'center' },
+  sigBlock: { alignItems: 'center', minWidth: 158, maxWidth: '82%' },
+  sigImage: { width: 144, aspectRatio: 937 / 209, marginBottom: 4 },
+  sigLine: { width: 156, height: 1, backgroundColor: colors.borderStrong, marginBottom: 6 },
+  sigLabel: { fontSize: 12.5, fontWeight: '700', color: colors.ink, textAlign: 'center' },
   sigSubLabel: { fontSize: 10.5, color: colors.slateMuted, marginTop: 2, textAlign: 'center' },
   qrRow: {
     marginTop: 16,
