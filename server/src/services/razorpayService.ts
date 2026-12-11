@@ -5,6 +5,16 @@ import { env } from '../config/env.js';
 
 export type RazorpayGatewayMode = 'razorpay_api' | 'sandbox_simulation';
 
+export class RazorpayConfigurationError extends Error {
+  statusCode = 503;
+  code = 'RAZORPAY_NOT_CONFIGURED';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'RazorpayConfigurationError';
+  }
+}
+
 export interface RazorpayOrderResult {
   orderId: string;
   amountPaise: number;
@@ -14,10 +24,14 @@ export interface RazorpayOrderResult {
   gatewayMode: RazorpayGatewayMode;
   qrPayload?: string | null;
   qrDataUrl?: string | null;
+  qrCodeId?: string | null;
+  qrImageUrl?: string | null;
+  qrExpiresAt?: string | null;
+  qrFallbackToCheckout?: boolean;
 }
 
 export interface GatewayPaymentCheckResult {
-  status: 'captured' | 'failed' | 'pending';
+  status: 'captured' | 'failed' | 'pending' | 'expired';
   paymentId?: string;
   methodDetail?: string;
   failureReason?: string;
@@ -26,9 +40,24 @@ export interface GatewayPaymentCheckResult {
 
 const DEMO_KEY_PATTERNS = ['demo', 'placeholder', 'example', 'changeme'];
 
-function isPlaceholderCredential(val: string): boolean {
-  const lower = val.toLowerCase();
-  return DEMO_KEY_PATTERNS.some((p) => lower.includes(p)) || val === 'lakshya_test_secret_key_2026';
+export function isPlaceholderRazorpayValue(val: string): boolean {
+  const normalized = val.trim();
+  if (!normalized) return true;
+  const lower = normalized.toLowerCase();
+  return (
+    DEMO_KEY_PATTERNS.some((p) => lower.includes(p)) ||
+    normalized === 'lakshya_test_secret_key_2026' ||
+    normalized === 'lakshya_webhook_secret_2026'
+  );
+}
+
+export function isRazorpayWebhookSecretConfigured(): boolean {
+  const secret = env.razorpayWebhookSecret.trim();
+  if (!secret) return false;
+  if (env.nodeEnv === 'production' && isPlaceholderRazorpayValue(secret)) {
+    return false;
+  }
+  return true;
 }
 
 export function getRazorpayRuntimeInfo(): {
@@ -42,17 +71,38 @@ export function getRazorpayRuntimeInfo(): {
   const keySecret = env.razorpayKeySecret.trim();
 
   if (mode !== 'live' && keyId.startsWith('rzp_live_')) {
-    throw new Error('Refusing live Razorpay key while RAZORPAY_MODE is not set to "live".');
+    throw new RazorpayConfigurationError(
+      'Refusing live Razorpay key while RAZORPAY_MODE is not set to "live".'
+    );
+  }
+  if (mode === 'live' && keyId.startsWith('rzp_test_')) {
+    throw new RazorpayConfigurationError(
+      'Refusing Razorpay test key while RAZORPAY_MODE is set to "live".'
+    );
   }
 
   const hasRealCredentials =
     Boolean(keyId && keySecret) &&
     (keyId.startsWith('rzp_test_') || keyId.startsWith('rzp_live_')) &&
-    !isPlaceholderCredential(keyId) &&
-    !isPlaceholderCredential(keySecret);
+    !isPlaceholderRazorpayValue(keyId) &&
+    !isPlaceholderRazorpayValue(keySecret);
 
   if (mode === 'live' && !hasRealCredentials) {
-    throw new Error('RAZORPAY_MODE="live" requires non-demo live Razorpay credentials.');
+    throw new RazorpayConfigurationError(
+      'RAZORPAY_MODE="live" requires valid live Razorpay credentials.'
+    );
+  }
+
+  if (env.nodeEnv === 'production' && !hasRealCredentials) {
+    throw new RazorpayConfigurationError(
+      'Online fee payments are not configured yet. Configure valid Razorpay API credentials on the server.'
+    );
+  }
+
+  if (!hasRealCredentials && !env.razorpayAllowSandbox) {
+    throw new RazorpayConfigurationError(
+      'Razorpay credentials are missing and local sandbox simulation is disabled.'
+    );
   }
 
   return {
@@ -63,10 +113,27 @@ export function getRazorpayRuntimeInfo(): {
   };
 }
 
-function getRazorpayClient(): Razorpay {
+let razorpayClientFactory: ((opts: { key_id: string; key_secret: string }) => Razorpay) | null =
+  null;
+
+/**
+ * Allows automated tests to inject a mocked Razorpay client without touching live APIs.
+ */
+export function setRazorpayClientFactoryForTests(
+  factory: ((opts: { key_id: string; key_secret: string }) => Razorpay) | null
+): void {
+  razorpayClientFactory = factory;
+}
+
+export function getRazorpayClient(): Razorpay {
+  const keyId = env.razorpayKeyId.trim();
+  const keySecret = env.razorpayKeySecret.trim();
+  if (razorpayClientFactory) {
+    return razorpayClientFactory({ key_id: keyId, key_secret: keySecret });
+  }
   return new Razorpay({
-    key_id: env.razorpayKeyId.trim(),
-    key_secret: env.razorpayKeySecret.trim(),
+    key_id: keyId,
+    key_secret: keySecret,
   });
 }
 
@@ -92,6 +159,8 @@ export async function createRazorpayOrder(params: {
   amountInr: number;
   receiptRef: string;
   studentCode?: string;
+  preferredMethod?: string;
+  description?: string;
   notes?: Record<string, string>;
 }): Promise<RazorpayOrderResult> {
   const runtime = getRazorpayRuntimeInfo();
@@ -108,6 +177,45 @@ export async function createRazorpayOrder(params: {
       receipt: params.receiptRef.slice(0, 40),
       notes: params.notes,
     });
+
+    let qrCodeId: string | null = null;
+    let qrImageUrl: string | null = null;
+    let qrExpiresAt: string | null = null;
+    let qrFallbackToCheckout = false;
+
+    if (params.preferredMethod === 'UPI_QR') {
+      const closeByUnix = Math.floor(Date.now() / 1000) + 30 * 60;
+      try {
+        const qr = await client.qrCode.create({
+          type: 'upi_qr',
+          name: `Lakshya Academy ${params.studentCode || ''}`.trim().slice(0, 80),
+          usage: 'single_use',
+          fixed_amount: true,
+          payment_amount: amountPaise,
+          description: (params.description || `Fee Payment (${params.studentCode || order.id})`).slice(
+            0,
+            255
+          ),
+          close_by: closeByUnix,
+          notes: {
+            ...(params.notes ?? {}),
+            gatewayOrderId: order.id,
+          },
+        });
+        if (qr?.id && qr?.image_url) {
+          qrCodeId = qr.id;
+          qrImageUrl = qr.image_url;
+          qrExpiresAt = new Date((qr.close_by || closeByUnix) * 1000).toISOString();
+        } else {
+          qrFallbackToCheckout = true;
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'QR Code API unavailable';
+        console.warn(`[Razorpay] Dynamic QR Code API unavailable (${errMsg}); using Razorpay Checkout.`);
+        qrFallbackToCheckout = true;
+      }
+    }
+
     return {
       orderId: order.id,
       amountPaise: Number(order.amount),
@@ -117,10 +225,14 @@ export async function createRazorpayOrder(params: {
       gatewayMode: 'razorpay_api',
       qrPayload: null,
       qrDataUrl: null,
+      qrCodeId,
+      qrImageUrl,
+      qrExpiresAt,
+      qrFallbackToCheckout,
     };
   }
 
-  // Sandbox Simulation mode: creates Razorpay-compatible test order; HMAC & ledger invariants remain strict
+  // Non-production local development / Vitest sandbox fallback
   const randomSuffix = crypto.randomBytes(8).toString('hex');
   const orderId = `order_test_${randomSuffix}`;
   const qrPayload = buildSandboxUpiQrString({
@@ -139,13 +251,30 @@ export async function createRazorpayOrder(params: {
     gatewayMode: 'sandbox_simulation',
     qrPayload,
     qrDataUrl,
+    qrCodeId: null,
+    qrImageUrl: null,
+    qrExpiresAt: null,
+    qrFallbackToCheckout: false,
   };
+}
+
+export async function closeRazorpayQrCodeBestEffort(qrCodeId: string): Promise<void> {
+  try {
+    const runtime = getRazorpayRuntimeInfo();
+    if (runtime.gatewayMode !== 'razorpay_api' || !qrCodeId) return;
+    const client = getRazorpayClient();
+    await client.qrCode.close(qrCodeId);
+  } catch {
+    // Non-fatal: QR may already be closed or paid
+  }
 }
 
 export async function verifyRazorpayPaymentAtGateway(params: {
   orderId: string;
   paymentId: string;
   expectedAmountPaise: number;
+  expectedQrCodeId?: string | null;
+  requireOrderMatch?: boolean;
 }): Promise<GatewayPaymentCheckResult> {
   const runtime = getRazorpayRuntimeInfo();
   if (runtime.gatewayMode !== 'razorpay_api') {
@@ -157,20 +286,36 @@ export async function verifyRazorpayPaymentAtGateway(params: {
 
   const client = getRazorpayClient();
   let payment = await client.payments.fetch(params.paymentId);
+  const requireOrderMatch = params.requireOrderMatch ?? true;
 
-  if (payment.order_id && payment.order_id !== params.orderId) {
-    return {
-      status: 'failed',
-      paymentId: params.paymentId,
-      failureReason: 'Razorpay payment does not belong to this order ID',
-    };
+  if (requireOrderMatch) {
+    if (!payment.order_id || payment.order_id !== params.orderId) {
+      return {
+        status: 'failed',
+        paymentId: params.paymentId,
+        failureReason: 'Razorpay payment does not belong to this order ID',
+      };
+    }
+  } else {
+    const notes = (payment.notes ?? {}) as Record<string, unknown>;
+    const orderMatches = payment.order_id === params.orderId || notes.gatewayOrderId === params.orderId;
+    const qrNotesMatch =
+      Boolean(params.expectedQrCodeId) &&
+      (notes.qrCodeId === params.expectedQrCodeId || orderMatches);
+    if (!orderMatches && !qrNotesMatch && !params.expectedQrCodeId) {
+      return {
+        status: 'failed',
+        paymentId: params.paymentId,
+        failureReason: 'Standalone QR payment could not be matched to this order',
+      };
+    }
   }
 
   if (Number(payment.amount) !== params.expectedAmountPaise || payment.currency !== 'INR') {
     return {
       status: 'failed',
       paymentId: params.paymentId,
-      failureReason: 'Payment amount mismatch detected against server-calculated order total',
+      failureReason: 'Payment amount or currency mismatch detected against server-calculated order total',
     };
   }
 
@@ -212,6 +357,7 @@ export async function verifyRazorpayPaymentAtGateway(params: {
 export async function recoverOrderPaymentsFromGateway(params: {
   orderId: string;
   expectedAmountPaise: number;
+  qrCodeId?: string | null;
 }): Promise<GatewayPaymentCheckResult> {
   const runtime = getRazorpayRuntimeInfo();
   if (runtime.gatewayMode !== 'razorpay_api') {
@@ -231,6 +377,7 @@ export async function recoverOrderPaymentsFromGateway(params: {
         orderId: params.orderId,
         paymentId: item.id,
         expectedAmountPaise: params.expectedAmountPaise,
+        requireOrderMatch: true,
       });
     }
   }
@@ -244,6 +391,54 @@ export async function recoverOrderPaymentsFromGateway(params: {
         latestFailed.error_description || latestFailed.error_reason || 'Payment failed at gateway',
       rawPayload: latestFailed as unknown as Record<string, unknown>,
     };
+  }
+
+  // Check associated Razorpay Dynamic QR Code payments (standalone QR payments have order_id = null)
+  if (params.qrCodeId) {
+    try {
+      const qrPayments = await client.qrCode.fetchAllPayments(params.qrCodeId);
+      const qrItems = qrPayments.items ?? [];
+      for (const item of qrItems) {
+        if (Number(item.amount) !== params.expectedAmountPaise || item.currency !== 'INR') {
+          continue;
+        }
+        if (item.status === 'captured' || item.status === 'authorized') {
+          return verifyRazorpayPaymentAtGateway({
+            orderId: params.orderId,
+            paymentId: item.id,
+            expectedAmountPaise: params.expectedAmountPaise,
+            expectedQrCodeId: params.qrCodeId,
+            requireOrderMatch: false,
+          });
+        }
+      }
+
+      const qrFailed = qrItems.find((i) => i.status === 'failed');
+      if (qrFailed) {
+        return {
+          status: 'failed',
+          paymentId: qrFailed.id,
+          failureReason:
+            qrFailed.error_description || qrFailed.error_reason || 'UPI QR payment failed at gateway',
+          rawPayload: qrFailed as unknown as Record<string, unknown>,
+        };
+      }
+
+      const qrEntity = await client.qrCode.fetch(params.qrCodeId);
+      if (
+        qrEntity.status === 'closed' &&
+        qrEntity.close_reason !== 'paid' &&
+        Number(qrEntity.payments_count_received || 0) === 0
+      ) {
+        return {
+          status: 'expired',
+          failureReason: 'Razorpay UPI QR code expired or closed before payment was received.',
+          rawPayload: qrEntity as unknown as Record<string, unknown>,
+        };
+      }
+    } catch {
+      // Fall back cleanly to pending while polling
+    }
   }
 
   return { status: 'pending' };
@@ -262,6 +457,9 @@ export function verifyRazorpaySignature(params: {
   signature: string;
 }): boolean {
   if (!params.orderId || !params.paymentId || !params.signature) return false;
+  if (!env.razorpayKeySecret || (env.nodeEnv === 'production' && isPlaceholderRazorpayValue(env.razorpayKeySecret))) {
+    return false;
+  }
   const expected = generateRazorpaySignature(params.orderId, params.paymentId);
   const expectedBuf = Buffer.from(expected, 'utf8');
   const receivedBuf = Buffer.from(params.signature.trim(), 'utf8');
@@ -277,7 +475,7 @@ export function generateRazorpayWebhookSignature(rawBody: string | Buffer): stri
 }
 
 export function verifyRazorpayWebhookSignature(rawBody: string | Buffer, signatureHeader: string): boolean {
-  if (!signatureHeader || !env.razorpayWebhookSecret) return false;
+  if (!signatureHeader || !isRazorpayWebhookSecretConfigured()) return false;
   const expected = generateRazorpayWebhookSignature(rawBody);
   const expectedBuf = Buffer.from(expected, 'utf8');
   const receivedBuf = Buffer.from(signatureHeader.trim(), 'utf8');

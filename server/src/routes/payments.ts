@@ -13,15 +13,18 @@ import { notifyStudentAndParents } from '../services/notificationService.js';
 import {
   generateRazorpaySignature,
   generateRazorpayWebhookSignature,
+  isRazorpayWebhookSecretConfigured,
   verifyRazorpayWebhookSignature,
 } from '../services/razorpayService.js';
 import {
   createServerRazorpayOrder,
+  extractQrMetadataFromRawPayload,
   finalizeVerifiedRazorpayTx,
   getAndSyncOrderStatus,
   markRazorpayOrderCancelled,
   markRazorpayOrderFailed,
   PaymentWorkflowError,
+  resolveGatewayOrderIdByQrCodeId,
   verifyAndFinalizeCheckoutCallback,
 } from '../services/razorpayWorkflow.js';
 import { nextReceiptNumber } from '../services/sequenceService.js';
@@ -506,9 +509,18 @@ router.post(
   }
 );
 
-function signHostedCheckoutToken(params: { orderId: string; userId: string; studentId: string }) {
+export function signHostedCheckoutToken(params: {
+  orderId: string;
+  userId?: string | null;
+  studentId: string;
+}) {
   return jwt.sign(
-    { scope: 'HOSTED_CHECKOUT', orderId: params.orderId, userId: params.userId, studentId: params.studentId },
+    {
+      scope: 'HOSTED_CHECKOUT',
+      orderId: params.orderId,
+      userId: params.userId ?? null,
+      studentId: params.studentId,
+    },
     env.jwtSecret,
     { expiresIn: '30m' }
   );
@@ -518,13 +530,18 @@ function verifyHostedCheckoutToken(token: string, expectedOrderId: string) {
   const payload = jwt.verify(token, env.jwtSecret) as {
     scope?: string;
     orderId?: string;
-    userId?: string;
+    userId?: string | null;
     studentId?: string;
   };
-  if (payload.scope !== 'HOSTED_CHECKOUT' || payload.orderId !== expectedOrderId || !payload.userId) {
+  if (payload.scope !== 'HOSTED_CHECKOUT' || payload.orderId !== expectedOrderId || !payload.studentId) {
     throw new PaymentWorkflowError(401, 'INVALID_CHECKOUT_TOKEN', 'Invalid or expired checkout session token');
   }
-  return payload as { scope: 'HOSTED_CHECKOUT'; orderId: string; userId: string; studentId: string };
+  return payload as {
+    scope: 'HOSTED_CHECKOUT';
+    orderId: string;
+    userId?: string | null;
+    studentId: string;
+  };
 }
 
 router.post(
@@ -597,8 +614,16 @@ router.get('/razorpay/order/:orderId/status', authenticate, async (req, res) => 
     return;
   }
 
-  const statusPayload = await getAndSyncOrderStatus(orderId);
-  res.json(statusPayload);
+  try {
+    const statusPayload = await getAndSyncOrderStatus(orderId);
+    res.json(statusPayload);
+  } catch (err) {
+    if (err instanceof PaymentWorkflowError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    throw err;
+  }
 });
 
 router.post(
@@ -768,13 +793,15 @@ router.post('/razorpay/hosted-verify', validateBody(razorpayVerifySchema), async
   const token = String(req.headers['x-checkout-token'] || '');
   try {
     const claims = verifyHostedCheckoutToken(token, body.orderId);
-    const user = await prisma.user.findUnique({ where: { id: claims.userId }, select: { fullName: true } });
+    const user = claims.userId
+      ? await prisma.user.findUnique({ where: { id: claims.userId }, select: { fullName: true } })
+      : null;
     const settled = await verifyAndFinalizeCheckoutCallback({
       orderId: body.orderId,
       paymentId: body.paymentId,
       signature: body.signature,
       methodDetail: body.methodDetail || 'Razorpay Web Checkout',
-      recordedByUserId: claims.userId,
+      recordedByUserId: claims.userId ?? undefined,
       recordedByName: user?.fullName || 'Razorpay Checkout',
       verificationSource: 'CHECKOUT_CALLBACK',
       ipAddress: req.ip,
@@ -797,7 +824,7 @@ router.post('/razorpay/hosted-cancel', validateBody(razorpayCancelSchema), async
     const outcome = await markRazorpayOrderCancelled({
       orderId: body.orderId,
       reason: body.reason,
-      userId: claims.userId,
+      userId: claims.userId ?? undefined,
       ipAddress: req.ip,
     });
     res.json({ cancelled: !outcome.alreadyVerified, status: outcome.transaction.status });
@@ -832,17 +859,29 @@ interface RazorpayWebhookEventPayload {
         status?: string;
         amount?: number;
         amount_paid?: number;
+        currency?: string;
       };
     };
     payment?: {
       entity?: {
         id?: string;
-        order_id?: string;
+        order_id?: string | null;
         amount?: number;
+        currency?: string;
         method?: string;
         status?: string;
+        notes?: Record<string, unknown>;
         error_description?: string;
         error_reason?: string;
+      };
+    };
+    qr_code?: {
+      entity?: {
+        id?: string;
+        payment_amount?: number;
+        status?: string;
+        close_reason?: string | null;
+        notes?: Record<string, unknown>;
       };
     };
     refund?: {
@@ -855,41 +894,124 @@ interface RazorpayWebhookEventPayload {
   };
 }
 
+async function resolveTransactionForQrWebhook(
+  qrCodeId?: string | null,
+  notes?: Record<string, unknown>
+): Promise<{ gatewayOrderId: string; amount: unknown; rawPayload: unknown } | null> {
+  if (!qrCodeId) return null;
+
+  const markerMatch = await resolveGatewayOrderIdByQrCodeId(qrCodeId);
+  if (markerMatch?.gatewayOrderId) {
+    const txByMarker = await prisma.paymentTransaction.findUnique({
+      where: { gatewayOrderId: markerMatch.gatewayOrderId },
+      select: { gatewayOrderId: true, amount: true, rawPayload: true },
+    });
+    if (txByMarker) return txByMarker;
+  }
+
+  const noteOrderId = typeof notes?.gatewayOrderId === 'string' ? notes.gatewayOrderId.trim() : '';
+  if (noteOrderId) {
+    const txByNote = await prisma.paymentTransaction.findUnique({
+      where: { gatewayOrderId: noteOrderId },
+      select: { gatewayOrderId: true, amount: true, rawPayload: true },
+    });
+    if (txByNote) {
+      const qrMeta = extractQrMetadataFromRawPayload(txByNote.rawPayload);
+      if (qrMeta.qrCodeId === qrCodeId) {
+        return txByNote;
+      }
+    }
+  }
+
+  return null;
+}
+
 export async function processRazorpayWebhookEvent(
   event: RazorpayWebhookEventPayload,
   signature: string,
   ipAddress?: string
 ) {
-  if (event.event === 'payment.captured' && event.payload?.payment?.entity) {
-    const entity = event.payload.payment.entity;
-    if (entity.order_id && entity.id) {
-      const txRow = await prisma.paymentTransaction.findUnique({
-        where: { gatewayOrderId: entity.order_id },
-        select: { amount: true },
-      });
-      if (!txRow) return { ignored: true };
-      if (entity.amount !== undefined && entity.amount !== Math.round(Number(txRow.amount) * 100)) {
-        await markRazorpayOrderFailed({
-          orderId: entity.order_id,
-          paymentId: entity.id,
-          reason: 'Webhook payment amount mismatch against server order amount',
-          rawPayload: event as unknown as Prisma.InputJsonValue,
-          ipAddress,
-        });
-        return { mismatch: true };
-      }
+  if (event.event === 'qr_code.credited' && event.payload?.qr_code?.entity && event.payload?.payment?.entity) {
+    const qrEntity = event.payload.qr_code.entity;
+    const payEntity = event.payload.payment.entity;
+    if (!qrEntity.id || !payEntity.id) {
+      return { ignored: true };
+    }
+    const txRow = await resolveTransactionForQrWebhook(qrEntity.id, qrEntity.notes ?? payEntity.notes);
+    if (!txRow) {
+      return { ignored: true };
+    }
 
-      return finalizeVerifiedRazorpayTx({
-        orderId: entity.order_id,
-        paymentId: entity.id,
-        signature,
-        methodDetail: entity.method || 'Webhook Capture',
-        verificationSource: 'WEBHOOK',
-        recordedByName: 'Razorpay Webhook',
+    const expectedPaise = Math.round(Number(txRow.amount) * 100);
+    const currencyValid = !payEntity.currency || payEntity.currency === 'INR';
+    if (!currencyValid || typeof payEntity.amount !== 'number' || payEntity.amount !== expectedPaise) {
+      await markRazorpayOrderFailed({
+        orderId: txRow.gatewayOrderId,
+        paymentId: payEntity.id,
+        reason: 'Webhook QR payment amount or currency mismatch against server order amount',
         rawPayload: event as unknown as Prisma.InputJsonValue,
         ipAddress,
       });
+      return { mismatch: true };
     }
+
+    if (payEntity.status && payEntity.status !== 'captured') {
+      return { ignored: true };
+    }
+
+    return finalizeVerifiedRazorpayTx({
+      orderId: txRow.gatewayOrderId,
+      paymentId: payEntity.id,
+      signature,
+      methodDetail: payEntity.method ? `${payEntity.method} QR` : 'Razorpay UPI QR',
+      verificationSource: 'WEBHOOK',
+      recordedByName: 'Razorpay QR Webhook',
+      rawPayload: event as unknown as Prisma.InputJsonValue,
+      ipAddress,
+    });
+  } else if (event.event === 'payment.captured' && event.payload?.payment?.entity) {
+    const entity = event.payload.payment.entity;
+    if (!entity.id) {
+      return { ignored: true };
+    }
+
+    let txRow: { gatewayOrderId: string; amount: unknown; rawPayload: unknown } | null = null;
+    if (entity.order_id) {
+      txRow = await prisma.paymentTransaction.findUnique({
+        where: { gatewayOrderId: entity.order_id },
+        select: { gatewayOrderId: true, amount: true, rawPayload: true },
+      });
+    } else {
+      const qrIdFromEvent =
+        event.payload.qr_code?.entity?.id ||
+        (typeof entity.notes?.qrCodeId === 'string' ? entity.notes.qrCodeId : null);
+      txRow = await resolveTransactionForQrWebhook(qrIdFromEvent, entity.notes);
+    }
+
+    if (!txRow) return { ignored: true };
+    const expectedPaise = Math.round(Number(txRow.amount) * 100);
+    const currencyValid = !entity.currency || entity.currency === 'INR';
+    if (!currencyValid || typeof entity.amount !== 'number' || entity.amount !== expectedPaise) {
+      await markRazorpayOrderFailed({
+        orderId: txRow.gatewayOrderId,
+        paymentId: entity.id,
+        reason: 'Webhook payment amount or currency mismatch against server order amount',
+        rawPayload: event as unknown as Prisma.InputJsonValue,
+        ipAddress,
+      });
+      return { mismatch: true };
+    }
+
+    return finalizeVerifiedRazorpayTx({
+      orderId: txRow.gatewayOrderId,
+      paymentId: entity.id,
+      signature,
+      methodDetail: entity.method || 'Webhook Capture',
+      verificationSource: 'WEBHOOK',
+      recordedByName: 'Razorpay Webhook',
+      rawPayload: event as unknown as Prisma.InputJsonValue,
+      ipAddress,
+    });
   } else if (event.event === 'order.paid' && event.payload?.order?.entity) {
     const orderEntity = event.payload.order.entity;
     const paymentEntity = event.payload.payment?.entity;
@@ -900,8 +1022,23 @@ export async function processRazorpayWebhookEvent(
       });
       if (!txRow) return { ignored: true };
       const expectedPaise = Math.round(Number(txRow.amount) * 100);
-      if (orderEntity.amount_paid !== undefined && orderEntity.amount_paid < expectedPaise) {
-        return { ignored: true };
+      const orderCurrencyValid = !orderEntity.currency || orderEntity.currency === 'INR';
+      const paymentAmountMismatch =
+        paymentEntity?.amount !== undefined && paymentEntity.amount !== expectedPaise;
+      if (
+        !orderCurrencyValid ||
+        typeof orderEntity.amount_paid !== 'number' ||
+        orderEntity.amount_paid < expectedPaise ||
+        paymentAmountMismatch
+      ) {
+        await markRazorpayOrderFailed({
+          orderId: orderEntity.id,
+          paymentId: paymentEntity?.id,
+          reason: 'Webhook order.paid amount or currency mismatch against server order amount',
+          rawPayload: event as unknown as Prisma.InputJsonValue,
+          ipAddress,
+        });
+        return { mismatch: true };
       }
       const payId = paymentEntity?.id || txRow.gatewayPaymentId || `pay_order_${orderEntity.id}`;
       return finalizeVerifiedRazorpayTx({
@@ -917,9 +1054,17 @@ export async function processRazorpayWebhookEvent(
     }
   } else if (event.event === 'payment.failed' && event.payload?.payment?.entity) {
     const entity = event.payload.payment.entity;
-    if (entity.order_id) {
+    let targetOrderId = entity.order_id || null;
+    if (!targetOrderId) {
+      const qrIdFromEvent =
+        event.payload.qr_code?.entity?.id ||
+        (typeof entity.notes?.qrCodeId === 'string' ? entity.notes.qrCodeId : null);
+      const qrTx = await resolveTransactionForQrWebhook(qrIdFromEvent, entity.notes);
+      targetOrderId = qrTx?.gatewayOrderId ?? null;
+    }
+    if (targetOrderId) {
       return markRazorpayOrderFailed({
-        orderId: entity.order_id,
+        orderId: targetOrderId,
         paymentId: entity.id,
         reason: entity.error_description || entity.error_reason || 'Payment failed at gateway',
         rawPayload: event as unknown as Prisma.InputJsonValue,
@@ -1107,18 +1252,30 @@ router.post(
 );
 
 router.post('/razorpay/webhook', async (req, res) => {
-  const sig = req.headers['x-razorpay-signature'] as string | undefined;
-  const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody || JSON.stringify(req.body);
+  if (!isRazorpayWebhookSecretConfigured()) {
+    res.status(503).json({ error: 'Razorpay webhook secret is not configured' });
+    return;
+  }
 
-  if (!sig || !verifyRazorpayWebhookSignature(rawBody, sig)) {
+  const sig = req.headers['x-razorpay-signature'] as string | undefined;
+  const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
+
+  if (!rawBody || !Buffer.isBuffer(rawBody) || !sig || !verifyRazorpayWebhookSignature(rawBody, sig)) {
     res.status(400).json({ error: 'Invalid Razorpay webhook signature' });
     return;
   }
 
-  const event = req.body as RazorpayWebhookEventPayload;
-  await processRazorpayWebhookEvent(event, sig, req.ip);
-
-  res.json({ status: 'ok' });
+  try {
+    const event = req.body as RazorpayWebhookEventPayload;
+    await processRazorpayWebhookEvent(event, sig, req.ip);
+    res.json({ status: 'ok' });
+  } catch (err) {
+    if (err instanceof PaymentWorkflowError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    throw err;
+  }
 });
 
 export default router;

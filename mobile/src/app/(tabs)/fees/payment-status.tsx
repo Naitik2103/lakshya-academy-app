@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
+import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Alert, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { ApiError, apiRequest } from '@/api/client';
+import { API_BASE_URL, ApiError, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { LakshyaLogo } from '@/components/ui/LakshyaLogo';
@@ -12,17 +14,21 @@ import { LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { PaymentRecordStatus, ReceiptItem } from '@/types/api';
-import { formatINR } from '@/utils/format';
+import { formatDateTime, formatINR } from '@/utils/format';
 
 interface OrderStatusResponse {
   orderId: string;
   paymentId: string | null;
   amount: number;
   status: PaymentRecordStatus;
+  isExpired?: boolean;
   methodDetail: string | null;
   failureReason: string | null;
   verifiedAt: string | null;
   cancelledAt: string | null;
+  qrCodeId?: string | null;
+  qrImageUrl?: string | null;
+  qrExpiresAt?: string | null;
   gatewayMode: 'razorpay_api' | 'sandbox_simulation';
   mode: 'test' | 'live';
   student: {
@@ -51,19 +57,35 @@ export default function PaymentStatusScreen() {
     mode?: string;
     gatewayMode?: string;
     preferredMethod?: string;
+    qrImageUrl?: string;
+    qrExpiresAt?: string;
+    hostedCheckoutUrl?: string;
     qrDataUrl?: string;
     simPaymentId?: string;
     simSignature?: string;
     error?: string;
   }>();
   const queryClient = useQueryClient();
+  const invalidatedOrderRef = useRef<string | null>(null);
 
   const statusQuery = useQuery({
     queryKey: ['razorpay-order-status', params.orderId],
-    queryFn: () => apiRequest<OrderStatusResponse>(`/api/payments/razorpay/order/${params.orderId}/status`),
+    queryFn: () =>
+      apiRequest<OrderStatusResponse>(`/api/payments/razorpay/order/${params.orderId}/status`),
     enabled: Boolean(params.orderId),
-    refetchInterval: (q) => (q.state.data?.status === 'PENDING_VERIFICATION' ? 2000 : false),
+    refetchInterval: (q) => (q.state.data?.status === 'PENDING_VERIFICATION' ? 2500 : false),
   });
+
+  useEffect(() => {
+    if (
+      statusQuery.data?.status === 'VERIFIED' &&
+      params.orderId &&
+      invalidatedOrderRef.current !== params.orderId
+    ) {
+      invalidatedOrderRef.current = params.orderId;
+      void queryClient.invalidateQueries();
+    }
+  }, [statusQuery.data?.status, params.orderId, queryClient]);
 
   const testVerifyMutation = useMutation({
     mutationFn: () =>
@@ -76,12 +98,15 @@ export default function PaymentStatusScreen() {
           methodDetail: params.preferredMethod || 'UPI (Razorpay Test)',
         }),
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries();
-      void statusQuery.refetch();
+    onSuccess: async () => {
+      await queryClient.invalidateQueries();
+      await statusQuery.refetch();
     },
     onError: (err) => {
-      Alert.alert('Verification Failed', err instanceof ApiError ? err.message : 'Unable to verify signature');
+      Alert.alert(
+        'Verification Failed',
+        err instanceof ApiError ? err.message : 'Unable to verify signature'
+      );
     },
   });
 
@@ -99,13 +124,14 @@ export default function PaymentStatusScreen() {
           }),
         }
       ),
-    onSuccess: (res, scenario) => {
-      void queryClient.invalidateQueries();
-      void statusQuery.refetch();
+    onSuccess: async (res, scenario) => {
+      await queryClient.invalidateQueries();
+      await statusQuery.refetch();
       if (scenario === 'delayed_webhook') {
         Alert.alert(
           'Delayed Webhook Scheduled',
-          res.message || 'Signed payment.captured webhook will arrive in ~3.5s. Screen polls automatically.'
+          res.message ||
+            'Signed payment.captured webhook will arrive in ~3.5s. Screen polls automatically.'
         );
       } else if (scenario === 'duplicate_callback') {
         Alert.alert(
@@ -117,7 +143,10 @@ export default function PaymentStatusScreen() {
       }
     },
     onError: (err) => {
-      Alert.alert('Simulation Error', err instanceof ApiError ? err.message : 'Unable to simulate scenario');
+      Alert.alert(
+        'Simulation Error',
+        err instanceof ApiError ? err.message : 'Unable to simulate scenario'
+      );
     },
   });
 
@@ -130,9 +159,9 @@ export default function PaymentStatusScreen() {
           reason: 'User cancelled Razorpay checkout',
         }),
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries();
-      void statusQuery.refetch();
+    onSuccess: async () => {
+      await queryClient.invalidateQueries();
+      await statusQuery.refetch();
     },
   });
 
@@ -150,10 +179,22 @@ export default function PaymentStatusScreen() {
     data?.status ?? (params.error ? 'FAILED' : 'PENDING_VERIFICATION');
 
   const isSuccess = status === 'VERIFIED';
+  const isExpired =
+    Boolean(data?.isExpired) ||
+    (status === 'FAILED' && Boolean(data?.failureReason?.toLowerCase().includes('expired')));
   const isFailed = status === 'FAILED';
   const isCancelled = status === 'CANCELLED';
   const isPending = status === 'PENDING_VERIFICATION';
-  const isSandboxTest = (data?.gatewayMode || params.gatewayMode) === 'sandbox_simulation' && (data?.mode || params.mode) === 'test';
+  const resolvedGatewayMode = data?.gatewayMode || params.gatewayMode;
+  const resolvedMode = data?.mode || params.mode;
+  const liveQrImageUrl = data?.qrImageUrl || params.qrImageUrl || '';
+  const liveQrExpiresAt = data?.qrExpiresAt || params.qrExpiresAt || '';
+  const isSandboxTest =
+    resolvedGatewayMode === 'sandbox_simulation' &&
+    resolvedMode === 'test' &&
+    Boolean(params.simPaymentId);
+
+  const badgeLabel = isExpired ? 'EXPIRED' : status;
 
   return (
     <View style={styles.screen}>
@@ -165,11 +206,12 @@ export default function PaymentStatusScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.studentName}>{data?.student.fullName || 'Student'}</Text>
               <Text style={styles.studentMeta}>
-                {data?.student.studentCode || ''} {data?.student.batchName ? `• ${data.student.batchName}` : ''}{' '}
+                {data?.student.studentCode || ''}{' '}
+                {data?.student.batchName ? `• ${data.student.batchName}` : ''}{' '}
                 {data?.student.academicYear ? `• AY ${data.student.academicYear}` : ''}
               </Text>
             </View>
-            <StatusBadge label={status} />
+            <StatusBadge label={badgeLabel} />
           </View>
 
           <View style={styles.centerHead}>
@@ -191,6 +233,8 @@ export default function PaymentStatusScreen() {
                 name={
                   isSuccess
                     ? 'checkmark-circle'
+                    : isExpired
+                    ? 'hourglass-outline'
                     : isFailed
                     ? 'close-circle'
                     : isCancelled
@@ -215,10 +259,17 @@ export default function PaymentStatusScreen() {
             <Text style={styles.desc}>
               {isSuccess
                 ? `Payment verified on backend (${data?.paymentId || 'captured'}). Official receipt issued and fee balance updated.`
+                : isExpired
+                ? data?.failureReason ||
+                  'This UPI QR code expired before payment was completed. Please start a fresh payment.'
                 : isFailed
-                ? data?.failureReason || params.error || 'Payment failed at gateway. No receipt generated and fee balance is unchanged.'
+                ? data?.failureReason ||
+                  params.error ||
+                  'Payment failed at gateway. No receipt generated and fee balance is unchanged.'
                 : isCancelled
                 ? 'Checkout was cancelled before payment completion. No amount was deducted and no receipt was generated.'
+                : liveQrImageUrl
+                ? 'Scan the official Razorpay UPI QR below using any UPI app. Verification updates automatically once paid.'
                 : 'Awaiting Razorpay payment confirmation or webhook capture. Receipts are never generated until backend verification succeeds.'}
             </Text>
           </View>
@@ -257,29 +308,67 @@ export default function PaymentStatusScreen() {
 
           {isPending ? (
             <View style={{ gap: 10, marginTop: 16 }}>
+              {resolvedGatewayMode === 'razorpay_api' && liveQrImageUrl ? (
+                <View style={styles.qrCard}>
+                  <Text style={styles.qrTitle}>Official Razorpay Dynamic UPI QR</Text>
+                  <Image
+                    source={{ uri: liveQrImageUrl }}
+                    style={styles.qrImg}
+                    resizeMode="contain"
+                  />
+                  <Text style={styles.qrCaption}>
+                    {liveQrExpiresAt
+                      ? `Valid until ${formatDateTime(liveQrExpiresAt)}`
+                      : 'Scan with GPay, PhonePe, Paytm or BHIM'}
+                  </Text>
+                  <Button
+                    title="Open QR Code in Browser"
+                    variant="secondary"
+                    compact
+                    onPress={() => void WebBrowser.openBrowserAsync(liveQrImageUrl)}
+                    style={{ marginTop: 10, alignSelf: 'stretch' }}
+                  />
+                </View>
+              ) : null}
+
+              {resolvedGatewayMode === 'razorpay_api' && params.hostedCheckoutUrl ? (
+                <Button
+                  title="Pay via Razorpay Checkout Instead"
+                  variant="accent"
+                  onPress={() => {
+                    const returnUrl = Linking.createURL('/(tabs)/fees/payment-status');
+                    const fullUrl = `${API_BASE_URL}${params.hostedCheckoutUrl}&returnUrl=${encodeURIComponent(returnUrl)}`;
+                    void WebBrowser.openAuthSessionAsync(fullUrl, returnUrl).finally(() => {
+                      void statusQuery.refetch();
+                    });
+                  }}
+                />
+              ) : null}
+
               <Button
                 title="Check & Recover Payment Status"
                 variant="secondary"
+                loading={statusQuery.isRefetching}
+                disabled={statusQuery.isRefetching}
                 onPress={() => void statusQuery.refetch()}
+              />
+
+              <Button
+                title="Cancel Payment"
+                variant="ghost"
+                loading={cancelMutation.isPending}
+                disabled={cancelMutation.isPending}
+                onPress={() => cancelMutation.mutate()}
               />
 
               {isSandboxTest ? (
                 <View style={styles.testBox}>
                   <Text style={styles.testLabel}>
-                    Razorpay Test Mode Checkout ({params.preferredMethod || 'UPI'})
+                    Local Dev Sandbox Checkout ({params.preferredMethod || 'UPI'})
                   </Text>
                   <Text style={styles.testSub}>
-                    Uses real backend HMAC signature & webhook verification on local test order {params.orderId}.
+                    Local test order {params.orderId} (non-production only).
                   </Text>
-
-                  {params.qrDataUrl ? (
-                    <View style={styles.qrCard}>
-                      <Image source={{ uri: params.qrDataUrl }} style={styles.qrImg} />
-                      <Text style={styles.qrCaption}>
-                        Test UPI QR • VPA: lakshyaacademy@okicici
-                      </Text>
-                    </View>
-                  ) : null}
 
                   <View style={{ gap: 8, marginTop: 10 }}>
                     {params.simPaymentId && params.simSignature ? (
@@ -303,24 +392,13 @@ export default function PaymentStatusScreen() {
                       loading={simScenarioMutation.isPending}
                       onPress={() => simScenarioMutation.mutate('duplicate_callback')}
                     />
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      <Button
-                        title="Simulate Fail"
-                        variant="danger"
-                        compact
-                        loading={simScenarioMutation.isPending}
-                        onPress={() => simScenarioMutation.mutate('fail')}
-                        style={{ flex: 1 }}
-                      />
-                      <Button
-                        title="Cancel Checkout"
-                        variant="secondary"
-                        compact
-                        loading={cancelMutation.isPending}
-                        onPress={() => cancelMutation.mutate()}
-                        style={{ flex: 1 }}
-                      />
-                    </View>
+                    <Button
+                      title="Simulate Fail"
+                      variant="danger"
+                      compact
+                      loading={simScenarioMutation.isPending}
+                      onPress={() => simScenarioMutation.mutate('fail')}
+                    />
                   </View>
                 </View>
               ) : null}
@@ -397,10 +475,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
-    padding: 12,
-    marginTop: 10,
+    borderColor: colors.primaryBorder,
+    padding: 14,
   },
-  qrImg: { width: 170, height: 170 },
-  qrCaption: { fontSize: 11.5, fontWeight: '600', color: colors.slateMuted, marginTop: 6 },
+  qrTitle: { fontSize: 13.5, fontWeight: '700', color: colors.primaryDark, marginBottom: 8 },
+  qrImg: { width: 210, height: 210 },
+  qrCaption: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: colors.slateMuted,
+    marginTop: 8,
+    textAlign: 'center',
+  },
 });

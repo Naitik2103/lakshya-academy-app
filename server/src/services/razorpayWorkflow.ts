@@ -13,10 +13,12 @@ import { recalculateAssignmentTx, roundMoney } from './feeCalculator.js';
 import { notifyStudentAndParents } from './notificationService.js';
 import { ensureActivePaymentLinkForAssignment } from './paymentLinkService.js';
 import {
+  closeRazorpayQrCodeBestEffort,
   createRazorpayOrder,
   generateQrDataUrl,
   generateRazorpaySignature,
   getRazorpayRuntimeInfo,
+  RazorpayConfigurationError,
   recoverOrderPaymentsFromGateway,
   verifyRazorpayPaymentAtGateway,
   verifyRazorpaySignature,
@@ -34,6 +36,50 @@ export class PaymentWorkflowError extends Error {
     this.statusCode = statusCode;
     this.code = code;
   }
+}
+
+export function razorpayQrMarkerId(qrCodeId: string): string {
+  return `rzp_qr_${qrCodeId}`;
+}
+
+export function extractQrMetadataFromRawPayload(rawPayload: unknown): {
+  qrCodeId: string | null;
+  qrImageUrl: string | null;
+  qrExpiresAt: string | null;
+} {
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+    return { qrCodeId: null, qrImageUrl: null, qrExpiresAt: null };
+  }
+  const obj = rawPayload as Record<string, unknown>;
+  return {
+    qrCodeId: typeof obj.qrCodeId === 'string' && obj.qrCodeId ? obj.qrCodeId : null,
+    qrImageUrl: typeof obj.qrImageUrl === 'string' && obj.qrImageUrl ? obj.qrImageUrl : null,
+    qrExpiresAt: typeof obj.qrExpiresAt === 'string' && obj.qrExpiresAt ? obj.qrExpiresAt : null,
+  };
+}
+
+export async function resolveGatewayOrderIdByQrCodeId(qrCodeId: string): Promise<{
+  gatewayOrderId: string;
+  studentId?: string;
+  feeAssignmentId?: string;
+  amountPaise?: number;
+} | null> {
+  if (!qrCodeId) return null;
+  const marker = await prisma.activityLog.findUnique({
+    where: { id: razorpayQrMarkerId(qrCodeId) },
+    select: { entityId: true, metadata: true },
+  });
+  if (!marker?.entityId) return null;
+  const meta =
+    marker.metadata && typeof marker.metadata === 'object' && !Array.isArray(marker.metadata)
+      ? (marker.metadata as Record<string, unknown>)
+      : {};
+  return {
+    gatewayOrderId: marker.entityId,
+    studentId: typeof meta.studentId === 'string' ? meta.studentId : undefined,
+    feeAssignmentId: typeof meta.feeAssignmentId === 'string' ? meta.feeAssignmentId : undefined,
+    amountPaise: typeof meta.amountPaise === 'number' ? meta.amountPaise : undefined,
+  };
 }
 
 export async function createServerRazorpayOrder(params: {
@@ -66,9 +112,18 @@ export async function createServerRazorpayOrder(params: {
         existing.status === PaymentRecordStatus.PENDING_VERIFICATION ||
         existing.status === PaymentRecordStatus.VERIFIED
       ) {
-        const runtime = getRazorpayRuntimeInfo();
+        let runtime;
+        try {
+          runtime = getRazorpayRuntimeInfo();
+        } catch (err) {
+          if (err instanceof RazorpayConfigurationError) {
+            throw new PaymentWorkflowError(503, err.code, err.message);
+          }
+          throw err;
+        }
         const amountInr = Number(existing.amount);
         const amountPaise = Math.round(amountInr * 100);
+        const qrMeta = extractQrMetadataFromRawPayload(existing.rawPayload);
         const qrPayload =
           runtime.gatewayMode === 'sandbox_simulation'
             ? `upi://pay?pa=lakshyaacademy@okicici&pn=Lakshya%20Academy&tr=${existing.gatewayOrderId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}&am=${amountInr.toFixed(2)}&cu=INR`
@@ -88,6 +143,10 @@ export async function createServerRazorpayOrder(params: {
           status: existing.status,
           qrPayload,
           qrDataUrl,
+          qrCodeId: qrMeta.qrCodeId,
+          qrImageUrl: qrMeta.qrImageUrl,
+          qrExpiresAt: qrMeta.qrExpiresAt,
+          qrFallbackToCheckout: false,
           receipt: existing.feePayment?.receipt ?? null,
           studentName: existing.student.fullName,
           studentCode: existing.student.studentCode,
@@ -156,32 +215,86 @@ export async function createServerRazorpayOrder(params: {
     authoritativeAmountInr = reqAmt;
   }
 
-  const order = await createRazorpayOrder({
-    amountInr: authoritativeAmountInr,
-    receiptRef: `rcpt_${assignment.student.studentCode}_${Date.now()}`,
-    studentCode: assignment.student.studentCode,
-    notes: {
-      studentId: assignment.studentId,
+  let order;
+  try {
+    order = await createRazorpayOrder({
+      amountInr: authoritativeAmountInr,
+      receiptRef: `rcpt_${assignment.student.studentCode}_${Date.now()}`,
       studentCode: assignment.student.studentCode,
-      feeAssignmentId: assignment.id,
-      ...(params.paymentLinkId ? { paymentLinkId: params.paymentLinkId } : {}),
-    },
-  });
+      preferredMethod: params.preferredMethod,
+      description: `${assignment.title} (${assignment.student.studentCode})`,
+      notes: {
+        studentId: assignment.studentId,
+        studentCode: assignment.student.studentCode,
+        feeAssignmentId: assignment.id,
+        ...(params.paymentLinkId ? { paymentLinkId: params.paymentLinkId } : {}),
+      },
+    });
+  } catch (err) {
+    if (err instanceof RazorpayConfigurationError) {
+      throw new PaymentWorkflowError(503, err.code, err.message);
+    }
+    throw err;
+  }
 
-  const txRecord = await prisma.paymentTransaction.create({
-    data: {
-      studentId: assignment.studentId,
-      feeAssignmentId: assignment.id,
-      branchId: assignment.student.branchId,
-      initiatedByUserId: params.initiatedByUserId ?? null,
-      gateway: 'RAZORPAY',
-      gatewayOrderId: order.orderId,
-      idempotencyKey: params.idempotencyKey ?? null,
-      amount: authoritativeAmountInr,
-      currency: order.currency,
-      status: PaymentRecordStatus.PENDING_VERIFICATION,
-      methodDetail: params.preferredMethod || 'Razorpay Checkout',
-    },
+  const qrRawMetadata =
+    order.qrCodeId || params.paymentLinkId
+      ? {
+          ...(order.qrCodeId
+            ? {
+                qrCodeId: order.qrCodeId,
+                qrImageUrl: order.qrImageUrl ?? null,
+                qrExpiresAt: order.qrExpiresAt ?? null,
+              }
+            : {}),
+          ...(params.paymentLinkId ? { paymentLinkId: params.paymentLinkId } : {}),
+        }
+      : undefined;
+
+  const txRecord = await prisma.$transaction(async (tx) => {
+    const createdTx = await tx.paymentTransaction.create({
+      data: {
+        studentId: assignment.studentId,
+        feeAssignmentId: assignment.id,
+        branchId: assignment.student.branchId,
+        initiatedByUserId: params.initiatedByUserId ?? null,
+        gateway: 'RAZORPAY',
+        gatewayOrderId: order.orderId,
+        idempotencyKey: params.idempotencyKey ?? null,
+        amount: authoritativeAmountInr,
+        currency: order.currency,
+        status: PaymentRecordStatus.PENDING_VERIFICATION,
+        methodDetail: params.preferredMethod || 'Razorpay Checkout',
+        ...(qrRawMetadata ? { rawPayload: qrRawMetadata } : {}),
+      },
+    });
+
+    if (order.qrCodeId) {
+      await tx.activityLog.create({
+        data: {
+          id: razorpayQrMarkerId(order.qrCodeId),
+          userId: params.initiatedByUserId ?? null,
+          userName: params.initiatorName,
+          branchId: assignment.student.branchId,
+          action: 'RAZORPAY_QR_CREATED',
+          entityType: 'RazorpayQrCode',
+          entityId: order.orderId,
+          description: `Generated Razorpay dynamic UPI QR ${order.qrCodeId} for order ${order.orderId}`,
+          metadata: {
+            qrCodeId: order.qrCodeId,
+            gatewayOrderId: order.orderId,
+            studentId: assignment.studentId,
+            feeAssignmentId: assignment.id,
+            amountPaise: order.amountPaise,
+            qrImageUrl: order.qrImageUrl ?? null,
+            qrExpiresAt: order.qrExpiresAt ?? null,
+          },
+          ipAddress: params.ipAddress ?? null,
+        },
+      });
+    }
+
+    return createdTx;
   });
 
   await recordAuditLog({
@@ -194,6 +307,7 @@ export async function createServerRazorpayOrder(params: {
     description: `Created Razorpay order ${order.orderId} for INR ${authoritativeAmountInr} (${assignment.student.studentCode})`,
     metadata: {
       orderId: order.orderId,
+      qrCodeId: order.qrCodeId ?? null,
       amount: authoritativeAmountInr,
       gatewayMode: order.gatewayMode,
       paymentOption: params.paymentOption || (authoritativeAmountInr < authoritativeRemaining ? 'PARTIAL' : 'FULL'),
@@ -227,6 +341,10 @@ export async function createServerRazorpayOrder(params: {
     status: txRecord.status,
     qrPayload: order.qrPayload ?? null,
     qrDataUrl: order.qrDataUrl ?? null,
+    qrCodeId: order.qrCodeId ?? null,
+    qrImageUrl: order.qrImageUrl ?? null,
+    qrExpiresAt: order.qrExpiresAt ?? null,
+    qrFallbackToCheckout: Boolean(order.qrFallbackToCheckout),
     studentName: assignment.student.fullName,
     studentCode: assignment.student.studentCode,
     studentEmail: assignment.student.email,
@@ -377,9 +495,17 @@ export async function finalizeVerifiedRazorpayTx(params: {
         },
       });
 
-      if (params.paymentLinkId && Number(updatedAssignment.remainingAmount) <= 0) {
+      const rawMetaObj =
+        gatewayTx.rawPayload && typeof gatewayTx.rawPayload === 'object' && !Array.isArray(gatewayTx.rawPayload)
+          ? (gatewayTx.rawPayload as Record<string, unknown>)
+          : {};
+      const resolvedPaymentLinkId =
+        params.paymentLinkId ||
+        (typeof rawMetaObj.paymentLinkId === 'string' ? rawMetaObj.paymentLinkId : undefined);
+
+      if (resolvedPaymentLinkId && Number(updatedAssignment.remainingAmount) <= 0) {
         await tx.paymentLink.updateMany({
-          where: { id: params.paymentLinkId, status: PaymentLinkStatus.ACTIVE },
+          where: { id: resolvedPaymentLinkId, status: PaymentLinkStatus.ACTIVE },
           data: { status: PaymentLinkStatus.USED, usedAt: paymentDate },
         });
       }
@@ -655,7 +781,7 @@ export async function markRazorpayOrderCancelled(params: {
   userName?: string;
   ipAddress?: string;
 }) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM payment_transactions WHERE "gatewayOrderId" = ${params.orderId} FOR UPDATE`;
     const gatewayTx = await tx.paymentTransaction.findUnique({
       where: { gatewayOrderId: params.orderId },
@@ -699,6 +825,15 @@ export async function markRazorpayOrderCancelled(params: {
 
     return { alreadyVerified: false, transaction: updated };
   });
+
+  if (!result.alreadyVerified && result.transaction.status === PaymentRecordStatus.CANCELLED) {
+    const qrMeta = extractQrMetadataFromRawPayload(result.transaction.rawPayload);
+    if (qrMeta.qrCodeId) {
+      await closeRazorpayQrCodeBestEffort(qrMeta.qrCodeId);
+    }
+  }
+
+  return result;
 }
 
 export async function getAndSyncOrderStatus(orderId: string) {
@@ -718,12 +853,24 @@ export async function getAndSyncOrderStatus(orderId: string) {
     throw new PaymentWorkflowError(404, 'ORDER_NOT_FOUND', 'Payment order not found');
   }
 
+  const qrMeta = extractQrMetadataFromRawPayload(txRecord.rawPayload);
+
   // Recover interrupted/delayed payments from Razorpay API when keys are live/real test API
   if (txRecord.status === PaymentRecordStatus.PENDING_VERIFICATION) {
-    const recovery = await recoverOrderPaymentsFromGateway({
-      orderId,
-      expectedAmountPaise: Math.round(Number(txRecord.amount) * 100),
-    });
+    let recovery;
+    try {
+      recovery = await recoverOrderPaymentsFromGateway({
+        orderId,
+        expectedAmountPaise: Math.round(Number(txRecord.amount) * 100),
+        qrCodeId: qrMeta.qrCodeId,
+      });
+    } catch (err) {
+      if (err instanceof RazorpayConfigurationError) {
+        throw new PaymentWorkflowError(503, err.code, err.message);
+      }
+      throw err;
+    }
+
     if (recovery.status === 'captured' && recovery.paymentId) {
       await finalizeVerifiedRazorpayTx({
         orderId,
@@ -740,13 +887,32 @@ export async function getAndSyncOrderStatus(orderId: string) {
           feePayment: { include: { receipt: true } },
         },
       }))!;
-    } else if (recovery.status === 'failed') {
+    } else if (recovery.status === 'failed' || recovery.status === 'expired') {
       await markRazorpayOrderFailed({
         orderId,
         paymentId: recovery.paymentId,
         reason: recovery.failureReason,
         rawPayload: recovery.rawPayload as Prisma.InputJsonValue | undefined,
       });
+      txRecord = (await prisma.paymentTransaction.findUnique({
+        where: { gatewayOrderId: orderId },
+        include: {
+          student: { include: { batch: true, course: true, academicYear: true } },
+          feePayment: { include: { receipt: true } },
+        },
+      }))!;
+    } else if (
+      qrMeta.qrExpiresAt &&
+      Number.isFinite(Date.parse(qrMeta.qrExpiresAt)) &&
+      Date.parse(qrMeta.qrExpiresAt) <= Date.now()
+    ) {
+      await markRazorpayOrderFailed({
+        orderId,
+        reason: 'Razorpay UPI QR code expired before payment completion.',
+      });
+      if (qrMeta.qrCodeId) {
+        await closeRazorpayQrCodeBestEffort(qrMeta.qrCodeId);
+      }
       txRecord = (await prisma.paymentTransaction.findUnique({
         where: { gatewayOrderId: orderId },
         include: {
@@ -761,7 +927,19 @@ export async function getAndSyncOrderStatus(orderId: string) {
     ? await prisma.studentFeeAssignment.findUnique({ where: { id: txRecord.feeAssignmentId } })
     : null;
 
-  const runtime = getRazorpayRuntimeInfo();
+  let runtime;
+  try {
+    runtime = getRazorpayRuntimeInfo();
+  } catch (err) {
+    if (err instanceof RazorpayConfigurationError) {
+      throw new PaymentWorkflowError(503, err.code, err.message);
+    }
+    throw err;
+  }
+
+  const isExpired =
+    txRecord.status === PaymentRecordStatus.FAILED &&
+    Boolean(txRecord.failureReason?.toLowerCase().includes('expired'));
 
   return {
     orderId: txRecord.gatewayOrderId,
@@ -769,11 +947,15 @@ export async function getAndSyncOrderStatus(orderId: string) {
     amount: Number(txRecord.amount),
     currency: txRecord.currency,
     status: txRecord.status,
+    isExpired,
     methodDetail: txRecord.methodDetail,
     verificationSource: txRecord.verificationSource,
     failureReason: txRecord.failureReason,
     verifiedAt: txRecord.verifiedAt,
     cancelledAt: txRecord.cancelledAt,
+    qrCodeId: qrMeta.qrCodeId,
+    qrImageUrl: qrMeta.qrImageUrl,
+    qrExpiresAt: qrMeta.qrExpiresAt,
     gatewayMode: runtime.gatewayMode,
     mode: runtime.mode,
     student: {

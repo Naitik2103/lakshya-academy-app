@@ -34,7 +34,7 @@ import {
 } from '../services/razorpayWorkflow.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
 import { createRouter } from '../utils/createRouter.js';
-import { processRazorpayWebhookEvent } from './payments.js';
+import { processRazorpayWebhookEvent, signHostedCheckoutToken } from './payments.js';
 
 const router = createRouter();
 
@@ -547,7 +547,16 @@ router.post('/public/:token/order', validateBody(linkOrderSchema), async (req, r
       ipAddress: req.ip,
     });
 
-    res.status(result.idempotentReplay ? 200 : 201).json(result);
+    const hostedCheckoutToken = signHostedCheckoutToken({
+      orderId: result.orderId,
+      userId: null,
+      studentId: link.studentId,
+    });
+
+    res.status(result.idempotentReplay ? 200 : 201).json({
+      ...result,
+      hostedCheckoutUrl: `/api/payments/razorpay/hosted-checkout/${encodeURIComponent(result.orderId)}?token=${encodeURIComponent(hostedCheckoutToken)}`,
+    });
   } catch (err) {
     if (err instanceof PaymentWorkflowError) {
       res.status(err.statusCode).json({ error: err.message, code: err.code });

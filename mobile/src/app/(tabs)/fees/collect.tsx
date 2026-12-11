@@ -32,6 +32,10 @@ import type {
   StudentDetailResponse,
 } from '@/types/api';
 import { formatINR } from '@/utils/format';
+import {
+  buildRazorpayCheckoutOptions,
+  loadNativeRazorpayCheckout,
+} from '@/utils/razorpayCheckout';
 
 type OnlineMethodChoice = 'UPI' | 'UPI_QR' | 'CARD' | 'NETBANKING';
 
@@ -156,41 +160,38 @@ export default function CollectFeeScreen() {
           return;
         }
 
-        // 1. Native Razorpay SDK Checkout (EAS Dev/Production APK builds with real Razorpay keys)
-        let RazorpayCheckout: {
-          open: (opts: Record<string, unknown>) => Promise<{
-            razorpay_payment_id: string;
-            razorpay_order_id: string;
-            razorpay_signature: string;
-          }>;
-        } | null = null;
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-require-imports
-          const mod = require('react-native-razorpay');
-          RazorpayCheckout = mod?.default ?? mod;
-        } catch {
-          RazorpayCheckout = null;
+        // 1. Dynamic Razorpay UPI QR flow when selected and issued by Razorpay QR Code API
+        if (order.gatewayMode === 'razorpay_api' && onlineChoice === 'UPI_QR' && order.qrImageUrl) {
+          setIdempotencyKey(Crypto.randomUUID());
+          router.replace({
+            pathname: '/(tabs)/fees/payment-status',
+            params: {
+              orderId: order.orderId,
+              studentId,
+              assignmentId,
+              mode: order.mode,
+              gatewayMode: order.gatewayMode,
+              preferredMethod: onlineChoice,
+              qrImageUrl: order.qrImageUrl,
+              qrExpiresAt: order.qrExpiresAt || '',
+              hostedCheckoutUrl: order.hostedCheckoutUrl || '',
+            },
+          });
+          return;
         }
 
-        if (
-          order.gatewayMode === 'razorpay_api' &&
-          RazorpayCheckout &&
-          typeof RazorpayCheckout.open === 'function'
-        ) {
-          const checkoutRes = await RazorpayCheckout.open({
-            description: `Lakshya Academy Fee (${selectedAssignment?.title || order.courseName})`,
-            currency: order.currency,
-            key: order.keyId,
-            amount: order.amountPaise,
-            name: 'Lakshya Academy',
-            order_id: order.orderId,
-            prefill: {
-              email: order.studentEmail || '',
-              contact: order.studentMobile || '',
-              name: order.studentName,
-            },
-            theme: { color: colors.primary },
-          });
+        // 2. Native Razorpay SDK Checkout (EAS Dev/Production APK builds with real Razorpay keys)
+        const RazorpayCheckout = loadNativeRazorpayCheckout();
+
+        if (order.gatewayMode === 'razorpay_api' && RazorpayCheckout) {
+          const checkoutRes = await RazorpayCheckout.open(
+            buildRazorpayCheckoutOptions({
+              order,
+              description: `Lakshya Academy Fee (${selectedAssignment?.title || order.courseName})`,
+              preferredMethod: onlineChoice,
+              themeColor: colors.primary,
+            })
+          );
 
           await apiRequest('/api/payments/razorpay/verify', {
             method: 'POST',
@@ -203,7 +204,7 @@ export default function CollectFeeScreen() {
           });
 
           setIdempotencyKey(Crypto.randomUUID());
-          void queryClient.invalidateQueries();
+          await queryClient.invalidateQueries();
           router.replace({
             pathname: '/(tabs)/fees/payment-status',
             params: { orderId: order.orderId, studentId, assignmentId },
@@ -211,19 +212,24 @@ export default function CollectFeeScreen() {
           return;
         }
 
-        // 2. Hosted Razorpay Web Checkout in Expo Go / Web when real Razorpay API keys are configured
+        // 3. Hosted Razorpay Web Checkout in Expo Go / Web when real Razorpay API keys are configured
         if (order.gatewayMode === 'razorpay_api' && order.hostedCheckoutUrl) {
           const returnUrl = Linking.createURL('/(tabs)/fees/payment-status');
           const fullUrl = `${API_BASE_URL}${order.hostedCheckoutUrl}&returnUrl=${encodeURIComponent(returnUrl)}`;
           const authRes = await WebBrowser.openAuthSessionAsync(fullUrl, returnUrl);
           if (authRes.type === 'cancel' || authRes.type === 'dismiss') {
-            await apiRequest('/api/payments/razorpay/cancel', {
-              method: 'POST',
-              body: JSON.stringify({ orderId: order.orderId, reason: 'Hosted checkout dismissed' }),
-            }).catch(() => undefined);
+            const currentStatus = await apiRequest<{ status: string }>(
+              `/api/payments/razorpay/order/${order.orderId}/status`
+            ).catch(() => null);
+            if (currentStatus?.status === 'PENDING_VERIFICATION') {
+              await apiRequest('/api/payments/razorpay/cancel', {
+                method: 'POST',
+                body: JSON.stringify({ orderId: order.orderId, reason: 'Hosted checkout dismissed' }),
+              }).catch(() => undefined);
+            }
           }
           setIdempotencyKey(Crypto.randomUUID());
-          void queryClient.invalidateQueries();
+          await queryClient.invalidateQueries();
           router.replace({
             pathname: '/(tabs)/fees/payment-status',
             params: {
@@ -233,12 +239,13 @@ export default function CollectFeeScreen() {
               gatewayMode: order.gatewayMode,
               mode: order.mode,
               preferredMethod: onlineChoice,
+              hostedCheckoutUrl: order.hostedCheckoutUrl || '',
             },
           });
           return;
         }
 
-        // 3. Test Sandbox Mode inside Expo Go: route to interactive payment-status checkout & verification view
+        // 4. Local Non-Production Sandbox Mode: route to explicit local test view
         setIdempotencyKey(Crypto.randomUUID());
         router.replace({
           pathname: '/(tabs)/fees/payment-status',
@@ -284,7 +291,10 @@ export default function CollectFeeScreen() {
     },
   });
 
+  const isSubmitting = manualMutation.isPending || razorpayMutation.isPending;
+
   const handleSubmit = () => {
+    if (isSubmitting) return;
     setErrorMsg(null);
     if (!studentId || !assignmentId) {
       setErrorMsg('Select a student and pending fee ledger.');
@@ -537,7 +547,8 @@ export default function CollectFeeScreen() {
                 ? `Pay Now ${amount ? formatINR(Number(amount)) : ''}`
                 : 'Verify & Issue Official Receipt'
             }
-            loading={manualMutation.isPending || razorpayMutation.isPending}
+            loading={isSubmitting}
+            disabled={isSubmitting}
             onPress={handleSubmit}
           />
         </EditorialCard>

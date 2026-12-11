@@ -457,6 +457,10 @@ export interface RazorpayOrderResponse {
   status: PaymentRecordStatus;
   qrPayload?: string | null;
   qrDataUrl?: string | null;
+  qrCodeId?: string | null;
+  qrImageUrl?: string | null;
+  qrExpiresAt?: string | null;
+  qrFallbackToCheckout?: boolean;
   hostedCheckoutUrl?: string;
   studentName: string;
   studentCode: string;

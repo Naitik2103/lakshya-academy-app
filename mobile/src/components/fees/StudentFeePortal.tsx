@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery } from '@tanstack/react-query';
-import { router } from 'expo-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { router, useFocusEffect } from 'expo-router';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest } from '@/api/client';
@@ -22,9 +22,19 @@ import { formatDate, formatINR, formatPaymentMethod } from '@/utils/format';
 
 export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHeader?: boolean }) {
   const insets = useSafeAreaInsets();
+  const queryClient = useQueryClient();
   const { user } = useAuthStore();
   const isParent = user?.roleType === 'PARENT';
   const [selectedChildId, setSelectedChildId] = useState<string | undefined>(undefined);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.roleType === 'STUDENT' || user?.roleType === 'PARENT') {
+        void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+        void queryClient.invalidateQueries({ queryKey: ['gateway-transactions'] });
+      }
+    }, [queryClient, user?.roleType])
+  );
 
   const studentQuery = useQuery({
     queryKey: ['dashboard', 'student'],

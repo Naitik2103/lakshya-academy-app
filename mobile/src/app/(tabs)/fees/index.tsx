@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import {
   Alert,
   FlatList,
@@ -34,6 +34,16 @@ export default function FeesScreen() {
   const { user, hasPermission, isAdmin } = useAuthStore();
   const isStudentOrParent = user?.roleType === 'STUDENT' || user?.roleType === 'PARENT';
   const [activeTab, setActiveTab] = useState<FeeTab>('dues');
+
+  useFocusEffect(
+    useCallback(() => {
+      if (user && !isStudentOrParent) {
+        void queryClient.invalidateQueries({ queryKey: ['fee-assignments'] });
+        void queryClient.invalidateQueries({ queryKey: ['payments'] });
+        void queryClient.invalidateQueries({ queryKey: ['receipts'] });
+      }
+    }, [queryClient, user, isStudentOrParent])
+  );
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 

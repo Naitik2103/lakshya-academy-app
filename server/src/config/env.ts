@@ -44,6 +44,7 @@ function parseAllowedOrigins(): string[] {
 
 const nodeEnv = process.env.NODE_ENV || 'development';
 const jwtSecret = process.env.JWT_SECRET || DEV_JWT_FALLBACK;
+const isNonProdEnv = nodeEnv !== 'production';
 
 if (nodeEnv === 'production') {
   if (!process.env.DATABASE_URL) {
@@ -64,10 +65,18 @@ export const env = {
   allowedOrigins: parseAllowedOrigins(),
   googleClientIds: parseCsvList(process.env.GOOGLE_CLIENT_IDS || process.env.GOOGLE_CLIENT_ID),
   expoAccessToken: process.env.EXPO_ACCESS_TOKEN || '',
-  razorpayKeyId: process.env.RAZORPAY_KEY_ID || 'rzp_test_lakshya_demo',
-  razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || 'lakshya_test_secret_key_2026',
-  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || 'lakshya_webhook_secret_2026',
-  razorpayMode: (process.env.RAZORPAY_MODE || 'test') as 'test' | 'live',
+  razorpayKeyId: (
+    process.env.RAZORPAY_KEY_ID || (isNonProdEnv ? 'rzp_test_lakshya_demo' : '')
+  ).trim(),
+  razorpayKeySecret: (
+    process.env.RAZORPAY_KEY_SECRET || (isNonProdEnv ? 'lakshya_test_secret_key_2026' : '')
+  ).trim(),
+  razorpayWebhookSecret: (
+    process.env.RAZORPAY_WEBHOOK_SECRET || (isNonProdEnv ? 'lakshya_webhook_secret_2026' : '')
+  ).trim(),
+  razorpayMode: (process.env.RAZORPAY_MODE || 'test').trim().toLowerCase() as 'test' | 'live',
+  razorpayAllowSandbox:
+    isNonProdEnv && (process.env.RAZORPAY_ALLOW_SANDBOX || 'true').trim().toLowerCase() === 'true',
   msg91AuthKey: (process.env.MSG91_AUTH_KEY || '').trim(),
   msg91WidgetId: (process.env.MSG91_WIDGET_ID || '').trim(),
   msg91VerifyUrl: (

@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery } from '@tanstack/react-query';
-import { router } from 'expo-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { router, useFocusEffect } from 'expo-router';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest } from '@/api/client';
@@ -23,9 +23,18 @@ import { formatDate, formatINR, formatPaymentMethod, formatShortINR } from '@/ut
 
 export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
+  const queryClient = useQueryClient();
   const { user, hasPermission } = useAuthStore();
   const isStudentOrParent = user?.roleType === 'STUDENT' || user?.roleType === 'PARENT';
   const isTeacher = user?.roleType === 'TEACHER';
+
+  useFocusEffect(
+    useCallback(() => {
+      if (user) {
+        void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      }
+    }, [queryClient, user])
+  );
 
   const { data, isLoading, isError, error, refetch, isRefetching } = useQuery({
     queryKey: ['dashboard', 'admin'],
