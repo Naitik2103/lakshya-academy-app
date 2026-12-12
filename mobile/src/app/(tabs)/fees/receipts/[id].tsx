@@ -401,12 +401,14 @@ export default function ReceiptDetailScreen() {
 
           <View style={styles.signArea}>
             <View style={styles.sigBlock}>
-              <Image
-                source={FOUNDER_SIGNATURE}
-                style={styles.sigImage}
-                resizeMode="contain"
-                accessibilityLabel="Signature of Jignesh Chaudhari, Founder, Lakshya Academy"
-              />
+              <View style={styles.sigImageBox}>
+                <Image
+                  source={FOUNDER_SIGNATURE}
+                  style={styles.sigImage}
+                  resizeMode="contain"
+                  accessibilityLabel="Signature of Jignesh Chaudhari, Founder, Lakshya Academy"
+                />
+              </View>
               <View style={styles.sigLine} />
               <Text style={styles.sigLabel}>Jignesh Chaudhari</Text>
               <Text style={styles.sigSubLabel}>Founder, Lakshya Academy</Text>
@@ -598,10 +600,37 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.surfaceAlt,
     alignItems: 'flex-end',
+    width: '100%',
   },
-  sigBlock: { alignItems: 'center', minWidth: 158, maxWidth: '82%' },
-  sigImage: { width: 144, aspectRatio: 937 / 209, marginBottom: 4 },
-  sigLine: { width: 156, height: 1, backgroundColor: colors.borderStrong, marginBottom: 6 },
+  sigBlock: {
+    alignItems: 'center',
+    width: '100%',
+    maxWidth: 176,
+    overflow: 'hidden',
+  },
+  sigImageBox: {
+    width: '100%',
+    maxWidth: 164,
+    height: 44,
+    maxHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    overflow: 'hidden',
+    marginBottom: 4,
+  },
+  sigImage: {
+    width: 156,
+    height: 36,
+    maxWidth: '100%',
+    maxHeight: 44,
+  },
+  sigLine: {
+    width: '100%',
+    maxWidth: 164,
+    height: 1,
+    backgroundColor: colors.borderStrong,
+    marginBottom: 6,
+  },
   sigLabel: { fontSize: 12.5, fontWeight: '700', color: colors.ink, textAlign: 'center' },
   sigSubLabel: { fontSize: 10.5, color: colors.slateMuted, marginTop: 2, textAlign: 'center' },
   qrRow: {
