@@ -37,9 +37,16 @@ export default function LoginScreen() {
   const setSession = useAuthStore((s) => s.setSession);
   const [showPassword, setShowPassword] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
+  const isVeryShortHeight = height < 540;
   const isCompactHeight = height < 700;
-  const logoSize = isCompactHeight ? 112 : Math.min(138, Math.round(width * 0.34));
+  const isNarrowWidth = width < 360;
+  const logoSize = isVeryShortHeight
+    ? 86
+    : isCompactHeight
+    ? 108
+    : Math.min(132, Math.round(width * 0.32));
 
   const {
     control,
@@ -59,6 +66,8 @@ export default function LoginScreen() {
   };
 
   const onSubmit = async (values: LoginFormValues) => {
+    if (submitting) return;
+    setSubmitting(true);
     try {
       setServerError(null);
       const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
@@ -78,6 +87,8 @@ export default function LoginScreen() {
       } else {
         setServerError(`Cannot reach server (${API_BASE_URL}). Verify backend is running.`);
       }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -89,23 +100,36 @@ export default function LoginScreen() {
       <ScrollView
         contentContainerStyle={[
           styles.scroll,
+          isNarrowWidth && styles.scrollNarrow,
           {
-            paddingTop: Math.max(insets.top, 16) + (isCompactHeight ? 8 : 16),
-            paddingBottom: Math.max(insets.bottom, 16) + 12,
+            paddingTop: Math.max(insets.top, 16) + (isCompactHeight ? 8 : 20),
+            paddingBottom: Math.max(insets.bottom, 16) + 16,
           },
         ]}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.inner}>
-          <View style={[styles.surfaceCard, isCompactHeight && styles.surfaceCardCompact]}>
-            {/* Top Branding Section */}
+          <View
+            style={[
+              styles.surfaceCard,
+              isCompactHeight && styles.surfaceCardCompact,
+              isNarrowWidth && styles.surfaceCardNarrow,
+            ]}
+          >
+            {/* Top Branding Section — Official Lakshya Academy Logo */}
             <View style={styles.brandSection}>
               <View style={styles.logoFrame}>
                 <LakshyaLogo size={logoSize} borderRadius={12} padding={4} />
               </View>
 
-              <View style={styles.accentDividerRow}>
+              <View
+                style={[
+                  styles.accentDividerRow,
+                  isCompactHeight && styles.accentDividerRowCompact,
+                ]}
+              >
                 <View style={styles.hairline} />
                 <View style={styles.accentPill}>
                   <View style={styles.tealDash} />
@@ -115,10 +139,15 @@ export default function LoginScreen() {
               </View>
             </View>
 
-            {/* Welcome Section */}
-            <View style={styles.welcomeSection}>
-              <Text style={styles.welcomeHeading}>Welcome back</Text>
-              <Text style={styles.welcomeSub}>Sign in to manage your academy</Text>
+            {/* Centered Welcome Section */}
+            <View
+              style={[
+                styles.welcomeSection,
+                isCompactHeight && styles.welcomeSectionCompact,
+              ]}
+            >
+              <Text style={styles.welcomeHeading}>Welcome Back</Text>
+              <Text style={styles.welcomeSub}>Sign in to Lakshya Academy</Text>
             </View>
 
             {serverError ? (
@@ -136,12 +165,13 @@ export default function LoginScreen() {
                 <FormField
                   label="Email or Mobile Number"
                   required
-                  placeholder="admin@lakshyaacademy.edu.in"
+                  placeholder="Enter your email or mobile number"
                   autoCapitalize="none"
                   autoComplete="username"
                   textContentType="username"
                   keyboardType="email-address"
                   returnKeyType="next"
+                  editable={!isSubmitting}
                   value={value}
                   onChangeText={onChange}
                   onBlur={onBlur}
@@ -163,6 +193,7 @@ export default function LoginScreen() {
                   autoComplete="password"
                   textContentType="password"
                   returnKeyType="done"
+                  editable={!isSubmitting}
                   onSubmitEditing={() => void handleSubmit(onSubmit)()}
                   value={value}
                   onChangeText={onChange}
@@ -172,6 +203,7 @@ export default function LoginScreen() {
                     <Pressable
                       onPress={() => setShowPassword((v) => !v)}
                       hitSlop={10}
+                      disabled={isSubmitting}
                       accessibilityRole="button"
                       accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
                     >
@@ -188,16 +220,22 @@ export default function LoginScreen() {
 
             <View style={styles.forgotRow}>
               <Link href="/(auth)/forgot-password" asChild>
-                <Pressable hitSlop={10} accessibilityRole="link">
-                  <Text style={styles.forgotLink}>Forgot password?</Text>
+                <Pressable
+                  hitSlop={10}
+                  accessibilityRole="link"
+                  accessibilityLabel="Forgot Password"
+                  style={styles.forgotPressable}
+                >
+                  <Text style={styles.forgotLink}>Forgot Password?</Text>
                 </Pressable>
               </Link>
             </View>
 
             <Button
               title="Sign In"
-              onPress={handleSubmit(onSubmit)}
-              loading={isSubmitting}
+              onPress={() => void handleSubmit(onSubmit)()}
+              loading={isSubmitting || submitting}
+              disabled={isSubmitting || submitting}
               style={styles.signInButton}
             />
 
@@ -210,8 +248,8 @@ export default function LoginScreen() {
             />
           </View>
 
-          {/* Restrained Institutional Footer */}
-          <View style={styles.footer}>
+          {/* Authorized Access Message */}
+          <View style={[styles.footer, isCompactHeight && styles.footerCompact]}>
             <View style={styles.footerBadge}>
               <Ionicons name="shield-checkmark-outline" size={14} color={colors.primaryDark} />
               <Text style={styles.footerTitle}>Authorized access only</Text>
@@ -236,6 +274,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.base,
     justifyContent: 'center',
   },
+  scrollNarrow: {
+    paddingHorizontal: spacing.md,
+  },
   inner: {
     width: '100%',
     maxWidth: 440,
@@ -243,22 +284,25 @@ const styles = StyleSheet.create({
   },
   surfaceCard: {
     backgroundColor: colors.white,
-    borderRadius: radius.xl,
+    borderRadius: 20,
     borderWidth: 1,
     borderColor: colors.border,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.xl,
     paddingBottom: spacing.xl,
-    elevation: 1,
+    elevation: 2,
     shadowColor: colors.ink,
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
   },
   surfaceCardCompact: {
-    paddingHorizontal: spacing.base,
+    paddingHorizontal: spacing.lg,
     paddingTop: spacing.base,
     paddingBottom: spacing.lg,
+  },
+  surfaceCardNarrow: {
+    paddingHorizontal: spacing.base,
   },
   brandSection: {
     alignItems: 'center',
@@ -274,8 +318,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     width: '100%',
     marginTop: spacing.md,
-    marginBottom: spacing.base,
+    marginBottom: spacing.md,
     gap: 10,
+  },
+  accentDividerRowCompact: {
+    marginTop: spacing.sm,
+    marginBottom: spacing.sm,
   },
   hairline: {
     flex: 1,
@@ -300,20 +348,26 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
   },
   welcomeSection: {
+    alignItems: 'center',
+    marginBottom: spacing.lg,
+  },
+  welcomeSectionCompact: {
     marginBottom: spacing.base,
   },
   welcomeHeading: {
-    fontSize: 22,
-    lineHeight: 28,
+    fontSize: 23,
+    lineHeight: 29,
     fontWeight: '700',
     color: colors.ink,
-    letterSpacing: -0.3,
+    letterSpacing: -0.35,
+    textAlign: 'center',
   },
   welcomeSub: {
-    fontSize: 13.5,
-    lineHeight: 19,
+    fontSize: 14,
+    lineHeight: 20,
     color: colors.slateMuted,
-    marginTop: 3,
+    marginTop: 4,
+    textAlign: 'center',
   },
   errorBanner: {
     flexDirection: 'row',
@@ -335,37 +389,48 @@ const styles = StyleSheet.create({
   },
   forgotRow: {
     alignItems: 'flex-end',
-    marginTop: -2,
-    marginBottom: spacing.base,
+    marginTop: -4,
+    marginBottom: spacing.md,
+  },
+  forgotPressable: {
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingHorizontal: 2,
   },
   forgotLink: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '600',
     color: colors.primaryDark,
   },
   signInButton: {
-    minHeight: 50,
+    minHeight: 52,
+    borderRadius: radius.lg,
   },
   footer: {
-    marginTop: spacing.base,
-    paddingHorizontal: spacing.sm,
+    marginTop: spacing.lg,
+    paddingHorizontal: spacing.base,
     alignItems: 'center',
+    alignSelf: 'center',
+    maxWidth: 320,
+  },
+  footerCompact: {
+    marginTop: spacing.base,
   },
   footerBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
     marginBottom: 4,
   },
   footerTitle: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
     color: colors.ink,
   },
   footerNote: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: colors.slateMuted,
     textAlign: 'center',
-    lineHeight: 16,
+    lineHeight: 17,
   },
 });

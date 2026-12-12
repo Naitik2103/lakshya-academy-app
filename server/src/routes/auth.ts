@@ -35,6 +35,7 @@ import {
   markOnboardingContinueChosen,
 } from '../services/onboardingService.js';
 import { resolveStaffPermissions } from '../services/staffPermissions.js';
+import { parseAndValidateJpegDataUri } from '../utils/avatarValidation.js';
 import { createRouter } from '../utils/createRouter.js';
 
 const router = createRouter();
@@ -96,6 +97,12 @@ const changePasswordSchema = z.object({
   currentPassword: z.string().min(6),
   newPassword: z.string().min(8, 'New password must be at least 8 characters'),
 });
+
+const updateMyProfileSchema = z
+  .object({
+    avatarUrl: z.string().nullable(),
+  })
+  .strict();
 
 const userProfileInclude = {
   branch: { select: { id: true, name: true, code: true } },
@@ -178,6 +185,8 @@ function serializeAuthUser(
     fullName: user.fullName,
     avatarUrl: user.avatarUrl,
     roleType: user.roleType,
+    isActive: user.isActive ?? true,
+    lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
     showOnboardingWelcome,
     branch: user.branch,
     permissions,
@@ -357,6 +366,37 @@ router.get('/me', authenticate, async (req, res) => {
   }
 
   res.json(serializeAuthUser(user, req.user!.showOnboardingWelcome));
+});
+
+router.patch('/me', authenticate, validateBody(updateMyProfileSchema), async (req, res) => {
+  const { avatarUrl } = req.body as z.infer<typeof updateMyProfileSchema>;
+  const parsedAvatar = parseAndValidateJpegDataUri(avatarUrl);
+  if (!parsedAvatar.valid) {
+    res.status(400).json({ error: parsedAvatar.error });
+    return;
+  }
+
+  const updated = await prisma.user.update({
+    where: { id: req.user!.id },
+    data: { avatarUrl: parsedAvatar.value },
+    include: userProfileInclude,
+  });
+
+  await recordAuditLog({
+    userId: req.user!.id,
+    userName: updated.fullName,
+    userRole: updated.roleType,
+    branchId: updated.branchId,
+    action: parsedAvatar.value ? 'PROFILE_AVATAR_UPDATED' : 'PROFILE_AVATAR_REMOVED',
+    entityType: 'User',
+    entityId: req.user!.id,
+    description: parsedAvatar.value
+      ? `${updated.fullName} updated their profile photo`
+      : `${updated.fullName} removed their profile photo`,
+    ipAddress: req.ip,
+  });
+
+  res.json(serializeAuthUser(updated, req.user!.showOnboardingWelcome));
 });
 
 router.post('/onboarding/continue', authenticate, async (req, res) => {

@@ -36,6 +36,7 @@ interface AuthState {
   isAuthenticating: boolean;
   hydrate: () => Promise<void>;
   setSession: (token: string, user: AuthUser) => Promise<void>;
+  updateUser: (user: AuthUser) => void;
   refreshUser: () => Promise<void>;
   signOut: () => Promise<void>;
   hasPermission: (key: keyof StaffPermissions) => boolean;
@@ -67,6 +68,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   setSession: async (token, user) => {
     await saveStoredToken(token);
     set({ token, user, isHydrated: true });
+  },
+
+  updateUser: (user) => {
+    set({ user });
   },
 
   refreshUser: async () => {

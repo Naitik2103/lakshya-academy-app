@@ -31,6 +31,8 @@ export interface AuthUser {
   fullName: string;
   avatarUrl: string | null;
   roleType: RoleType;
+  isActive?: boolean;
+  lastLoginAt?: string | null;
   showOnboardingWelcome?: boolean;
   branch: { id: string; name: string; code: string } | null;
   permissions: StaffPermissions;

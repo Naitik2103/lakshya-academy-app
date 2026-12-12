@@ -39,6 +39,12 @@
       "expo-notifications",
       "expo-font",
       "expo-splash-screen",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Lakshya Academy to access your photos to update your profile picture."
+        }
+      ],
       "@react-native-google-signin/google-signin",
       "./plugins/withMsg91Proguard.js"
     ],
