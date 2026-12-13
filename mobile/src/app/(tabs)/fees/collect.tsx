@@ -35,11 +35,12 @@ export default function CollectFeeScreen() {
 
   const [studentId, setStudentId] = useState(params.studentId || '');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState(params.assignmentId || '');
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'ONLINE_GATEWAY'>('CASH');
   const [amountDraft, setAmountDraft] = useState<string | null>(null);
-  const [referenceNumber, setReferenceNumber] = useState('');
   const [notes, setNotes] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(() => Crypto.randomUUID());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const paymentModeLabel = paymentMethod === 'CASH' ? 'Cash' : 'Online';
 
   const studentsQuery = useQuery({
     queryKey: ['students', 'picker'],
@@ -76,7 +77,7 @@ export default function CollectFeeScreen() {
       ? String(selectedAssignment.remainingAmount)
       : '';
 
-  const cashMutation = useMutation({
+  const collectMutation = useMutation({
     mutationFn: () =>
       apiRequest<{ receipt: ReceiptItem }>('/api/payments/record', {
         method: 'POST',
@@ -84,8 +85,7 @@ export default function CollectFeeScreen() {
           studentId,
           feeAssignmentId: assignmentId,
           amount: Number(amount),
-          paymentMethod: 'CASH',
-          referenceNumber: referenceNumber.trim() || undefined,
+          paymentMethod,
           idempotencyKey,
           notes: notes.trim() || undefined,
         }),
@@ -96,25 +96,25 @@ export default function CollectFeeScreen() {
       router.replace(`/(tabs)/fees/receipts/${res.receipt.id}`);
     },
     onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to record cash payment');
+      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to record fee payment');
     },
   });
 
   if (!canCollectCash) {
     return (
       <View style={styles.flex}>
-        <ScreenHeader title="Cash Fee Counter" subtitle="Authorized staff only" showBack />
+        <ScreenHeader title="Fee Collection" subtitle="Authorized staff only" showBack />
         <EmptyState
           icon="cash-outline"
-          title="Cash Collection Restricted"
-          description="Lakshya Academy collects all student fees in CASH at the academy office. Contact your branch desk for receipts."
+          title="Fee Collection Restricted"
+          description="Only authorized academy administrators and staff can record student fee payments."
         />
       </View>
     );
   }
 
   const handleSubmit = () => {
-    if (cashMutation.isPending) return;
+    if (collectMutation.isPending) return;
     setErrorMsg(null);
     if (!studentId || !assignmentId) {
       setErrorMsg('Select a student and pending fee ledger.');
@@ -122,7 +122,7 @@ export default function CollectFeeScreen() {
     }
     const amt = Number(amount);
     if (!amt || amt <= 0) {
-      setErrorMsg('Enter a valid positive cash amount.');
+      setErrorMsg('Enter a valid positive fee amount.');
       return;
     }
     if (amt > maxRemaining) {
@@ -131,11 +131,11 @@ export default function CollectFeeScreen() {
     }
 
     Alert.alert(
-      'Confirm Cash Collection',
-      `Record CASH payment of ${formatINR(amt)} for ${studentDetailQuery.data?.fullName || 'student'} and issue an official receipt?`,
+      `Confirm ${paymentModeLabel} Collection`,
+      `Record ${paymentModeLabel.toUpperCase()} payment of ${formatINR(amt)} for ${studentDetailQuery.data?.fullName || 'student'} and issue an official receipt?`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Confirm Cash Receipt', onPress: () => cashMutation.mutate() },
+        { text: `Confirm ${paymentModeLabel} Receipt`, onPress: () => collectMutation.mutate() },
       ]
     );
   };
@@ -145,8 +145,8 @@ export default function CollectFeeScreen() {
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScreenHeader
-        title="Collect Cash Fee"
-        subtitle="Record cash payment & issue official receipt"
+        title="Collect Fee"
+        subtitle="Record Cash or Online payment & issue receipt"
         showBack
       />
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
@@ -160,8 +160,8 @@ export default function CollectFeeScreen() {
           <View style={styles.brandStrip}>
             <LakshyaLogo size={38} bordered borderRadius={8} padding={2} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.brandKicker}>LAKSHYA ACADEMY • CASH COUNTER</Text>
-              <Text style={styles.brandSub}>Instant verified ledger update & official GST receipt</Text>
+              <Text style={styles.brandKicker}>LAKSHYA ACADEMY • FEE COUNTER</Text>
+              <Text style={styles.brandSub}>Instant verified ledger update & official receipt</Text>
             </View>
           </View>
 
@@ -246,21 +246,43 @@ export default function CollectFeeScreen() {
         </EditorialCard>
 
         <EditorialCard style={styles.card}>
-          <View style={styles.cashModeBanner}>
-            <View style={styles.cashIconBox}>
-              <Ionicons name="cash-outline" size={20} color={colors.paid} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.cashModeLabel}>PAYMENT MODE</Text>
-              <Text style={styles.cashModeVal}>CASH (Academy Counter)</Text>
-            </View>
-            <View style={styles.cashBadge}>
-              <Text style={styles.cashBadgeText}>CASH</Text>
-            </View>
+          <Text style={styles.modeSectionLabel}>
+            Payment Mode <Text style={{ color: colors.overdue }}>*</Text>
+          </Text>
+          <View style={styles.modeRow}>
+            {[
+              { value: 'CASH' as const, label: 'Cash', sub: 'Counter receipt', icon: 'cash-outline' as const },
+              { value: 'ONLINE_GATEWAY' as const, label: 'Online', sub: 'Recorded manual mode', icon: 'globe-outline' as const },
+            ].map((opt) => {
+              const active = paymentMethod === opt.value;
+              return (
+                <Pressable
+                  key={opt.value}
+                  onPress={() => setPaymentMethod(opt.value)}
+                  style={[styles.modeOptionCard, active && styles.modeOptionCardActive]}
+                >
+                  <View style={[styles.modeIconCircle, active && styles.modeIconCircleActive]}>
+                    <Ionicons
+                      name={opt.icon}
+                      size={18}
+                      color={active ? colors.white : colors.primaryDark}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.modeOptionTitle, active && styles.modeOptionTitleActive]}>
+                      {opt.label}
+                    </Text>
+                    <Text style={[styles.modeOptionSub, active && styles.modeOptionSubActive]}>
+                      {opt.sub}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
           </View>
 
           <FormField
-            label="Cash Amount Received (INR)"
+            label={`${paymentModeLabel} Amount Received (INR)`}
             required
             keyboardType="numeric"
             value={amount}
@@ -292,23 +314,16 @@ export default function CollectFeeScreen() {
           ) : null}
 
           <FormField
-            label="Cash Voucher / Register Ref (Optional)"
-            placeholder="Auto-generated if left blank"
-            value={referenceNumber}
-            onChangeText={setReferenceNumber}
-          />
-
-          <FormField
             label="Remarks / Notes (Optional)"
-            placeholder="Installment #1 / Term cash payment"
+            placeholder={`Installment #1 / ${paymentModeLabel} fee payment`}
             value={notes}
             onChangeText={setNotes}
           />
 
           <Button
-            title={`Record Cash & Generate Receipt${amount ? ` (${formatINR(Number(amount))})` : ''}`}
-            loading={cashMutation.isPending}
-            disabled={cashMutation.isPending}
+            title={`Record ${paymentModeLabel} & Generate Receipt${amount ? ` (${formatINR(Number(amount))})` : ''}`}
+            loading={collectMutation.isPending}
+            disabled={collectMutation.isPending}
             onPress={handleSubmit}
           />
         </EditorialCard>
@@ -398,4 +413,37 @@ const styles = StyleSheet.create({
     borderColor: colors.primaryBorder,
   },
   quickChipText: { fontSize: 12, fontWeight: '600', color: colors.primaryDark },
+  modeSectionLabel: { fontSize: 13, fontWeight: '700', color: colors.ink, marginBottom: 8 },
+  modeRow: { flexDirection: 'row', gap: 10, marginBottom: spacing.md },
+  modeOptionCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 11,
+    borderRadius: radius.md,
+    borderWidth: 1.3,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+    minHeight: 58,
+  },
+  modeOptionCardActive: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primarySoft,
+  },
+  modeIconCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeIconCircleActive: {
+    backgroundColor: colors.primary,
+  },
+  modeOptionTitle: { fontSize: 13.5, fontWeight: '700', color: colors.ink },
+  modeOptionTitleActive: { color: colors.primaryDark },
+  modeOptionSub: { fontSize: 11, color: colors.slateMuted, marginTop: 1 },
+  modeOptionSubActive: { color: colors.primary },
 });

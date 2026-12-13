@@ -15,6 +15,12 @@ import {
   View,
 } from 'react-native';
 import { ApiError, apiRequest } from '@/api/client';
+import {
+  countActiveFeesFilters,
+  EMPTY_FEES_FILTERS,
+  FeesFilterModal,
+  type FeesFilterState,
+} from '@/components/fees/FeesFilterModal';
 import { StudentFeePortal } from '@/components/fees/StudentFeePortal';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
@@ -24,8 +30,17 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/ui/StateViews
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { FeeAssignmentItem, PaymentItem, ReceiptItem } from '@/types/api';
-import { formatDate, formatINR, formatPaymentMethod } from '@/utils/format';
+import type {
+  AcademicYearItem,
+  BatchItem,
+  BranchItem,
+  ClassItem,
+  FeeAssignmentItem,
+  PaymentItem,
+  ReceiptItem,
+  StudentListItem,
+} from '@/types/api';
+import { formatDate, formatINR, formatPaymentMethod, formatStudentType } from '@/utils/format';
 
 type FeeTab = 'dues' | 'payments' | 'receipts';
 
@@ -46,37 +61,107 @@ export default function FeesScreen() {
   );
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const lockedBranchId =
+    user && user.roleType !== 'SUPER_ADMIN' && user.branch?.id ? user.branch.id : null;
+  const [filters, setFilters] = useState<FeesFilterState>({
+    ...EMPTY_FEES_FILTERS,
+    branchId: lockedBranchId || 'ALL',
+  });
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
 
   const [refundTarget, setRefundTarget] = useState<PaymentItem | null>(null);
   const [refundAmount, setRefundAmount] = useState('');
   const [refundReason, setRefundReason] = useState('');
 
+  const branchesQuery = useQuery({
+    queryKey: ['branches', 'fees-filter'],
+    queryFn: () => apiRequest<BranchItem[]>('/api/branches'),
+    enabled: !isStudentOrParent,
+  });
+
+  const academicYearsQuery = useQuery({
+    queryKey: ['academic-years', 'fees-filter'],
+    queryFn: () => apiRequest<AcademicYearItem[]>('/api/academics/academic-years'),
+    enabled: !isStudentOrParent,
+  });
+
+  const classesQuery = useQuery({
+    queryKey: ['classes', 'fees-filter'],
+    queryFn: () => apiRequest<ClassItem[]>('/api/academics/classes'),
+    enabled: !isStudentOrParent,
+  });
+
+  const batchesQuery = useQuery({
+    queryKey: ['batches', 'fees-filter'],
+    queryFn: () => apiRequest<BatchItem[]>('/api/academics/batches'),
+    enabled: !isStudentOrParent,
+  });
+
+  const studentsPickerQuery = useQuery({
+    queryKey: ['students', 'fees-filter-picker'],
+    queryFn: () =>
+      apiRequest<{ data: StudentListItem[] }>('/api/students', {
+        params: { limit: 100 },
+      }),
+    enabled: !isStudentOrParent && hasPermission('canViewStudents'),
+  });
+
+  const effectiveStatusFilter =
+    filters.status !== 'ALL' ? filters.status : statusFilter;
+
+  const activeFilterCount = useMemo(
+    () => countActiveFeesFilters(filters),
+    [filters]
+  );
+
+  const sharedFilterParams = useMemo(
+    () => ({
+      branchId: filters.branchId !== 'ALL' ? filters.branchId : undefined,
+      academicYearId: filters.academicYearId !== 'ALL' ? filters.academicYearId : undefined,
+      classId: filters.classId !== 'ALL' ? filters.classId : undefined,
+      batchId: filters.batchId !== 'ALL' ? filters.batchId : undefined,
+      studentId: filters.studentId !== 'ALL' ? filters.studentId : undefined,
+      studentType: filters.studentType !== 'ALL' ? filters.studentType : undefined,
+      paymentMethod: filters.paymentMode !== 'ALL' ? filters.paymentMode : undefined,
+    }),
+    [filters]
+  );
+
   const assignmentsQuery = useQuery({
-    queryKey: ['fee-assignments', { search, statusFilter }],
+    queryKey: ['fee-assignments', { search, effectiveStatusFilter, sharedFilterParams }],
     queryFn: () =>
       apiRequest<FeeAssignmentItem[]>('/api/fees/assignments', {
         params: {
           search: search.trim() || undefined,
-          status: statusFilter,
+          status: effectiveStatusFilter,
+          ...sharedFilterParams,
         },
       }),
     enabled: !isStudentOrParent && activeTab === 'dues' && hasPermission('canCollectFees'),
   });
 
   const paymentsQuery = useQuery({
-    queryKey: ['payments', { search }],
+    queryKey: ['payments', { search, sharedFilterParams, status: filters.status }],
     queryFn: () =>
       apiRequest<PaymentItem[]>('/api/payments', {
-        params: { search: search.trim() || undefined },
+        params: {
+          search: search.trim() || undefined,
+          ...sharedFilterParams,
+          ...(filters.paymentMode !== 'ALL' ? { method: filters.paymentMode } : {}),
+        },
       }),
     enabled: activeTab === 'payments',
   });
 
   const receiptsQuery = useQuery({
-    queryKey: ['receipts', { search }],
+    queryKey: ['receipts', { search, sharedFilterParams, status: filters.status }],
     queryFn: () =>
       apiRequest<ReceiptItem[]>('/api/receipts', {
-        params: { search: search.trim() || undefined },
+        params: {
+          search: search.trim() || undefined,
+          ...sharedFilterParams,
+          ...(filters.status !== 'ALL' ? { status: filters.status } : {}),
+        },
       }),
     enabled: activeTab === 'receipts',
   });
@@ -110,6 +195,54 @@ export default function FeesScreen() {
     if (activeTab === 'payments') return paymentsQuery.data?.length ?? 0;
     return receiptsQuery.data?.length ?? 0;
   }, [activeTab, assignmentsQuery.data, paymentsQuery.data, receiptsQuery.data]);
+
+  const activeChips = useMemo(() => {
+    const chips: { key: keyof FeesFilterState; label: string }[] = [];
+    if (filters.branchId !== 'ALL' && !lockedBranchId) {
+      const b = branchesQuery.data?.find((x) => x.id === filters.branchId);
+      chips.push({ key: 'branchId', label: `Branch: ${b?.name || 'Selected'}` });
+    }
+    if (filters.academicYearId !== 'ALL') {
+      const ay = academicYearsQuery.data?.find((x) => x.id === filters.academicYearId);
+      chips.push({ key: 'academicYearId', label: `Year: ${ay?.name || 'Selected'}` });
+    }
+    if (filters.classId !== 'ALL') {
+      const cl = classesQuery.data?.find((x) => x.id === filters.classId);
+      chips.push({ key: 'classId', label: `Class: ${cl?.name || 'Selected'}` });
+    }
+    if (filters.batchId !== 'ALL') {
+      const bt = batchesQuery.data?.find((x) => x.id === filters.batchId);
+      chips.push({ key: 'batchId', label: `Batch: ${bt?.name || 'Selected'}` });
+    }
+    if (filters.studentId !== 'ALL') {
+      const st = studentsPickerQuery.data?.data?.find((x) => x.id === filters.studentId);
+      chips.push({ key: 'studentId', label: `Student: ${st?.fullName || 'Selected'}` });
+    }
+    if (filters.studentType !== 'ALL') {
+      chips.push({
+        key: 'studentType',
+        label: filters.studentType === 'HOSTELLER' ? 'Hosteller' : 'Travelling',
+      });
+    }
+    if (filters.status !== 'ALL') {
+      chips.push({ key: 'status', label: `Status: ${filters.status}` });
+    }
+    if (filters.paymentMode !== 'ALL') {
+      chips.push({
+        key: 'paymentMode',
+        label: filters.paymentMode === 'CASH' ? 'Mode: Cash' : 'Mode: Online',
+      });
+    }
+    return chips;
+  }, [
+    filters,
+    lockedBranchId,
+    branchesQuery.data,
+    academicYearsQuery.data,
+    classesQuery.data,
+    batchesQuery.data,
+    studentsPickerQuery.data,
+  ]);
 
   return (
     <View style={styles.screen}>
@@ -152,14 +285,14 @@ export default function FeesScreen() {
         })}
       </View>
 
-      {/* Search */}
+      {/* Search + Filter Button */}
       <View style={styles.searchWrap}>
-        <View style={styles.searchBox}>
+        <View style={[styles.searchBox, { flex: 1 }]}>
           <Ionicons name="search-outline" size={18} color={colors.slateMuted} />
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Search student name, ID, receipt, or ref…"
+            placeholder="Search student, ID, receipt, batch…"
             placeholderTextColor={colors.slateLight}
             style={styles.searchInput}
           />
@@ -169,7 +302,65 @@ export default function FeesScreen() {
             </Pressable>
           ) : null}
         </View>
+        {!isStudentOrParent ? (
+          <Pressable
+            onPress={() => setFilterModalOpen(true)}
+            style={[
+              styles.filterBtn,
+              activeFilterCount > 0 && styles.filterBtnActive,
+            ]}
+          >
+            <Ionicons
+              name="options-outline"
+              size={18}
+              color={activeFilterCount > 0 ? colors.white : colors.primary}
+            />
+            <Text
+              style={[
+                styles.filterBtnText,
+                activeFilterCount > 0 && styles.filterBtnTextActive,
+              ]}
+            >
+              Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
+
+      {!isStudentOrParent && activeChips.length > 0 ? (
+        <View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.activeChipsRow}
+          >
+            {activeChips.map((chip) => (
+              <Pressable
+                key={chip.key}
+                onPress={() =>
+                  setFilters((prev) => ({
+                    ...prev,
+                    [chip.key]: chip.key === 'branchId' && lockedBranchId ? lockedBranchId : 'ALL',
+                  }))
+                }
+                style={styles.activeChip}
+              >
+                <Text style={styles.activeChipText}>{chip.label}</Text>
+                <Ionicons name="close" size={13} color={colors.primaryDark} />
+              </Pressable>
+            ))}
+            <Pressable
+              onPress={() => {
+                setFilters({ ...EMPTY_FEES_FILTERS, branchId: lockedBranchId || 'ALL' });
+                setStatusFilter('ALL');
+              }}
+              style={styles.clearAllChip}
+            >
+              <Text style={styles.clearAllText}>Clear All</Text>
+            </Pressable>
+          </ScrollView>
+        </View>
+      ) : null}
 
       {activeTab === 'dues' ? (
         isStudentOrParent ? (
@@ -183,11 +374,20 @@ export default function FeesScreen() {
               contentContainerStyle={styles.chipsRow}
             >
               {['ALL', 'OVERDUE', 'PARTIAL', 'PENDING', 'PAID', 'REFUNDED'].map((st) => {
-                const active = st === statusFilter;
+                const active = st === effectiveStatusFilter;
                 return (
                   <Pressable
                     key={st}
-                    onPress={() => setStatusFilter(st)}
+                    onPress={() => {
+                      setStatusFilter(st);
+                      setFilters((prev) => ({
+                        ...prev,
+                        status:
+                          st === 'PAID' || st === 'PARTIAL' || st === 'PENDING' || st === 'OVERDUE'
+                            ? st
+                            : 'ALL',
+                      }));
+                    }}
                     style={[styles.chip, active && styles.chipActive]}
                   >
                     <Text style={[styles.chipText, active && styles.chipTextActive]}>{st}</Text>
@@ -223,7 +423,12 @@ export default function FeesScreen() {
                 <EditorialCard style={styles.itemCard}>
                   <View style={styles.rowTop}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.code}>{item.student?.studentCode}</Text>
+                      <Text style={styles.code}>
+                        {item.student?.studentCode}
+                        {item.student?.studentType
+                          ? ` • ${formatStudentType(item.student.studentType)}`
+                          : ''}
+                      </Text>
                       <Text style={styles.name}>{item.student?.fullName}</Text>
                       <Text style={styles.sub}>
                         {item.title} • {item.student?.batch?.name}
@@ -316,6 +521,9 @@ export default function FeesScreen() {
                     <Text style={styles.name}>{item.student?.fullName || 'Student'}</Text>
                     <Text style={styles.sub}>
                       {item.student?.studentCode} • {formatPaymentMethod(item.paymentMethod)}
+                      {item.student?.studentType
+                        ? ` • ${formatStudentType(item.student.studentType)}`
+                        : ''}
                     </Text>
                     <Text style={styles.sub}>
                       {formatDate(item.paymentDate)} • Ref: {item.referenceNumber || '—'}
@@ -444,6 +652,28 @@ export default function FeesScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <FeesFilterModal
+        visible={filterModalOpen}
+        onClose={() => setFilterModalOpen(false)}
+        value={filters}
+        onApply={(next) => {
+          setFilters(next);
+          setStatusFilter(next.status);
+          setFilterModalOpen(false);
+        }}
+        onClear={() => {
+          setFilters({ ...EMPTY_FEES_FILTERS, branchId: lockedBranchId || 'ALL' });
+          setStatusFilter('ALL');
+          setFilterModalOpen(false);
+        }}
+        branches={branchesQuery.data ?? []}
+        academicYears={academicYearsQuery.data ?? []}
+        classes={classesQuery.data ?? []}
+        batches={batchesQuery.data ?? []}
+        students={studentsPickerQuery.data?.data ?? []}
+        lockedBranchId={lockedBranchId}
+      />
     </View>
   );
 }
@@ -463,7 +693,13 @@ const styles = StyleSheet.create({
   segmentActive: { backgroundColor: colors.surface },
   segmentText: { fontSize: 13, fontWeight: '600', color: colors.slateMuted },
   segmentTextActive: { color: colors.primary, fontWeight: '700' },
-  searchWrap: { paddingHorizontal: spacing.base, paddingTop: spacing.md },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: spacing.base,
+    paddingTop: spacing.md,
+  },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -472,10 +708,53 @@ const styles = StyleSheet.create({
     borderColor: colors.borderStrong,
     borderRadius: radius.md,
     paddingHorizontal: 12,
-    minHeight: 42,
+    minHeight: 44,
     gap: 8,
   },
   searchInput: { flex: 1, fontSize: 13.5, color: colors.ink },
+  filterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    minHeight: 44,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    backgroundColor: colors.surface,
+  },
+  filterBtnActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  filterBtnText: { fontSize: 13, fontWeight: '700', color: colors.primary },
+  filterBtnTextActive: { color: colors.white },
+  activeChipsRow: {
+    paddingHorizontal: spacing.base,
+    paddingTop: 8,
+    gap: 6,
+  },
+  activeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.sm,
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+  },
+  activeChipText: { fontSize: 11.5, fontWeight: '600', color: colors.primaryDark },
+  clearAllChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.sm,
+    backgroundColor: colors.overdueBg,
+    borderWidth: 1,
+    borderColor: colors.overdueBorder,
+  },
+  clearAllText: { fontSize: 11.5, fontWeight: '700', color: colors.overdue },
   chipsRow: { paddingHorizontal: spacing.base, paddingVertical: 10, gap: 8 },
   chip: {
     paddingHorizontal: 11,

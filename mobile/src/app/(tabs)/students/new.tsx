@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Ionicons } from '@expo/vector-icons';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, router, useFocusEffect } from 'expo-router';
@@ -7,6 +8,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -47,10 +49,11 @@ const schema = z
     courseId: z.string().min(1, 'Course is required'),
     classId: z.string().min(1, 'Class is required'),
     batchId: z.string().min(1, 'Batch is required'),
+    studentType: z.string(),
     totalCourseFees: z.string().min(1, 'Total course fees required'),
     discount: z.string().optional(),
     initialPaymentAmount: z.string().optional(),
-    initialPaymentMethod: z.literal('CASH'),
+    initialPaymentMethod: z.enum(['CASH', 'ONLINE_GATEWAY']),
     status: z.enum(['ACTIVE', 'INACTIVE', 'COMPLETED', 'LEFT']),
   })
   .superRefine((data, ctx) => {
@@ -71,6 +74,14 @@ const schema = z
 
     const altErr = validateOptionalMobile(data.alternateMobile, 'Alternate mobile number');
     if (altErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['alternateMobile'], message: altErr });
+
+    if (data.studentType !== 'HOSTELLER' && data.studentType !== 'TRAVELLING') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['studentType'],
+        message: 'Student type (Hosteller or Travelling) is required',
+      });
+    }
   });
 
 type FormValues = z.infer<typeof schema>;
@@ -133,6 +144,7 @@ export default function NewStudentScreen() {
       courseId: '',
       classId: '',
       batchId: '',
+      studentType: '',
       totalCourseFees: '0',
       discount: '0',
       initialPaymentAmount: '0',
@@ -147,6 +159,7 @@ export default function NewStudentScreen() {
   const selectedBatchId = watch('batchId');
   const totalFeeNum = Number(watch('totalCourseFees') || 0);
   const discountNum = Number(watch('discount') || 0);
+  const initialPaymentAmountNum = Number(watch('initialPaymentAmount') || 0);
   const finalPayable = Math.max(0, totalFeeNum - discountNum);
 
   const activeBranches = useMemo(
@@ -210,6 +223,7 @@ export default function NewStudentScreen() {
           courseId: values.courseId,
           classId: values.classId,
           batchId: values.batchId,
+          studentType: values.studentType,
           totalCourseFees: Number(values.totalCourseFees || 0),
           discount: Number(values.discount || 0),
           status: values.status,
@@ -672,6 +686,44 @@ export default function NewStudentScreen() {
           />
           <Controller
             control={control}
+            name="studentType"
+            render={({ field: { onChange, value } }) => (
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>
+                  Student Type <Text style={{ color: colors.overdue }}>*</Text>
+                </Text>
+                <View style={styles.typeRow}>
+                  {[
+                    { value: 'HOSTELLER', label: 'Hosteller', icon: 'bed-outline' as const },
+                    { value: 'TRAVELLING', label: 'Travelling', icon: 'bus-outline' as const },
+                  ].map((opt) => {
+                    const active = value === opt.value;
+                    return (
+                      <Pressable
+                        key={opt.value}
+                        onPress={() => onChange(opt.value)}
+                        style={[styles.typeCard, active && styles.typeCardActive]}
+                      >
+                        <Ionicons
+                          name={opt.icon}
+                          size={18}
+                          color={active ? colors.white : colors.primaryDark}
+                        />
+                        <Text style={[styles.typeLabel, active && styles.typeLabelActive]}>
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {errors.studentType?.message ? (
+                  <Text style={styles.fieldErr}>{errors.studentType.message}</Text>
+                ) : null}
+              </View>
+            )}
+          />
+          <Controller
+            control={control}
             name="status"
             render={({ field: { onChange, value } }) => (
               <OptionPicker
@@ -716,18 +768,56 @@ export default function NewStudentScreen() {
             name="initialPaymentAmount"
             render={({ field: { onChange, value } }) => (
               <FormField
-                label="Initial Cash Payment Received Now (Optional, INR)"
+                label="Initial Payment Received Now (Optional, INR)"
                 keyboardType="numeric"
                 value={value ?? '0'}
                 onChangeText={onChange}
-                hint="Leave 0 if fee will be collected later. Payment Mode: CASH."
+                hint="Leave 0 if fee will be collected later."
               />
             )}
           />
-          <View style={styles.cashModeStrip}>
-            <Text style={styles.cashModeTitle}>Initial Payment Mode</Text>
-            <Text style={styles.cashModeValue}>CASH (Auto-generates Official Receipt)</Text>
-          </View>
+          {initialPaymentAmountNum > 0 ? (
+            <Controller
+              control={control}
+              name="initialPaymentMethod"
+              render={({ field: { onChange, value } }) => (
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>
+                    Initial Payment Mode <Text style={{ color: colors.overdue }}>*</Text>
+                  </Text>
+                  <View style={styles.typeRow}>
+                    {[
+                      { value: 'CASH', label: 'Cash', icon: 'cash-outline' as const },
+                      { value: 'ONLINE_GATEWAY', label: 'Online', icon: 'globe-outline' as const },
+                    ].map((opt) => {
+                      const active = value === opt.value;
+                      return (
+                        <Pressable
+                          key={opt.value}
+                          onPress={() => onChange(opt.value)}
+                          style={[styles.typeCard, active && styles.typeCardActive]}
+                        >
+                          <Ionicons
+                            name={opt.icon}
+                            size={18}
+                            color={active ? colors.white : colors.primaryDark}
+                          />
+                          <Text style={[styles.typeLabel, active && styles.typeLabelActive]}>
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <Text style={styles.modeNote}>
+                    {value === 'CASH'
+                      ? 'Cash payment received at academy desk — generates Cash Receipt'
+                      : 'Recorded as Online transfer/payment — generates Online Receipt'}
+                  </Text>
+                </View>
+              )}
+            />
+          ) : null}
         </EditorialCard>
 
         <Button
@@ -791,4 +881,28 @@ const styles = StyleSheet.create({
   },
   cashModeTitle: { fontSize: 12.5, fontWeight: '600', color: colors.slate },
   cashModeValue: { fontSize: 12.5, fontWeight: '700', color: colors.paid },
+  fieldGroup: { marginBottom: spacing.md },
+  fieldLabel: { fontSize: 13, fontWeight: '600', color: colors.ink, marginBottom: 6 },
+  typeRow: { flexDirection: 'row', gap: 10 },
+  typeCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    minHeight: 46,
+    borderRadius: radius.md,
+    borderWidth: 1.2,
+    borderColor: colors.primaryBorder,
+    backgroundColor: colors.primarySoft,
+    paddingHorizontal: 12,
+  },
+  typeCardActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  typeLabel: { fontSize: 13.5, fontWeight: '700', color: colors.primaryDark },
+  typeLabelActive: { color: colors.white },
+  fieldErr: { fontSize: 12, color: colors.overdue, marginTop: 4 },
+  modeNote: { fontSize: 12, color: colors.slateMuted, marginTop: 6 },
 });

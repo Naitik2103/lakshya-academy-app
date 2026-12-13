@@ -1,4 +1,4 @@
-import { FeeFrequency, FeeType, RoleType } from '@prisma/client';
+import { FeeFrequency, FeeType, PaymentRecordStatus, RoleType } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
@@ -7,6 +7,7 @@ import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import { computeFeeLedger, recalculateAssignmentTx } from '../services/feeCalculator.js';
 import { createRouter } from '../utils/createRouter.js';
+import { buildPaymentMethodPrismaFilter, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
 
 const router = createRouter();
 
@@ -103,20 +104,47 @@ router.get(
   authenticate,
   requirePermission('canCollectFees'),
   async (req, res) => {
-    const { branchId, batchId, status, search } = req.query as Record<string, string | undefined>;
+    const {
+      branchId,
+      academicYearId,
+      classId,
+      batchId,
+      studentId,
+      studentType,
+      paymentMethod,
+      status,
+      search,
+    } = req.query as Record<string, string | undefined>;
     const scopedBranchId = resolveBranchFilter(req.user!, branchId);
 
     const where: Record<string, unknown> = {};
     if (status && status !== 'ALL') where.status = status;
+    if (academicYearId && academicYearId !== 'ALL') where.academicYearId = academicYearId;
+    if (studentId && studentId !== 'ALL') where.studentId = studentId;
+
+    const methodFilter = buildPaymentMethodPrismaFilter(paymentMethod);
+    if (methodFilter) {
+      where.payments = {
+        some: {
+          status: { in: [PaymentRecordStatus.VERIFIED, PaymentRecordStatus.REFUNDED] },
+          paymentMethod: methodFilter,
+        },
+      };
+    }
 
     const studentFilter: Record<string, unknown> = {};
     if (scopedBranchId) studentFilter.branchId = scopedBranchId;
+    if (classId && classId !== 'ALL') studentFilter.classId = classId;
     if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
+    const parsedStudentType = normalizeStudentTypeFilter(studentType);
+    if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
+
     if (search) {
       studentFilter.OR = [
         { fullName: { contains: search, mode: 'insensitive' } },
         { studentCode: { contains: search, mode: 'insensitive' } },
         { mobile: { contains: search } },
+        { batch: { name: { contains: search, mode: 'insensitive' } } },
       ];
     }
     if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
@@ -130,13 +158,16 @@ router.get(
             studentCode: true,
             fullName: true,
             mobile: true,
+            studentType: true,
+            academicYearId: true,
+            classId: true,
             branch: { select: { id: true, name: true } },
-            course: { select: { name: true } },
-            academicClass: { select: { name: true } },
+            course: { select: { id: true, name: true } },
+            academicClass: { select: { id: true, name: true } },
             batch: { select: { id: true, name: true } },
           },
         },
-        academicYear: { select: { name: true } },
+        academicYear: { select: { id: true, name: true } },
       },
       orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
     });

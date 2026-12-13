@@ -46,16 +46,23 @@ export function formatPaymentMethod(method?: string | null): string {
   if (!method) return '—';
   switch (method) {
     case 'CASH':
-      return 'CASH';
+      return 'Cash';
     case 'ONLINE_GATEWAY':
-      return 'Online (Legacy)';
+    case 'ONLINE':
+      return 'Online';
     case 'BANK_TRANSFER':
-      return 'Bank Transfer';
+      return 'Online (Bank Transfer)';
     case 'UPI':
-      return 'UPI';
+      return 'Online (UPI)';
     case 'CHEQUE':
-      return 'Cheque';
+      return 'Online (Cheque)';
     default:
       return method.replace(/_/g, ' ');
   }
+}
+
+export function formatStudentType(studentType?: string | null): string {
+  if (studentType === 'HOSTELLER') return 'Hosteller';
+  if (studentType === 'TRAVELLING') return 'Travelling';
+  return 'Not Classified';
 }

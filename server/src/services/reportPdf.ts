@@ -1,4 +1,9 @@
-import { FeeStatus, type AcademySettings, type Branch } from '@prisma/client';
+import { FeeStatus, type AcademySettings, type Branch, type StudentType } from '@prisma/client';
+import {
+  formatPaymentMethodLabel,
+  formatStudentTypeLabel,
+  isCashPaymentMethod,
+} from '../utils/feeClassification.js';
 import {
   formatIndianCurrency,
   formatPdfDate,
@@ -30,6 +35,7 @@ export interface MonthWiseCollectionSummary {
   refunded: number;
   netCollected: number;
   cashCollected: number;
+  onlineCollected: number;
 }
 
 export function getIstDateKey(value: Date | string): string {
@@ -69,6 +75,7 @@ export function aggregateMonthWiseCollections(
       refunded: 0,
       netCollected: 0,
       cashCollected: 0,
+      onlineCollected: 0,
     };
 
     const amt = Number(p.amount);
@@ -78,8 +85,10 @@ export function aggregateMonthWiseCollections(
     } else if (amt > 0) {
       cur.transactionCount += 1;
       cur.grossCollected += amt;
-      if (p.paymentMethod === 'CASH') {
+      if (isCashPaymentMethod(p.paymentMethod)) {
         cur.cashCollected += amt;
+      } else {
+        cur.onlineCollected += amt;
       }
     }
     cur.netCollected += amt;
@@ -163,6 +172,7 @@ export interface StudentProfilePdfInput {
     alternateMobile: string | null;
     email: string | null;
     address: string | null;
+    studentType?: StudentType | null;
     status: string;
     admissionDate: Date;
     branch: Branch;
@@ -198,7 +208,7 @@ export interface StudentProfilePdfInput {
 const REPORT_TITLES: Record<SupportedPdfReportType, { title: string; subtitle: string }> = {
   financial: { title: 'Financial Report', subtitle: 'Comprehensive Institutional Fee Summary' },
   collections: { title: 'Payment History Report', subtitle: 'Verified Fee Receipts & Transactions' },
-  monthly: { title: 'Month-Wise Fee Collection Report', subtitle: 'Monthly Cash Collections & Net Receipts' },
+  monthly: { title: 'Month-Wise Fee Collection Report', subtitle: 'Monthly Cash, Online & Net Receipts' },
   student_wise: { title: 'Student-Wise Fee Report', subtitle: 'Student Ledger & Balance Breakdown' },
   students: { title: 'Student-Wise Fee Report', subtitle: 'Student Ledger & Balance Breakdown' },
   batch: { title: 'Batch-Wise Fee Report', subtitle: 'Batch Collection & Outstanding Summary' },
@@ -245,7 +255,9 @@ export async function buildFinancialAndModuleReportPdf(params: {
   reportType: SupportedPdfReportType;
   settings: AcademySettings;
   branch?: Branch | null;
+  academicYearLabel?: string;
   batchLabel?: string;
+  studentType?: string;
   paymentMethod?: string;
   fromDate?: string;
   toDate?: string;
@@ -257,7 +269,9 @@ export async function buildFinancialAndModuleReportPdf(params: {
     reportType,
     settings,
     branch,
+    academicYearLabel,
     batchLabel,
+    studentType,
     paymentMethod,
     fromDate,
     toDate,
@@ -275,9 +289,13 @@ export async function buildFinancialAndModuleReportPdf(params: {
     { label: 'Reporting Period', value: periodLabel },
     { label: 'Branch Scope', value: branch ? branch.name : 'All Branches' },
   ];
+  if (academicYearLabel) metadata.push({ label: 'Academic Year', value: academicYearLabel });
   if (batchLabel) metadata.push({ label: 'Batch Filter', value: batchLabel });
+  if (studentType && studentType !== 'ALL') {
+    metadata.push({ label: 'Student Type', value: formatStudentTypeLabel(studentType) });
+  }
   if (paymentMethod && paymentMethod !== 'ALL') {
-    metadata.push({ label: 'Payment Method', value: paymentMethod.replace(/_/g, ' ') });
+    metadata.push({ label: 'Payment Mode', value: formatPaymentMethodLabel(paymentMethod) });
   }
 
   const builder = new LakshyaPdfBuilder(
@@ -325,6 +343,13 @@ export async function buildFinancialAndModuleReportPdf(params: {
     .map((b) => {
       const ba = assignments.filter((a) => a.student.batch.id === b.id);
       const bp = payments.filter((p) => p.student.batch.id === b.id);
+      const bpPositive = bp.filter((p) => !p.isRefund && Number(p.amount) > 0);
+      const cashCollected = bpPositive
+        .filter((p) => isCashPaymentMethod(p.paymentMethod))
+        .reduce((s, p) => s + Number(p.amount), 0);
+      const onlineCollected = bpPositive
+        .filter((p) => !isCashPaymentMethod(p.paymentMethod))
+        .reduce((s, p) => s + Number(p.amount), 0);
       return {
         batchCode: b.code,
         batchName: b.name,
@@ -332,6 +357,8 @@ export async function buildFinancialAndModuleReportPdf(params: {
         studentCount: new Set(ba.map((a) => a.student.id)).size,
         payable: ba.reduce((s, a) => s + Number(a.totalPayable), 0),
         collected: bp.reduce((s, p) => s + Number(p.amount), 0),
+        cashCollected,
+        onlineCollected,
         pending: ba.reduce((s, a) => s + Number(a.remainingAmount), 0),
         discounts: ba.reduce((s, a) => s + Number(a.discountAmount) + Number(a.scholarshipAmount), 0),
       };
@@ -523,7 +550,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
           { key: 'amount', label: 'AMOUNT COLLECTED', width: 120, align: 'right', bold: true, colorKey: 'amountColor' },
         ],
         rows: methodRows.map((m) => ({
-          method: m.method.replace(/_/g, ' '),
+          method: formatPaymentMethodLabel(m.method),
           count: String(m.count),
           share: positiveSum > 0 ? `${((m.amount / positiveSum) * 100).toFixed(1)}%` : '0%',
           amount: inr(m.amount),
@@ -556,7 +583,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
       rows: payments.map((p) => ({
         date: formatPdfDate(p.paymentDate),
         student: `${p.student.studentCode} • ${p.student.fullName}`,
-        method: p.paymentMethod.replace(/_/g, ' '),
+        method: formatPaymentMethodLabel(p.paymentMethod),
         receipt: p.receipt?.receiptNumber || p.referenceNumber || '—',
         amount: inr(p.amount),
         amountColor: Number(p.amount) < 0 || p.isRefund ? PDF_COLORS.overdue : PDF_COLORS.paid,
@@ -594,19 +621,21 @@ export async function buildFinancialAndModuleReportPdf(params: {
       },
     ]);
 
-    builder.drawSectionHeading('Month-Wise Collection Breakdown', 'Monthly verified fee receipts, refunds, and net collections');
+    builder.drawSectionHeading('Month-Wise Collection Breakdown', 'Monthly verified Cash & Online fee receipts, refunds, and net collections');
     builder.drawTable({
       columns: [
-        { key: 'month', label: 'MONTH', width: 115, bold: true },
-        { key: 'txCount', label: 'RECEIPTS', width: 65, align: 'center' },
-        { key: 'cash', label: 'CASH COLLECTED', width: 115, align: 'right' },
-        { key: 'refunded', label: 'REFUNDED', width: 100, align: 'right', colorKey: 'refundColor' },
-        { key: 'net', label: 'NET COLLECTED', width: 120, align: 'right', bold: true, colorKey: 'netColor' },
+        { key: 'month', label: 'MONTH', width: 98, bold: true },
+        { key: 'txCount', label: 'RECEIPTS', width: 52, align: 'center' },
+        { key: 'cash', label: 'CASH', width: 90, align: 'right' },
+        { key: 'online', label: 'ONLINE', width: 90, align: 'right' },
+        { key: 'refunded', label: 'REFUNDED', width: 85, align: 'right', colorKey: 'refundColor' },
+        { key: 'net', label: 'NET TOTAL', width: 100, align: 'right', bold: true, colorKey: 'netColor' },
       ],
       rows: monthSummaryRows.map((m) => ({
         month: m.monthLabel,
         txCount: String(m.transactionCount),
         cash: inr(m.cashCollected),
+        online: inr(m.onlineCollected),
         refunded: inr(m.refunded),
         refundColor: m.refunded > 0 ? PDF_COLORS.overdue : PDF_COLORS.muted,
         net: inr(m.netCollected),
@@ -616,6 +645,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
         month: 'TOTAL',
         txCount: String(totalMonthTx),
         cash: inr(monthSummaryRows.reduce((s, m) => s + m.cashCollected, 0)),
+        online: inr(monthSummaryRows.reduce((s, m) => s + m.onlineCollected, 0)),
         refunded: inr(monthSummaryRows.reduce((s, m) => s + m.refunded, 0)),
         net: inr(totalMonthNet),
       },
@@ -660,29 +690,33 @@ export async function buildFinancialAndModuleReportPdf(params: {
     });
   } else if (reportType === 'batch') {
     const batchPayable = batchSummaryRows.reduce((s, b) => s + b.payable, 0);
+    const batchCash = batchSummaryRows.reduce((s, b) => s + b.cashCollected, 0);
+    const batchOnline = batchSummaryRows.reduce((s, b) => s + b.onlineCollected, 0);
     const batchCollected = batchSummaryRows.reduce((s, b) => s + b.collected, 0);
     const batchPending = batchSummaryRows.reduce((s, b) => s + b.pending, 0);
     builder.drawKpiRow([
       { label: 'Active Batches', value: String(batchSummaryRows.length), sublabel: 'With fee activity', tone: 'primary' },
-      { label: 'Batch Collected', value: inr(batchCollected), sublabel: `Of ${inr(batchPayable)} payable`, tone: 'paid' },
+      { label: 'Batch Collected', value: inr(batchCollected), sublabel: `Cash ${inr(batchCash)} • Online ${inr(batchOnline)}`, tone: 'paid' },
       { label: 'Batch Pending', value: inr(batchPending), sublabel: 'Outstanding batch dues', tone: batchPending > 0 ? 'saffron' : 'neutral' },
     ]);
 
-    builder.drawSectionHeading('Batch-Wise Collection Breakdown', 'Academic batches compared by total payable, collected, and pending dues');
+    builder.drawSectionHeading('Batch-Wise Collection Breakdown', 'Batches compared by payable, Cash, Online, total collected, and pending dues');
     builder.drawTable({
       columns: [
-        { key: 'batch', label: 'BATCH CODE & NAME', width: 134, bold: true },
-        { key: 'course', label: 'COURSE', width: 88 },
-        { key: 'students', label: 'STUDENTS', width: 58, align: 'center' },
-        { key: 'payable', label: 'PAYABLE', width: 78, align: 'right' },
-        { key: 'collected', label: 'COLLECTED', width: 79, align: 'right', bold: true, colorKey: 'collectedColor' },
-        { key: 'pending', label: 'PENDING', width: 78, align: 'right', colorKey: 'pendingColor' },
+        { key: 'batch', label: 'BATCH CODE & NAME', width: 105, bold: true },
+        { key: 'students', label: 'STD', width: 38, align: 'center' },
+        { key: 'payable', label: 'PAYABLE', width: 72, align: 'right' },
+        { key: 'cash', label: 'CASH', width: 74, align: 'right' },
+        { key: 'online', label: 'ONLINE', width: 74, align: 'right' },
+        { key: 'collected', label: 'COLLECTED', width: 76, align: 'right', bold: true, colorKey: 'collectedColor' },
+        { key: 'pending', label: 'PENDING', width: 76, align: 'right', colorKey: 'pendingColor' },
       ],
       rows: batchSummaryRows.map((b) => ({
         batch: `${b.batchName} (${b.batchCode})`,
-        course: b.courseName,
         students: String(b.studentCount),
         payable: inr(b.payable),
+        cash: inr(b.cashCollected),
+        online: inr(b.onlineCollected),
         collected: inr(b.collected),
         collectedColor: PDF_COLORS.paid,
         pending: inr(b.pending),
@@ -690,9 +724,10 @@ export async function buildFinancialAndModuleReportPdf(params: {
       })),
       totalsRow: {
         batch: 'TOTAL',
-        course: '',
         students: String(batchSummaryRows.reduce((s, b) => s + b.studentCount, 0)),
         payable: inr(batchPayable),
+        cash: inr(batchCash),
+        online: inr(batchOnline),
         collected: inr(batchCollected),
         pending: inr(batchPending),
       },
@@ -816,7 +851,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
       rows: refundPayments.map((p) => ({
         date: formatPdfDate(p.paymentDate),
         student: `${p.student.studentCode} • ${p.student.fullName}`,
-        method: p.paymentMethod.replace(/_/g, ' '),
+        method: formatPaymentMethodLabel(p.paymentMethod),
         reason: p.correctionReason || p.notes || p.referenceNumber || '—',
         amount: inr(Math.abs(Number(p.amount))),
         amountColor: PDF_COLORS.overdue,
@@ -876,6 +911,7 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
     { label: 'Mobile Number', value: student.mobile },
     { label: 'Class & Course', value: `${student.academicClass.name} • ${student.course.name}` },
     { label: 'Batch & Timing', value: `${student.batch.name} (${student.batch.timing})` },
+    { label: 'Student Type', value: formatStudentTypeLabel(student.studentType) },
     { label: 'Admission Date', value: formatPdfDate(student.admissionDate) },
   ];
   if (guardian) profileItems.push({ label: 'Parent / Guardian', value: guardian });
@@ -940,7 +976,7 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
     rows: student.payments.map((p) => ({
       date: formatPdfDate(p.paymentDate),
       receipt: p.receipt?.receiptNumber || '—',
-      method: p.paymentMethod.replace(/_/g, ' '),
+      method: formatPaymentMethodLabel(p.paymentMethod),
       ref: p.referenceNumber || '—',
       status: p.status,
       amount: inr(p.amount),

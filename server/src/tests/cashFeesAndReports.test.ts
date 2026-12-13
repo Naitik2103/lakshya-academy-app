@@ -228,6 +228,9 @@ vi.mock('../config/prisma.js', () => {
     },
     academicYear: {
       findMany: vi.fn(async () => state.academicYears),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+        state.academicYears.find((y) => y.id === where.id) ?? null
+      ),
       findUniqueOrThrow: vi.fn(async () => state.academicYears[0]),
       findFirstOrThrow: vi.fn(async () => state.academicYears[0]),
     },
@@ -436,8 +439,8 @@ describe('Cash-Only Fees, Receipt GSTIN, Retired Razorpay & Reports', () => {
     expect(hostedPayRes.status).toBe(404);
   });
 
-  it('records CASH fee payments, immediately issues receipt, and rejects online/non-cash modes', async () => {
-    for (const rejectedMethod of ['ONLINE_GATEWAY', 'UPI', 'BANK_TRANSFER', 'CHEQUE']) {
+  it('records Cash and Online manual fee payments, immediately issues receipt, and rejects legacy gateway sub-modes', async () => {
+    for (const rejectedMethod of ['UPI', 'BANK_TRANSFER', 'CHEQUE']) {
       const badPay = await request(app)
         .post('/api/payments/record')
         .set('Authorization', `Bearer ${token}`)
@@ -462,8 +465,9 @@ describe('Cash-Only Fees, Receipt GSTIN, Retired Razorpay & Reports', () => {
         courseId: 'course_jee',
         classId: 'cls_12',
         batchId: 'batch_m1',
+        studentType: 'HOSTELLER',
         totalCourseFees: 50000,
-        initialPayment: { amount: 5000, paymentMethod: 'ONLINE_GATEWAY' },
+        initialPayment: { amount: 5000, paymentMethod: 'UPI' },
       });
     expect(badAdmission.status).toBe(400);
 
@@ -483,6 +487,24 @@ describe('Cash-Only Fees, Receipt GSTIN, Retired Razorpay & Reports', () => {
     expect(cashPay.body.receipt.receiptNumber).toBe('LA-UNAI-26-27-0001');
     expect(cashPay.body.receipt.paymentMethod).toBe('CASH');
     expect(Number(cashPay.body.assignment.remainingAmount)).toBe(40000);
+
+    const onlinePay = await request(app)
+      .post('/api/payments/record')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        studentId: 'stu_1',
+        feeAssignmentId: 'assign_1',
+        amount: 10000,
+        paymentMethod: 'ONLINE_GATEWAY',
+        notes: 'Online transfer verified by admin',
+      });
+
+    expect(onlinePay.status).toBe(201);
+    expect(onlinePay.body.payment.paymentMethod).toBe('ONLINE_GATEWAY');
+    expect(onlinePay.body.payment.referenceNumber).toMatch(/^ONLINE-/);
+    expect(onlinePay.body.receipt.receiptNumber).toBe('LA-UNAI-26-27-0002');
+    expect(onlinePay.body.receipt.paymentMethod).toBe('ONLINE_GATEWAY');
+    expect(Number(onlinePay.body.assignment.remainingAmount)).toBe(30000);
   });
 
   it('validates strict 15-character GSTIN, normalizes uppercase, and generates receipt details/PDF with or without GSTIN', async () => {

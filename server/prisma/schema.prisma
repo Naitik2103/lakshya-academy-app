@@ -271,6 +271,7 @@ model Student {
   fatherName      String?
   motherName      String?
   status          StudentStatus          @default(ACTIVE)
+  studentType     StudentType?
   payments        FeePayment[]
   notifications   Notification[]
   paymentLinks    PaymentLink[]
@@ -289,6 +290,7 @@ model Student {
   @@index([courseId])
   @@index([batchId])
   @@index([fullName])
+  @@index([studentType])
   @@map("students")
 }
 
@@ -613,6 +615,11 @@ enum StudentStatus {
   INACTIVE
   COMPLETED
   LEFT
+}
+
+enum StudentType {
+  HOSTELLER
+  TRAVELLING
 }
 
 enum Gender {

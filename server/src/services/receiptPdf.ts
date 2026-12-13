@@ -1,5 +1,6 @@
-import type { AcademySettings, Branch, PaymentRecordStatus, Receipt } from '@prisma/client';
+import type { AcademySettings, Branch, PaymentRecordStatus, Receipt, StudentType } from '@prisma/client';
 import QRCode from 'qrcode';
+import { formatPaymentMethodLabel, formatStudentTypeLabel } from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
 import {
   formatGstinDisplay,
@@ -25,6 +26,7 @@ export interface ReceiptPdfEnrichment {
   student?: {
     mobile?: string | null;
     fatherName?: string | null;
+    studentType?: StudentType | null;
     academicYear?: { name: string } | null;
     parents?: { parent: { fullName: string; mobile: string } }[];
   } | null;
@@ -75,9 +77,11 @@ export async function buildReceiptPdfBuffer(params: {
     enrichment?.student?.academicYear?.name ||
     undefined;
 
+  const paymentModeLabel = formatPaymentMethodLabel(receipt.paymentMethod);
+
   const headerMeta: PdfMetaItem[] = [
     { label: 'Payment Date', value: formatPdfDateTime(receipt.paymentDate) },
-    { label: 'Payment Mode', value: receipt.paymentMethod.replace(/_/g, ' ') },
+    { label: 'Payment Mode', value: paymentModeLabel },
   ];
   if (academicYear) {
     headerMeta.push({ label: 'Academic Year', value: academicYear });
@@ -121,6 +125,9 @@ export async function buildReceiptPdfBuffer(params: {
   if (receipt.className) studentMeta.push({ label: 'Class', value: receipt.className });
   if (receipt.courseName) studentMeta.push({ label: 'Course', value: receipt.courseName });
   if (receipt.batchName) studentMeta.push({ label: 'Batch', value: receipt.batchName });
+  if (enrichment?.student?.studentType) {
+    studentMeta.push({ label: 'Student Type', value: formatStudentTypeLabel(enrichment.student.studentType) });
+  }
   if (guardianName) studentMeta.push({ label: 'Guardian', value: guardianName });
   if (studentMobile) studentMeta.push({ label: 'Mobile', value: studentMobile });
 
@@ -168,7 +175,7 @@ export async function buildReceiptPdfBuffer(params: {
     },
     {
       desc: statusInfo.label === 'REFUNDED' ? 'Refunded Amount' : 'Current Payment',
-      detail: `${receipt.paymentMethod.replace(/_/g, ' ')} payment verified`,
+      detail: `${paymentModeLabel} payment verified`,
       amount: inr(Math.abs(Number(receipt.amountPaid))),
       color: statusInfo.label === 'REFUNDED' ? PDF_COLORS.overdue : PDF_COLORS.paid,
     }
@@ -221,7 +228,7 @@ export async function buildReceiptPdfBuffer(params: {
 
   // Payment Reference Section (non-overlapping structured metadata)
   const paymentRefMeta: PdfMetaItem[] = [
-    { label: 'Payment Mode', value: receipt.paymentMethod.replace(/_/g, ' ') },
+    { label: 'Payment Mode', value: paymentModeLabel },
     { label: 'Reference ID', value: receipt.transactionRef || receipt.feePaymentId },
     { label: 'Issued By', value: receipt.issuedBy },
     { label: 'Status', value: statusInfo.label },
@@ -261,7 +268,7 @@ export async function buildReceiptPdfBuffer(params: {
     .font(fonts.regular)
     .fontSize(7.6)
     .text(
-      `Scan QR to verify official ${receipt.paymentMethod.replace(/_/g, ' ')} payment record for Student ID ${receipt.studentCode}.`,
+      `Scan QR to verify official ${paymentModeLabel} payment record for Student ID ${receipt.studentCode}.`,
       qrTextX,
       sigTop + 30,
       { width: qrTextW, lineGap: 1.5 }

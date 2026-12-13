@@ -398,6 +398,7 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
       courseId: 'course_1',
       classId: 'class_1',
       batchId: 'batch_1',
+      studentType: 'HOSTELLER',
       totalCourseFees: 25000,
     };
 
@@ -444,6 +445,7 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
         courseId: 'course_1',
         classId: 'class_1',
         batchId: 'batch_1',
+        studentType: 'HOSTELLER',
         totalCourseFees: 25000,
       });
 

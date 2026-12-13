@@ -1,4 +1,4 @@
-import { FeeStatus, PaymentMethod, PaymentRecordStatus, RoleType } from '@prisma/client';
+import { FeeStatus, PaymentRecordStatus, RoleType } from '@prisma/client';
 import * as XLSX from 'xlsx';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
@@ -13,6 +13,13 @@ import {
   type SupportedPdfReportType,
 } from '../services/reportPdf.js';
 import { createRouter } from '../utils/createRouter.js';
+import {
+  buildPaymentMethodPrismaFilter,
+  formatPaymentMethodLabel,
+  getIstReportingWindows,
+  normalizeStudentTypeFilter,
+  summarizePaymentsCashOnline,
+} from '../utils/feeClassification.js';
 
 const router = createRouter();
 
@@ -39,59 +46,88 @@ function buildDateFilter(fromDate?: string, toDate?: string, month?: string) {
 async function queryReportData(params: {
   user: NonNullable<Express.Request['user']>;
   branchId?: string;
+  academicYearId?: string;
   classId?: string;
   batchId?: string;
+  studentType?: string;
   paymentMethod?: string;
   month?: string;
   fromDate?: string;
   toDate?: string;
+  includeUnclippedPeriods?: boolean;
 }) {
   const scopedBranchId = resolveBranchFilter(params.user, params.branchId);
   const dateRange = buildDateFilter(params.fromDate, params.toDate, params.month);
+  const parsedMethod = buildPaymentMethodPrismaFilter(params.paymentMethod);
+  const parsedStudentType = normalizeStudentTypeFilter(params.studentType);
 
-  const paymentWhere: Record<string, unknown> = {
-    status: { in: [PaymentRecordStatus.VERIFIED, PaymentRecordStatus.REFUNDED] },
-  };
-  if (scopedBranchId) paymentWhere.branchId = scopedBranchId;
-  if (params.paymentMethod && params.paymentMethod !== 'ALL') {
-    paymentWhere.paymentMethod = params.paymentMethod as PaymentMethod;
-  }
-  if (dateRange) paymentWhere.paymentDate = dateRange;
-
-  if (params.classId && params.classId !== 'ALL') {
-    paymentWhere.student = { ...(paymentWhere.student as object), classId: params.classId };
-  }
-  if (params.batchId && params.batchId !== 'ALL') {
-    paymentWhere.student = { ...(paymentWhere.student as object), batchId: params.batchId };
-  }
-
-  const assignmentWhere: Record<string, unknown> = {};
   const studentFilter: Record<string, unknown> = {};
   if (scopedBranchId) studentFilter.branchId = scopedBranchId;
+  if (params.academicYearId && params.academicYearId !== 'ALL') {
+    studentFilter.academicYearId = params.academicYearId;
+  }
   if (params.classId && params.classId !== 'ALL') studentFilter.classId = params.classId;
   if (params.batchId && params.batchId !== 'ALL') studentFilter.batchId = params.batchId;
+  if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
+
+  const basePaymentWhere: Record<string, unknown> = {
+    status: { in: [PaymentRecordStatus.VERIFIED, PaymentRecordStatus.REFUNDED] },
+  };
+  if (scopedBranchId) basePaymentWhere.branchId = scopedBranchId;
+  if (parsedMethod) basePaymentWhere.paymentMethod = parsedMethod;
+
+  const paymentStudentFilter: Record<string, unknown> = {};
+  if (params.academicYearId && params.academicYearId !== 'ALL') {
+    paymentStudentFilter.academicYearId = params.academicYearId;
+  }
+  if (params.classId && params.classId !== 'ALL') paymentStudentFilter.classId = params.classId;
+  if (params.batchId && params.batchId !== 'ALL') paymentStudentFilter.batchId = params.batchId;
+  if (parsedStudentType !== undefined) paymentStudentFilter.studentType = parsedStudentType;
+  if (Object.keys(paymentStudentFilter).length > 0) basePaymentWhere.student = paymentStudentFilter;
+
+  const paymentWhere: Record<string, unknown> = {
+    ...basePaymentWhere,
+    ...(dateRange ? { paymentDate: dateRange } : {}),
+  };
+
+  const assignmentWhere: Record<string, unknown> = {};
+  if (params.academicYearId && params.academicYearId !== 'ALL') {
+    assignmentWhere.academicYearId = params.academicYearId;
+  }
   if (Object.keys(studentFilter).length > 0) assignmentWhere.student = studentFilter;
 
-  const [payments, assignments, branches, batches] = await Promise.all([
+  const paymentInclude = {
+    student: {
+      select: {
+        id: true,
+        studentCode: true,
+        fullName: true,
+        mobile: true,
+        studentType: true,
+        academicYearId: true,
+        classId: true,
+        course: { select: { name: true } },
+        academicClass: { select: { name: true } },
+        batch: { select: { id: true, name: true, code: true } },
+      },
+    },
+    branch: { select: { id: true, name: true, code: true } },
+    receipt: { select: { id: true, receiptNumber: true } },
+  };
+
+  const [payments, unclippedPayments, assignments, branches, batches] = await Promise.all([
     prisma.feePayment.findMany({
       where: paymentWhere,
-      include: {
-        student: {
-          select: {
-            id: true,
-            studentCode: true,
-            fullName: true,
-            mobile: true,
-            course: { select: { name: true } },
-            academicClass: { select: { name: true } },
-            batch: { select: { id: true, name: true, code: true } },
-          },
-        },
-        branch: { select: { id: true, name: true, code: true } },
-        receipt: { select: { id: true, receiptNumber: true } },
-      },
+      include: paymentInclude,
       orderBy: { paymentDate: 'desc' },
     }),
+    dateRange && params.includeUnclippedPeriods
+      ? prisma.feePayment.findMany({
+          where: basePaymentWhere,
+          include: paymentInclude,
+          orderBy: { paymentDate: 'desc' },
+        })
+      : Promise.resolve(null),
     prisma.studentFeeAssignment.findMany({
       where: assignmentWhere,
       include: {
@@ -101,6 +137,9 @@ async function queryReportData(params: {
             studentCode: true,
             fullName: true,
             mobile: true,
+            studentType: true,
+            academicYearId: true,
+            classId: true,
             branch: { select: { id: true, name: true } },
             course: { select: { name: true } },
             academicClass: { select: { name: true } },
@@ -114,13 +153,23 @@ async function queryReportData(params: {
     prisma.batch.findMany({
       where: {
         ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+        ...(params.academicYearId && params.academicYearId !== 'ALL'
+          ? { academicYearId: params.academicYearId }
+          : {}),
+        ...(params.classId && params.classId !== 'ALL' ? { classId: params.classId } : {}),
         ...(params.batchId && params.batchId !== 'ALL' ? { id: params.batchId } : {}),
       },
       include: { course: { select: { name: true } } },
     }),
   ]);
 
-  return { payments, assignments, branches, batches };
+  return {
+    payments,
+    periodPayments: unclippedPayments ?? payments,
+    assignments,
+    branches,
+    batches,
+  };
 }
 
 router.get(
@@ -128,46 +177,59 @@ router.get(
   authenticate,
   requirePermission('canViewReports'),
   async (req, res) => {
-    const { branchId, classId, batchId, paymentMethod, month, fromDate, toDate } = req.query as Record<
-      string,
-      string | undefined
-    >;
-
-    const { payments, assignments, branches, batches } = await queryReportData({
-      user: req.user!,
+    const {
       branchId,
+      academicYearId,
       classId,
       batchId,
+      studentType,
       paymentMethod,
       month,
       fromDate,
       toDate,
+    } = req.query as Record<string, string | undefined>;
+
+    const { payments, periodPayments, assignments, branches, batches } = await queryReportData({
+      user: req.user!,
+      branchId,
+      academicYearId,
+      classId,
+      batchId,
+      studentType,
+      paymentMethod,
+      month,
+      fromDate,
+      toDate,
+      includeUnclippedPeriods: true,
     });
 
+    const windows = getIstReportingWindows();
+    const todayPeriod = summarizePaymentsCashOnline(periodPayments, windows.todayStart, windows.todayEnd);
+    const yesterdayPeriod = summarizePaymentsCashOnline(
+      periodPayments,
+      windows.yesterdayStart,
+      windows.yesterdayEnd
+    );
+    const weekPeriod = summarizePaymentsCashOnline(periodPayments, windows.weekStart, windows.weekEnd);
+    const monthPeriod = summarizePaymentsCashOnline(periodPayments, windows.monthStart, windows.monthEnd);
+    const customPeriod = summarizePaymentsCashOnline(payments);
+
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const startOfWeek = new Date(startOfToday);
-    startOfWeek.setDate(startOfToday.getDate() - 6);
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const startOfYear = new Date(now.getFullYear(), 0, 1);
+    const startOfToday = windows.todayStart;
+    const startOfYear = new Date(Date.UTC(now.getUTCFullYear(), 0, 1) - 330 * 60 * 1000);
 
     const positivePayments = payments.filter((p) => !p.isRefund && Number(p.amount) > 0);
     const refundPayments = payments.filter((p) => p.isRefund || Number(p.amount) < 0);
 
-    const dailyCollection = payments
-      .filter((p) => p.paymentDate >= startOfToday)
-      .reduce((s, p) => s + Number(p.amount), 0);
-    const weeklyCollection = payments
-      .filter((p) => p.paymentDate >= startOfWeek)
-      .reduce((s, p) => s + Number(p.amount), 0);
-    const monthlyCollection = payments
-      .filter((p) => p.paymentDate >= startOfMonth)
-      .reduce((s, p) => s + Number(p.amount), 0);
-    const yearlyCollection = payments
+    const dailyCollection = todayPeriod.total;
+    const yesterdayCollection = yesterdayPeriod.total;
+    const weeklyCollection = weekPeriod.total;
+    const monthlyCollection = monthPeriod.total;
+    const yearlyCollection = periodPayments
       .filter((p) => p.paymentDate >= startOfYear)
       .reduce((s, p) => s + Number(p.amount), 0);
-    const totalFilteredCollection = payments.reduce((s, p) => s + Number(p.amount), 0);
-    const totalRefunded = refundPayments.reduce((s, p) => s + Math.abs(Number(p.amount)), 0);
+    const totalFilteredCollection = customPeriod.total;
+    const totalRefunded = customPeriod.refunded;
 
     const totalExpected = assignments.reduce((s, a) => s + Number(a.totalPayable), 0);
     const totalPending = assignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
@@ -202,18 +264,50 @@ router.get(
     const batchWise = batches.map((b) => {
       const batchAssignments = assignments.filter((a) => a.student.batch.id === b.id);
       const batchPayments = payments.filter((p) => p.student.batch.id === b.id);
+      const paymentSplit = summarizePaymentsCashOnline(batchPayments);
       const totalPayable = batchAssignments.reduce((s, a) => s + Number(a.totalPayable), 0);
-      const collected = batchPayments.reduce((s, p) => s + Number(p.amount), 0);
+      const collected = paymentSplit.total;
+
+      const studentLedgerMap = new Map<
+        string,
+        { paid: number; remaining: number; hasPartial: boolean }
+      >();
+      for (const a of batchAssignments) {
+        const cur = studentLedgerMap.get(a.student.id) ?? { paid: 0, remaining: 0, hasPartial: false };
+        cur.paid += Number(a.paidAmount);
+        cur.remaining += Number(a.remainingAmount);
+        if (a.status === FeeStatus.PARTIAL) cur.hasPartial = true;
+        studentLedgerMap.set(a.student.id, cur);
+      }
+
+      let paidStudents = 0;
+      let partialStudents = 0;
+      let pendingStudents = 0;
+      for (const entry of studentLedgerMap.values()) {
+        if (entry.remaining <= 0) {
+          paidStudents += 1;
+        } else if (entry.paid > 0 || entry.hasPartial) {
+          partialStudents += 1;
+        } else {
+          pendingStudents += 1;
+        }
+      }
+
       return {
         batchId: b.id,
         batchName: b.name,
         code: b.code,
         courseName: b.course.name,
-        studentCount: new Set(batchAssignments.map((a) => a.student.id)).size,
-        transactionCount: batchPayments.filter((p) => !p.isRefund && Number(p.amount) > 0).length,
+        studentCount: studentLedgerMap.size,
+        transactionCount: paymentSplit.transactionCount,
         totalPayable,
         collected,
+        cashCollected: paymentSplit.cash,
+        onlineCollected: paymentSplit.online,
         pending: batchAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0),
+        paidStudents,
+        partialStudents,
+        pendingStudents,
         collectionRate: totalPayable > 0 ? Math.round((Math.max(0, collected) / totalPayable) * 100) : 0,
         discounts: batchAssignments.reduce(
           (s, a) => s + Number(a.discountAmount) + Number(a.scholarshipAmount),
@@ -270,16 +364,26 @@ router.get(
     res.json({
       totals: {
         dailyCollection,
+        yesterdayCollection,
         weeklyCollection,
         monthlyCollection,
         yearlyCollection,
         totalFilteredCollection,
+        cashCollection: customPeriod.cash,
+        onlineCollection: customPeriod.online,
         totalExpected,
         totalPending,
         totalOverdue,
         totalDiscounts,
         totalRefunded,
         transactionCount: payments.length,
+      },
+      periods: {
+        today: todayPeriod,
+        yesterday: yesterdayPeriod,
+        thisWeek: weekPeriod,
+        thisMonth: monthPeriod,
+        customRange: customPeriod,
       },
       byMethod: Array.from(methodMap.values()),
       branchRevenue,
@@ -304,8 +408,10 @@ router.get(
     const {
       reportType = 'collections',
       branchId,
+      academicYearId,
       classId,
       batchId,
+      studentType,
       paymentMethod,
       month,
       fromDate,
@@ -315,8 +421,10 @@ router.get(
     const { payments, assignments, batches } = await queryReportData({
       user: req.user!,
       branchId,
+      academicYearId,
       classId,
       batchId,
+      studentType,
       paymentMethod,
       month,
       fromDate,
@@ -357,6 +465,7 @@ router.get(
         'Verified Payments': m.transactionCount,
         'Refund Entries': m.refundCount,
         'Cash Collected (INR)': m.cashCollected,
+        'Online Collected (INR)': m.onlineCollected,
         'Gross Collected (INR)': m.grossCollected,
         'Refunded (INR)': m.refunded,
         'Net Collected (INR)': m.netCollected,
@@ -366,14 +475,36 @@ router.get(
       rows = batches.map((b) => {
         const ba = assignments.filter((a) => a.student.batch.id === b.id);
         const bp = payments.filter((p) => p.student.batch.id === b.id);
+        const split = summarizePaymentsCashOnline(bp);
+        const byStu = new Map<string, { paid: number; remaining: number; partial: boolean }>();
+        for (const a of ba) {
+          const cur = byStu.get(a.student.id) ?? { paid: 0, remaining: 0, partial: false };
+          cur.paid += Number(a.paidAmount);
+          cur.remaining += Number(a.remainingAmount);
+          if (a.status === FeeStatus.PARTIAL) cur.partial = true;
+          byStu.set(a.student.id, cur);
+        }
+        let paidStudents = 0;
+        let partialStudents = 0;
+        let pendingStudents = 0;
+        for (const st of byStu.values()) {
+          if (st.remaining <= 0) paidStudents += 1;
+          else if (st.paid > 0 || st.partial) partialStudents += 1;
+          else pendingStudents += 1;
+        }
         return {
           'Batch Code': b.code,
           'Batch Name': b.name,
           Course: b.course.name,
-          Students: new Set(ba.map((a) => a.student.id)).size,
+          Students: byStu.size,
           'Total Payable (INR)': ba.reduce((s, a) => s + Number(a.totalPayable), 0),
-          'Collected (INR)': bp.reduce((s, p) => s + Number(p.amount), 0),
+          'Cash Collected (INR)': split.cash,
+          'Online Collected (INR)': split.online,
+          'Collected (INR)': split.total,
           'Pending (INR)': ba.reduce((s, a) => s + Number(a.remainingAmount), 0),
+          'Paid Students': paidStudents,
+          'Partial Students': partialStudents,
+          'Pending Students': pendingStudents,
         };
       });
     } else if (reportType === 'discounts') {
@@ -397,7 +528,7 @@ router.get(
           Date: p.paymentDate.toISOString().slice(0, 10),
           'Student ID': p.student.studentCode,
           'Student Name': p.student.fullName,
-          Method: p.paymentMethod.replace(/_/g, ' '),
+          Method: formatPaymentMethodLabel(p.paymentMethod),
           Reference: p.referenceNumber || '-',
           'Refund Amount (INR)': Math.abs(Number(p.amount)),
           Reason: p.correctionReason || p.notes || '-',
@@ -412,7 +543,7 @@ router.get(
         Course: p.student.course.name,
         Batch: p.student.batch.name,
         Branch: p.branch.name,
-        Method: p.paymentMethod.replace(/_/g, ' '),
+        Method: formatPaymentMethodLabel(p.paymentMethod),
         Reference: p.referenceNumber || '-',
         'Amount (INR)': Number(p.amount),
         Type: p.isRefund ? 'Refund' : p.isCorrection ? 'Correction' : 'Payment',
@@ -437,8 +568,10 @@ router.get(
     const {
       reportType: rawReportType,
       branchId,
+      academicYearId,
       classId,
       batchId,
+      studentType,
       paymentMethod,
       month,
       fromDate,
@@ -503,8 +636,10 @@ router.get(
     const { payments, assignments, batches } = await queryReportData({
       user: req.user!,
       branchId,
+      academicYearId,
       classId,
       batchId,
+      studentType,
       paymentMethod,
       month,
       fromDate,
@@ -513,12 +648,18 @@ router.get(
 
     const selectedBatch =
       batchId && batchId !== 'ALL' ? batches.find((b) => b.id === batchId) : undefined;
+    const selectedYear =
+      academicYearId && academicYearId !== 'ALL'
+        ? await prisma.academicYear.findUnique({ where: { id: academicYearId }, select: { name: true } })
+        : null;
 
     const pdfBuffer = await buildFinancialAndModuleReportPdf({
       reportType,
       settings,
       branch: activeBranch,
+      academicYearLabel: selectedYear?.name,
       batchLabel: selectedBatch ? `${selectedBatch.name} (${selectedBatch.code})` : undefined,
+      studentType,
       paymentMethod,
       fromDate: fromDate || (month ? `${month} (Full Month)` : undefined),
       toDate,

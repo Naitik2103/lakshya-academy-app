@@ -22,7 +22,7 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { BatchItem, CourseItem, StudentListItem } from '@/types/api';
-import { formatDate, formatINR } from '@/utils/format';
+import { formatDate, formatINR, formatStudentType } from '@/utils/format';
 
 interface StudentsPageResponse {
   data: StudentListItem[];
@@ -47,10 +47,17 @@ const SORT_OPTIONS = [
   { label: 'Highest Due First', value: 'outstandingAmount:desc' },
 ];
 
+const STUDENT_TYPE_FILTERS = [
+  { label: 'All Types', value: 'ALL' },
+  { label: 'Hosteller', value: 'HOSTELLER' },
+  { label: 'Travelling', value: 'TRAVELLING' },
+];
+
 export default function StudentsListScreen() {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [studentTypeFilter, setStudentTypeFilter] = useState('ALL');
   const [batchId, setBatchId] = useState('ALL');
   const [courseId, setCourseId] = useState('ALL');
   const [sortOption, setSortOption] = useState('createdAt:desc');
@@ -69,13 +76,17 @@ export default function StudentsListScreen() {
   });
 
   const studentsQuery = useInfiniteQuery({
-    queryKey: ['students', { search, statusFilter, batchId, courseId, sortBy, sortOrder }],
+    queryKey: [
+      'students',
+      { search, statusFilter, studentTypeFilter, batchId, courseId, sortBy, sortOrder },
+    ],
     initialPageParam: 1,
     queryFn: ({ pageParam }) =>
       apiRequest<StudentsPageResponse>('/api/students', {
         params: {
           search: search.trim() || undefined,
           status: statusFilter,
+          studentType: studentTypeFilter !== 'ALL' ? studentTypeFilter : undefined,
           batchId,
           courseId,
           sortBy,
@@ -164,6 +175,24 @@ export default function StudentsListScreen() {
         </ScrollView>
       </View>
 
+      {/* Student Type Filter Strip */}
+      <View style={styles.typeStripRow}>
+        {STUDENT_TYPE_FILTERS.map((tf) => {
+          const active = tf.value === studentTypeFilter;
+          return (
+            <Pressable
+              key={tf.value}
+              onPress={() => setStudentTypeFilter(tf.value)}
+              style={[styles.typeFilterPill, active && styles.typeFilterPillActive]}
+            >
+              <Text style={[styles.typeFilterText, active && styles.typeFilterTextActive]}>
+                {tf.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
       {/* Collapsible Advanced Filters */}
       {showFilters ? (
         <View style={styles.filterDrawer}>
@@ -221,7 +250,9 @@ export default function StudentsListScreen() {
               <EditorialCard style={styles.studentCard}>
                 <View style={styles.cardTop}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.code}>{item.studentCode}</Text>
+                    <Text style={styles.code}>
+                      {item.studentCode} • {formatStudentType(item.studentType)}
+                    </Text>
                     <Text style={styles.name}>{item.fullName}</Text>
                     <Text style={styles.meta}>
                       {item.course.name} • {item.batch.name}
@@ -331,6 +362,27 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
   chipText: { fontSize: 12.5, fontWeight: '600', color: colors.slate },
   chipTextActive: { color: colors.white },
+  typeStripRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: spacing.base,
+    paddingBottom: 8,
+  },
+  typeFilterPill: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+  },
+  typeFilterPillActive: {
+    backgroundColor: colors.primarySoft,
+    borderColor: colors.primary,
+  },
+  typeFilterText: { fontSize: 12, fontWeight: '600', color: colors.slate },
+  typeFilterTextActive: { color: colors.primaryDark, fontWeight: '700' },
   filterDrawer: {
     backgroundColor: colors.surface,
     borderBottomWidth: 1,

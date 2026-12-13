@@ -8,6 +8,7 @@ import {
   PaymentRecordStatus,
   RoleType,
   StudentStatus,
+  StudentType,
 } from '@prisma/client';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
@@ -32,6 +33,7 @@ import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import { buildStudentProfilePdfBuffer } from '../services/reportPdf.js';
 import { nextReceiptNumber, nextStudentCode } from '../services/sequenceService.js';
 import { createRouter } from '../utils/createRouter.js';
+import { manualPaymentMethodSchema, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
 import { generateTemporaryPassword } from '../utils/password.js';
 import {
@@ -80,6 +82,9 @@ const createStudentSchema = z
     courseId: z.string().min(1),
     classId: z.string().min(1),
     batchId: z.string().min(1),
+    studentType: z.nativeEnum(StudentType, {
+      errorMap: () => ({ message: 'Student type (Hosteller or Travelling) is required' }),
+    }),
     academicYearId: z.string().optional(),
     admissionDate: z.string().optional(),
     totalCourseFees: z.coerce.number().min(0),
@@ -94,12 +99,7 @@ const createStudentSchema = z
     initialPayment: z
       .object({
         amount: z.coerce.number().positive(),
-        paymentMethod: z
-          .nativeEnum(PaymentMethod)
-          .default(PaymentMethod.CASH)
-          .refine((val) => val === PaymentMethod.CASH, {
-            message: 'Only CASH fee payments are accepted.',
-          }),
+        paymentMethod: manualPaymentMethodSchema,
         referenceNumber: z.string().optional(),
         notes: z.string().optional(),
       })
@@ -153,6 +153,7 @@ const updateStudentSchema = z
     courseId: z.string().min(1).optional(),
     classId: z.string().min(1).optional(),
     batchId: z.string().min(1).optional(),
+    studentType: z.nativeEnum(StudentType).nullable().optional(),
     status: z.nativeEnum(StudentStatus).optional(),
     isActive: z.boolean().optional(),
   })
@@ -287,6 +288,7 @@ router.get(
       branchId,
       courseId,
       batchId,
+      studentType,
       status,
       admissionFrom,
       admissionTo,
@@ -304,6 +306,8 @@ router.get(
     if (scopedBranchId) where.branchId = scopedBranchId;
     if (courseId && courseId !== 'ALL') where.courseId = courseId;
     if (batchId && batchId !== 'ALL') where.batchId = batchId;
+    const parsedStudentType = normalizeStudentTypeFilter(studentType);
+    if (parsedStudentType !== undefined) where.studentType = parsedStudentType;
 
     if (req.user!.roleType === RoleType.TEACHER && !req.user!.permissions.canViewStudents) {
       where.batchId = { in: req.user!.assignedBatchIds };
@@ -1379,6 +1383,7 @@ router.post(
           courseId: body.courseId,
           classId: body.classId,
           batchId: body.batchId,
+          studentType: body.studentType,
           academicYearId: academicYear.id,
           admissionDate: body.admissionDate ? new Date(body.admissionDate) : new Date(),
           totalCourseFees: body.totalCourseFees,
@@ -1474,7 +1479,8 @@ router.post(
             paymentDate,
             paymentMethod: body.initialPayment.paymentMethod,
             referenceNumber:
-              body.initialPayment.referenceNumber || `${body.initialPayment.paymentMethod}-${Date.now()}`,
+              body.initialPayment.referenceNumber?.trim() ||
+              `${body.initialPayment.paymentMethod === PaymentMethod.CASH ? 'CASH' : 'ONLINE'}-${Date.now()}`,
             status: PaymentRecordStatus.VERIFIED,
             notes: body.initialPayment.notes ?? 'Initial admission payment',
             recordedByUserId: req.user!.id,
@@ -1740,6 +1746,7 @@ router.put(
         courseId: body.courseId,
         classId: body.classId,
         batchId: body.batchId,
+        studentType: body.studentType !== undefined ? body.studentType : undefined,
         status: nextStatus,
         isActive: nextStatus ? nextStatus === StudentStatus.ACTIVE : body.isActive,
       },

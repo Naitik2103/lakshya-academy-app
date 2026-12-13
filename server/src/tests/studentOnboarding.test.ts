@@ -624,6 +624,7 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
         courseId: 'course_1',
         classId: 'class_1',
         batchId: 'batch_1',
+        studentType: 'HOSTELLER',
         totalCourseFees: 20000,
         discount: 2000,
         initialPayment: { amount: 5000, paymentMethod: PaymentMethod.CASH },
@@ -730,6 +731,7 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
         courseId: 'course_1',
         classId: 'class_1',
         batchId: 'batch_1',
+        studentType: 'HOSTELLER',
         totalCourseFees: 19000,
         discount: 0,
       });
@@ -809,6 +811,7 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
         courseId: 'course_1',
         classId: 'class_1',
         batchId: 'batch_1',
+        studentType: 'HOSTELLER',
         totalCourseFees: 18000,
         discount: 0,
         initialPayment: { amount: 4000, paymentMethod: PaymentMethod.CASH },
@@ -861,6 +864,7 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
         courseId: 'course_1',
         classId: 'class_1',
         batchId: 'batch_1',
+        studentType: 'HOSTELLER',
         totalCourseFees: 15000,
         discount: 0,
       });
@@ -894,6 +898,7 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
         courseId: 'course_1',
         classId: 'class_1',
         batchId: 'batch_1',
+        studentType: 'HOSTELLER',
         totalCourseFees: 16000,
         discount: 0,
       });

@@ -14,7 +14,7 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { AcademySettingsData, ReceiptItem } from '@/types/api';
 import { downloadAndShareBackendFile, downloadBackendFileToCache } from '@/utils/files';
-import { formatDateTime, formatINR, formatPaymentMethod } from '@/utils/format';
+import { formatDateTime, formatINR, formatPaymentMethod, formatStudentType } from '@/utils/format';
 
 interface ReceiptDetailResponse {
   receipt: ReceiptItem;
@@ -212,6 +212,7 @@ export default function ReceiptDetailScreen() {
                 <tr><td style="padding:6px 0; color:#737D83; width:34%;">Class</td><td style="font-weight:700;">${escapeHtml(receipt.className)}</td></tr>
                 <tr><td style="padding:6px 0; color:#737D83;">Course</td><td style="font-weight:700;">${escapeHtml(receipt.courseName)}</td></tr>
                 ${batchCell}
+                ${receipt.student?.studentType ? `<tr><td style="padding:6px 0; color:#737D83;">Student Type</td><td style="font-weight:700;">${escapeHtml(formatStudentType(receipt.student.studentType))}</td></tr>` : ''}
                 ${ayCell}
               </table>
             </div>
@@ -340,6 +341,9 @@ export default function ReceiptDetailScreen() {
               {receipt.className ? <MetaRow label="Class" value={receipt.className} /> : null}
               {receipt.courseName ? <MetaRow label="Course" value={receipt.courseName} /> : null}
               {receipt.batchName ? <MetaRow label="Batch" value={receipt.batchName} /> : null}
+              {receipt.student?.studentType ? (
+                <MetaRow label="Student Type" value={formatStudentType(receipt.student.studentType)} />
+              ) : null}
               {academicYear ? <MetaRow label="Academic Year" value={academicYear} /> : null}
             </View>
           </View>

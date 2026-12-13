@@ -22,9 +22,9 @@ import { ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { StudentDetailResponse, StudentStatus } from '@/types/api';
+import type { StudentDetailResponse, StudentStatus, StudentType } from '@/types/api';
 import { downloadAndShareBackendFile } from '@/utils/files';
-import { formatDate, formatINR, formatPaymentMethod } from '@/utils/format';
+import { formatDate, formatINR, formatPaymentMethod, formatStudentType } from '@/utils/format';
 import {
   type EditStudentFormState,
   evaluateEditStudentForm,
@@ -49,6 +49,7 @@ export default function StudentProfileScreen() {
     motherName: '',
     mobile: '',
     alternateMobile: '',
+    studentType: null,
     status: 'ACTIVE',
   });
   const [editFirstName, setEditFirstName] = useState('');
@@ -57,6 +58,7 @@ export default function StudentProfileScreen() {
   const [editMotherName, setEditMotherName] = useState('');
   const [editMobile, setEditMobile] = useState('');
   const [editAlternateMobile, setEditAlternateMobile] = useState('');
+  const [editStudentType, setEditStudentType] = useState<StudentType | null>(null);
   const [selectedStatus, setSelectedStatus] = useState<StudentStatus>('ACTIVE');
   const [editTouched, setEditTouched] = useState<Record<string, boolean>>({});
   const [editSubmitted, setEditSubmitted] = useState(false);
@@ -82,6 +84,7 @@ export default function StudentProfileScreen() {
       motherName: editMotherName,
       mobile: editMobile,
       alternateMobile: editAlternateMobile,
+      studentType: editStudentType,
       status: selectedStatus,
     },
     editInitialState
@@ -208,6 +211,7 @@ export default function StudentProfileScreen() {
                   motherName: s.motherName || '',
                   mobile: s.mobile || '',
                   alternateMobile: s.alternateMobile || '',
+                  studentType: s.studentType ?? null,
                   status: s.status,
                 };
                 setEditInitialState(snapshot);
@@ -217,6 +221,7 @@ export default function StudentProfileScreen() {
                 setEditMotherName(snapshot.motherName);
                 setEditMobile(snapshot.mobile);
                 setEditAlternateMobile(snapshot.alternateMobile);
+                setEditStudentType(snapshot.studentType ?? null);
                 setSelectedStatus(s.status);
                 setEditTouched({});
                 setEditSubmitted(false);
@@ -244,7 +249,13 @@ export default function StudentProfileScreen() {
         {/* Financial Overview Card */}
         <EditorialCard accent="primary" style={styles.card}>
           <View style={styles.topMeta}>
-            <StatusBadge label={s.status} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <StatusBadge label={s.status} />
+              <StatusBadge
+                label={formatStudentType(s.studentType)}
+                tone={s.studentType ? 'primary' : 'neutral'}
+              />
+            </View>
             <Text style={styles.branchTag}>{s.branch.name}</Text>
           </View>
 
@@ -276,7 +287,7 @@ export default function StudentProfileScreen() {
           {hasPermission('canCollectFees') && totalRemaining > 0 ? (
             <View style={{ gap: 10, marginTop: 14 }}>
               <Button
-                title="Collect Cash Fee"
+                title="Collect Fee"
                 icon={<Ionicons name="cash-outline" size={18} color={colors.white} />}
                 onPress={() =>
                   router.push({
@@ -320,6 +331,7 @@ export default function StudentProfileScreen() {
           <Text style={styles.sectionTitle}>Student & Guardian Details</Text>
           <InfoRow label="Course" value={s.course.name} />
           <InfoRow label="Batch / Class" value={`${s.batch.name} (${s.academicClass.name})`} />
+          <InfoRow label="Student Type" value={formatStudentType(s.studentType)} />
           <InfoRow label="Father's Name" value={s.fatherName || s.parents[0]?.parent.fullName || '—'} />
           {s.motherName ? <InfoRow label="Mother's Name" value={s.motherName} /> : null}
           <InfoRow label="Mobile" value={s.mobile} />
@@ -601,6 +613,22 @@ export default function StudentProfileScreen() {
                     ? (editValidationErrors.alternateMobile ?? undefined)
                     : undefined
                 }
+              />
+              <OptionPicker
+                label="Student Type"
+                value={editStudentType ?? 'UNCLASSIFIED'}
+                onSelect={(v) => {
+                  if (v === 'HOSTELLER' || v === 'TRAVELLING') {
+                    setEditStudentType(v);
+                  }
+                }}
+                options={[
+                  ...(editInitialState.studentType === null
+                    ? [{ label: 'Not Classified (Keep Legacy Unchanged)', value: 'UNCLASSIFIED' }]
+                    : []),
+                  { label: 'Hosteller', value: 'HOSTELLER' },
+                  { label: 'Travelling', value: 'TRAVELLING' },
+                ]}
               />
               <OptionPicker
                 label="Enrollment Status"

@@ -75,6 +75,7 @@ export interface EditStudentFormState {
   motherName: string;
   mobile: string;
   alternateMobile: string;
+  studentType?: 'HOSTELLER' | 'TRAVELLING' | null;
   status: string;
 }
 
@@ -178,6 +179,9 @@ export function evaluateEditStudentForm(
     }
     if (current.status !== initial.status) {
       payload.status = current.status;
+    }
+    if (current.studentType !== undefined && current.studentType !== initial.studentType) {
+      payload.studentType = current.studentType;
     }
   }
 

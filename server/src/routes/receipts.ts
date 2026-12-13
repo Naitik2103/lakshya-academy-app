@@ -5,6 +5,7 @@ import { canAccessStudent, resolveBranchFilter } from '../middleware/rbac.js';
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
 import { createRouter } from '../utils/createRouter.js';
+import { isOnlinePaymentMethod, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
 import { generateQrDataUrl } from '../utils/qrCode.js';
 
 const router = createRouter();
@@ -18,7 +19,17 @@ function canStaffAccessReceipts(reqUser: NonNullable<Express.Request['user']>): 
 }
 
 router.get('/', authenticate, async (req, res) => {
-  const { branchId, studentId, search } = req.query as Record<string, string | undefined>;
+  const {
+    branchId,
+    academicYearId,
+    classId,
+    batchId,
+    studentId,
+    studentType,
+    paymentMethod,
+    status,
+    search,
+  } = req.query as Record<string, string | undefined>;
   const where: Record<string, unknown> = {};
 
   if (req.user!.roleType === RoleType.STUDENT) {
@@ -34,7 +45,34 @@ router.get('/', authenticate, async (req, res) => {
   } else {
     const scopedBranchId = resolveBranchFilter(req.user!, branchId);
     if (scopedBranchId) where.branchId = scopedBranchId;
-    if (studentId) where.studentId = studentId;
+    if (studentId && studentId !== 'ALL') where.studentId = studentId;
+  }
+
+  const normalizedMode = paymentMethod?.trim().toUpperCase();
+  if (normalizedMode && normalizedMode !== 'ALL') {
+    if (normalizedMode === 'CASH') {
+      where.paymentMethod = 'CASH';
+    } else if (isOnlinePaymentMethod(normalizedMode)) {
+      where.paymentMethod = { in: ['ONLINE_GATEWAY', 'ONLINE', 'UPI', 'BANK_TRANSFER', 'CHEQUE'] };
+    } else {
+      where.paymentMethod = normalizedMode;
+    }
+  }
+
+  const studentFilter: Record<string, unknown> = {};
+  if (academicYearId && academicYearId !== 'ALL') studentFilter.academicYearId = academicYearId;
+  if (classId && classId !== 'ALL') studentFilter.classId = classId;
+  if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
+  const parsedStudentType = normalizeStudentTypeFilter(studentType);
+  if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
+  if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+
+  if (status && status !== 'ALL') {
+    where.feePayment = {
+      is: {
+        feeAssignment: { status },
+      },
+    };
   }
 
   if (search) {
@@ -43,6 +81,7 @@ router.get('/', authenticate, async (req, res) => {
       { studentName: { contains: search, mode: 'insensitive' } },
       { studentCode: { contains: search, mode: 'insensitive' } },
       { transactionRef: { contains: search, mode: 'insensitive' } },
+      { batchName: { contains: search, mode: 'insensitive' } },
     ];
   }
 
@@ -50,6 +89,23 @@ router.get('/', authenticate, async (req, res) => {
     where,
     include: {
       branch: true,
+      student: {
+        select: {
+          id: true,
+          studentType: true,
+          academicYearId: true,
+          classId: true,
+          batchId: true,
+          batch: { select: { id: true, name: true } },
+          academicClass: { select: { id: true, name: true } },
+        },
+      },
+      feePayment: {
+        select: {
+          status: true,
+          feeAssignment: { select: { id: true, status: true, remainingAmount: true } },
+        },
+      },
     },
     orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
   });
@@ -80,6 +136,7 @@ function receiptDetailInclude() {
       select: {
         mobile: true,
         fatherName: true,
+        studentType: true,
         academicYear: { select: { name: true } },
         parents: {
           take: 1,

@@ -9,6 +9,13 @@ import { recalculateAssignmentTx, roundMoney } from '../services/feeCalculator.j
 import { notifyStudentAndParents } from '../services/notificationService.js';
 import { nextReceiptNumber } from '../services/sequenceService.js';
 import { createRouter } from '../utils/createRouter.js';
+import {
+  buildPaymentMethodPrismaFilter,
+  formatPaymentMethodLabel,
+  isCashPaymentMethod,
+  manualPaymentMethodSchema,
+  normalizeStudentTypeFilter,
+} from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
 
 const router = createRouter();
@@ -18,12 +25,7 @@ const recordPaymentSchema = z.object({
   feeAssignmentId: z.string().min(1),
   amount: z.coerce.number().positive('Amount must be greater than zero'),
   paymentDate: z.string().optional(),
-  paymentMethod: z
-    .nativeEnum(PaymentMethod)
-    .default(PaymentMethod.CASH)
-    .refine((val) => val === PaymentMethod.CASH, {
-      message: 'Only CASH fee payments are accepted.',
-    }),
+  paymentMethod: manualPaymentMethodSchema,
   referenceNumber: z.string().optional(),
   idempotencyKey: z.string().min(8).max(120).optional(),
   notes: z.string().optional(),
@@ -43,7 +45,20 @@ const refundSchema = z.object({
 });
 
 router.get('/', authenticate, async (req, res) => {
-  const { branchId, method, status, search, studentId } = req.query as Record<string, string | undefined>;
+  const {
+    branchId,
+    academicYearId,
+    classId,
+    batchId,
+    studentType,
+    method,
+    paymentMethod,
+    status,
+    search,
+    studentId,
+    fromDate,
+    toDate,
+  } = req.query as Record<string, string | undefined>;
   const where: Record<string, unknown> = {};
 
   if (req.user!.roleType === RoleType.STUDENT) {
@@ -71,16 +86,35 @@ router.get('/', authenticate, async (req, res) => {
   } else {
     const scopedBranchId = resolveBranchFilter(req.user!, branchId);
     if (scopedBranchId) where.branchId = scopedBranchId;
-    if (studentId) where.studentId = studentId;
+    if (studentId && studentId !== 'ALL') where.studentId = studentId;
   }
 
-  if (method && method !== 'ALL') where.paymentMethod = method;
+  const parsedMethod = buildPaymentMethodPrismaFilter(paymentMethod ?? method);
+  if (parsedMethod) where.paymentMethod = parsedMethod;
   if (status && status !== 'ALL') where.status = status;
+
+  const studentFilter: Record<string, unknown> = {};
+  if (academicYearId && academicYearId !== 'ALL') studentFilter.academicYearId = academicYearId;
+  if (classId && classId !== 'ALL') studentFilter.classId = classId;
+  if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
+  const parsedStudentType = normalizeStudentTypeFilter(studentType);
+  if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
+  if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+
+  if (fromDate || toDate) {
+    const range: { gte?: Date; lte?: Date } = {};
+    if (fromDate) range.gte = new Date(`${fromDate.trim()}T00:00:00.000+05:30`);
+    if (toDate) range.lte = new Date(`${toDate.trim()}T23:59:59.999+05:30`);
+    where.paymentDate = range;
+  }
+
   if (search) {
     where.OR = [
       { referenceNumber: { contains: search, mode: 'insensitive' } },
+      { receipt: { receiptNumber: { contains: search, mode: 'insensitive' } } },
       { student: { fullName: { contains: search, mode: 'insensitive' } } },
       { student: { studentCode: { contains: search, mode: 'insensitive' } } },
+      { student: { batch: { name: { contains: search, mode: 'insensitive' } } } },
     ];
   }
 
@@ -93,9 +127,12 @@ router.get('/', authenticate, async (req, res) => {
           id: true,
           studentCode: true,
           fullName: true,
+          studentType: true,
+          academicYearId: true,
+          classId: true,
           course: { select: { name: true } },
-          academicClass: { select: { name: true } },
-          batch: { select: { name: true } },
+          academicClass: { select: { id: true, name: true } },
+          batch: { select: { id: true, name: true } },
         },
       },
       branch: { select: { id: true, name: true, code: true } },
@@ -174,6 +211,9 @@ router.post(
 
     const result = await prisma.$transaction(async (tx) => {
       const paymentDate = body.paymentDate ? new Date(body.paymentDate) : new Date();
+      const modePrefix = isCashPaymentMethod(body.paymentMethod) ? 'CASH' : 'ONLINE';
+      const modeLabel = formatPaymentMethodLabel(body.paymentMethod);
+
       const payment = await tx.feePayment.create({
         data: {
           studentId: assignment.studentId,
@@ -181,8 +221,8 @@ router.post(
           branchId: assignment.student.branchId,
           amount: roundMoney(body.amount),
           paymentDate,
-          paymentMethod: PaymentMethod.CASH,
-          referenceNumber: body.referenceNumber?.trim() || `CASH-${Date.now()}`,
+          paymentMethod: body.paymentMethod,
+          referenceNumber: body.referenceNumber?.trim() || `${modePrefix}-${Date.now()}`,
           idempotencyKey: body.idempotencyKey ?? null,
           status: PaymentRecordStatus.VERIFIED,
           notes: body.notes?.trim() || null,
@@ -212,7 +252,7 @@ router.post(
           previouslyPaid,
           amountPaid: roundMoney(body.amount),
           amountInWords: amountToIndianWords(body.amount),
-          paymentMethod: PaymentMethod.CASH,
+          paymentMethod: body.paymentMethod,
           previousBalance,
           remainingBalance: Number(updatedAssignment.remainingAmount),
           transactionRef: payment.referenceNumber,
@@ -225,8 +265,8 @@ router.post(
         {
           studentId: assignment.studentId,
           type: NotificationType.PAYMENT_SUCCESS,
-          title: 'Cash Fee Payment Recorded',
-          message: `Cash payment of INR ${body.amount.toLocaleString('en-IN')} received. Receipt ${receiptNumber} issued.`,
+          title: `${modeLabel} Fee Payment Recorded`,
+          message: `${modeLabel} payment of INR ${body.amount.toLocaleString('en-IN')} received. Receipt ${receiptNumber} issued.`,
           dedupeKeyBase: `pay:${payment.id}`,
           includeAdmins: true,
           metadata: { receiptId: receipt.id, receiptNumber },
@@ -243,7 +283,7 @@ router.post(
           action: 'PAYMENT_RECORDED',
           entityType: 'FeePayment',
           entityId: payment.id,
-          description: `Recorded CASH payment of INR ${body.amount} for ${assignment.student.fullName} (Receipt ${receiptNumber})`,
+          description: `Recorded ${modeLabel.toUpperCase()} payment of INR ${body.amount} for ${assignment.student.fullName} (Receipt ${receiptNumber})`,
           ipAddress: req.ip,
         },
         tx

@@ -1,6 +1,7 @@
 export type RoleType = 'SUPER_ADMIN' | 'BRANCH_ADMIN' | 'STAFF' | 'TEACHER' | 'STUDENT' | 'PARENT';
 
 export type StudentStatus = 'ACTIVE' | 'INACTIVE' | 'COMPLETED' | 'LEFT';
+export type StudentType = 'HOSTELLER' | 'TRAVELLING';
 export type FeeStatus = 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'REFUNDED';
 export type PaymentMethod = 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE' | 'ONLINE_GATEWAY';
 export type PaymentRecordStatus =
@@ -153,11 +154,15 @@ export interface FeeAssignmentItem {
     studentCode: string;
     fullName: string;
     mobile: string;
+    studentType?: StudentType | null;
+    academicYearId?: string;
+    classId?: string;
     branch?: { id: string; name: string };
-    course?: { name: string };
-    academicClass?: { name: string };
+    course?: { id?: string; name: string };
+    academicClass?: { id?: string; name: string };
     batch?: { id: string; name: string };
   };
+  academicYear?: { id?: string; name: string };
 }
 
 export interface ReceiptItem {
@@ -182,23 +187,31 @@ export interface ReceiptItem {
   paymentDate: string;
   issuedBy: string;
   branch?: BranchItem;
+  student?: {
+    id?: string;
+    mobile?: string | null;
+    fatherName?: string | null;
+    studentType?: StudentType | null;
+    academicYearId?: string;
+    classId?: string;
+    batchId?: string;
+    academicClass?: { id?: string; name: string } | null;
+    batch?: { id?: string; name: string } | null;
+    academicYear?: { name: string } | null;
+    parents?: { parent: { fullName: string; mobile: string } }[];
+  } | null;
   feePayment?: {
     feeAssignmentId?: string;
     status: PaymentRecordStatus;
-    isRefund: boolean;
+    isRefund?: boolean;
     feeAssignment?: {
       id: string;
+      status?: FeeStatus;
       remainingAmount: number | string;
       discountAmount?: number | string;
       scholarshipAmount?: number | string;
       academicYear?: { name: string } | null;
     } | null;
-  } | null;
-  student?: {
-    mobile?: string | null;
-    fatherName?: string | null;
-    academicYear?: { name: string } | null;
-    parents?: { parent: { fullName: string; mobile: string } }[];
   } | null;
 }
 
@@ -220,8 +233,12 @@ export interface PaymentItem {
     id: string;
     studentCode: string;
     fullName: string;
+    studentType?: StudentType | null;
+    academicYearId?: string;
+    classId?: string;
     course?: { name: string };
-    batch?: { name: string };
+    academicClass?: { id?: string; name: string };
+    batch?: { id?: string; name: string };
   };
   feeAssignment?: { id: string; title: string; remainingAmount: number | string; status: FeeStatus };
   receipt?: ReceiptItem | null;
@@ -242,6 +259,7 @@ export interface StudentListItem {
   admissionDate: string;
   totalCourseFees: number | string;
   discount: number | string;
+  studentType?: StudentType | null;
   status: StudentStatus;
   isActive: boolean;
   branch: { id: string; name: string; code: string };
