@@ -519,13 +519,13 @@ describe('Cash-Only Fees, Receipt GSTIN, Retired Razorpay & Reports', () => {
       });
     const receiptId = cashPay.body.receipt.id as string;
 
-    // Receipt before GSTIN is configured must expose null GSTIN (no fake value) and verification QR only
+    // Receipt before GSTIN is configured must expose null GSTIN (no fake value) and no verification QR
     const detailUnconfigured = await request(app)
       .get(`/api/receipts/${receiptId}`)
       .set('Authorization', `Bearer ${token}`);
     expect(detailUnconfigured.status).toBe(200);
     expect(detailUnconfigured.body.settings.gstNumber).toBeNull();
-    expect(detailUnconfigured.body.receiptQrDataUrl).toContain('data:image/png;base64,');
+    expect(detailUnconfigured.body.receiptQrDataUrl).toBeUndefined();
     expect(detailUnconfigured.body.paymentCommunication).toBeUndefined();
 
     const pdfUnconfigured = await request(app)
@@ -533,6 +533,7 @@ describe('Cash-Only Fees, Receipt GSTIN, Retired Razorpay & Reports', () => {
       .set('Authorization', `Bearer ${token}`);
     expect(pdfUnconfigured.status).toBe(200);
     expect(pdfUnconfigured.body.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(pdfUnconfigured.body.toString('latin1')).toContain('/Count 1');
 
     // Invalid GSTIN must be rejected
     const badGst = await request(app)

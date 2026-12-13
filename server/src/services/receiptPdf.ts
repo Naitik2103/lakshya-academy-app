@@ -1,5 +1,4 @@
 import type { AcademySettings, Branch, PaymentRecordStatus, Receipt, StudentType } from '@prisma/client';
-import QRCode from 'qrcode';
 import { formatPaymentMethodLabel, formatStudentTypeLabel } from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
 import {
@@ -235,44 +234,24 @@ export async function buildReceiptPdfBuffer(params: {
   ];
   builder.drawKeyValueCard('Payment Reference', paymentRefMeta, 2);
 
-  // Embedded QR Code & Founder Signature Row
+  // Bottom Signature Row: Manual Receiver's / Payer's Signature (left) & Founder Signature (right)
   builder.ensureSpace(100);
   const sigTop = builder.y;
 
-  const qrPayload = `LAKSHYA-RECEIPT|NO:${receipt.receiptNumber}|ID:${receipt.studentCode}|MODE:${receipt.paymentMethod}|PAID:${Number(receipt.amountPaid).toFixed(2)}|BAL:${Number(receipt.remainingBalance).toFixed(2)}|STATUS:${statusInfo.label}`;
-  let qrPng: Buffer | null = null;
-  try {
-    qrPng = await QRCode.toBuffer(qrPayload, { width: 132, margin: 1 });
-  } catch {
-    qrPng = null;
-  }
-
-  const qrBoxW = 304;
-  const qrBoxH = 74;
-  doc.roundedRect(x, sigTop, qrBoxW, qrBoxH, 6).fillAndStroke(PDF_COLORS.paperBg, PDF_COLORS.border);
-  if (qrPng) {
-    doc.roundedRect(x + 8, sigTop + 11, 52, 52, 4).fillAndStroke(PDF_COLORS.white, PDF_COLORS.border);
-    doc.image(qrPng, x + 10, sigTop + 13, { width: 48, height: 48 });
-  }
-  const qrTextX = x + 70;
-  const qrTextW = qrBoxW - 82;
+  const sigRowH = 74;
+  const receiverBoxW = 190;
   doc
-    .fillColor(PDF_COLORS.charcoal)
-    .font(fonts.bold)
-    .fontSize(8.2)
-    .text('OFFICIAL RECEIPT VERIFICATION QR', qrTextX, sigTop + 16, {
-      width: qrTextW,
-    });
-  doc
-    .fillColor(PDF_COLORS.muted)
-    .font(fonts.regular)
-    .fontSize(7.6)
-    .text(
-      `Scan QR to verify official ${paymentModeLabel} payment record for Student ID ${receipt.studentCode}.`,
-      qrTextX,
-      sigTop + 30,
-      { width: qrTextW, lineGap: 1.5 }
-    );
+    .moveTo(x + 12, sigTop + 40)
+    .lineTo(x + receiverBoxW - 12, sigTop + 40)
+    .strokeColor(PDF_COLORS.borderStrong)
+    .lineWidth(0.75)
+    .stroke();
+  doc.fillColor(PDF_COLORS.charcoal).font(fonts.bold).fontSize(9).text(
+    "Receiver's / Payer's Signature",
+    x,
+    sigTop + 45,
+    { width: receiverBoxW, align: 'center' }
+  );
 
   const signBoxW = 190;
   const signLineX = PDF_PAGE.width - PDF_PAGE.marginX - signBoxW;
@@ -307,7 +286,7 @@ export async function buildReceiptPdfBuffer(params: {
     { width: signBoxW, align: 'center' }
   );
 
-  builder.y = sigTop + qrBoxH + 12;
+  builder.y = sigTop + sigRowH + 12;
   const rawFooter = (settings.receiptFooterNote || '').trim();
   const noteLine = rawFooter.toLowerCase().includes('system-generated')
     ? rawFooter

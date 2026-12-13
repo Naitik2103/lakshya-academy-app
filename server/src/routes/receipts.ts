@@ -6,7 +6,6 @@ import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
 import { createRouter } from '../utils/createRouter.js';
 import { isOnlinePaymentMethod, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
-import { generateQrDataUrl } from '../utils/qrCode.js';
 
 const router = createRouter();
 
@@ -148,18 +147,6 @@ function receiptDetailInclude() {
   };
 }
 
-async function buildReceiptVerificationQr(receipt: {
-  receiptNumber: string;
-  studentCode: string;
-  paymentMethod: string;
-  amountPaid: unknown;
-  remainingBalance: unknown;
-}) {
-  return generateQrDataUrl(
-    `LAKSHYA-RECEIPT|NO:${receipt.receiptNumber}|ID:${receipt.studentCode}|MODE:${receipt.paymentMethod}|PAID:${Number(receipt.amountPaid).toFixed(2)}|BAL:${Number(receipt.remainingBalance).toFixed(2)}`
-  );
-}
-
 router.get('/:id', authenticate, async (req, res) => {
   const id = String(req.params.id);
   const receipt = await prisma.receipt.findUnique({
@@ -182,14 +169,10 @@ router.get('/:id', authenticate, async (req, res) => {
     return;
   }
 
-  const [settings, receiptQrDataUrl] = await Promise.all([
-    getAcademySettingsOrDefault(),
-    buildReceiptVerificationQr(receipt),
-  ]);
+  const settings = await getAcademySettingsOrDefault();
   res.json({
     receipt,
     settings,
-    receiptQrDataUrl,
   });
 });
 

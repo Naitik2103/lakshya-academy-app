@@ -19,7 +19,6 @@ import { formatDateTime, formatINR, formatPaymentMethod, formatStudentType } fro
 interface ReceiptDetailResponse {
   receipt: ReceiptItem;
   settings: AcademySettingsData['settings'];
-  receiptQrDataUrl?: string | null;
 }
 
 const FOUNDER_SIGNATURE = require('../../../../../assets/branding/founder-signature.png');
@@ -81,7 +80,7 @@ export default function ReceiptDetailScreen() {
     );
   }
 
-  const { receipt, settings, receiptQrDataUrl } = query.data;
+  const { receipt, settings } = query.data;
   const academyName = settings?.academyName || 'Lakshya Academy';
   const tagline = settings?.tagline || 'HERE WE CREATE AWAKENED MINDS';
   const gstDisplay = settings?.gstNumber?.trim()
@@ -166,15 +165,12 @@ export default function ReceiptDetailScreen() {
           // Keep resolvedUrl fallback if fetch/FileReader fails
         }
       }
-      const qrBlock = receiptQrDataUrl
-        ? `<div style="display:flex; align-items:center; gap:10px; background:#F7F8F6; border:1px solid #E3E6E2; border-radius:6px; padding:10px; max-width:340px;">
-            <img src="${escapeHtml(receiptQrDataUrl)}" alt="Receipt Verification QR" style="width:54px; height:54px; border:1px solid #E3E6E2; border-radius:4px; background:#fff;" />
-            <div>
-              <div style="font-size:10px; font-weight:700; color:#202A32;">OFFICIAL RECEIPT VERIFICATION QR</div>
-              <div style="font-size:10.5px; color:#737D83; margin-top:2px;">Scan QR to verify official ${escapeHtml(formatPaymentMethod(receipt.paymentMethod))} payment record for Student ID ${escapeHtml(receipt.studentCode)}.</div>
-            </div>
-          </div>`
-        : '<div></div>';
+      const receiverSignatureBlock = `<div style="text-align:center; min-width:190px;">
+        <div style="height:42px;"></div>
+        <div style="border-top:1px solid #CFD5D1; padding-top:5px;">
+          <div style="color:#202A32; font-size:12.5px; font-weight:700;">Receiver's / Payer's Signature</div>
+        </div>
+      </div>`;
 
       const html = `
         <html>
@@ -231,10 +227,12 @@ export default function ReceiptDetailScreen() {
               <div style="margin-top:4px;"><strong>Reference ID:</strong> ${escapeHtml(receipt.transactionRef || '—')}</div>
               <div style="margin-top:4px;"><strong>Issued By:</strong> ${escapeHtml(receipt.issuedBy)}</div>
             </div>
-            <div style="margin-top:24px; display:flex; justify-content:space-between; align-items:flex-end; gap:18px;">
-              ${qrBlock}
+            <div style="margin-top:24px; display:flex; justify-content:space-between; align-items:flex-start; gap:18px;">
+              ${receiverSignatureBlock}
               <div style="text-align:center; min-width:190px;">
-                <img src="${escapeHtml(sigSrc)}" alt="Founder Signature" style="width:140px; height:auto; max-height:38px; object-fit:contain; display:block; margin:0 auto 4px;" />
+                <div style="height:42px; display:flex; align-items:flex-end; justify-content:center; padding-bottom:4px;">
+                  <img src="${escapeHtml(sigSrc)}" alt="Founder Signature" style="width:140px; height:auto; max-height:38px; object-fit:contain; display:block;" />
+                </div>
                 <div style="border-top:1px solid #CFD5D1; padding-top:5px;">
                   <div style="color:#202A32; font-size:12.5px; font-weight:700;">Jignesh Chaudhari</div>
                   <div style="color:#737D83; font-size:11px; margin-top:2px;">Founder, Lakshya Academy</div>
@@ -391,19 +389,12 @@ export default function ReceiptDetailScreen() {
             </View>
           </View>
 
-          {receiptQrDataUrl ? (
-            <View style={styles.qrRow}>
-              <Image source={{ uri: receiptQrDataUrl }} style={styles.qrImg} resizeMode="contain" />
-              <View style={styles.qrContent}>
-                <Text style={styles.qrKicker}>OFFICIAL RECEIPT VERIFICATION QR</Text>
-                <Text style={styles.qrDesc}>
-                  Scan to verify authenticity of this {formatPaymentMethod(receipt.paymentMethod)} receipt for Student ID {receipt.studentCode}.
-                </Text>
-              </View>
-            </View>
-          ) : null}
-
           <View style={styles.signArea}>
+            <View style={styles.sigBlock}>
+              <View style={styles.sigBlankBox} />
+              <View style={styles.sigLine} />
+              <Text style={styles.sigLabel}>Receiver&apos;s / Payer&apos;s Signature</Text>
+            </View>
             <View style={styles.sigBlock}>
               <View style={styles.sigImageBox}>
                 <Image
@@ -599,18 +590,26 @@ const styles = StyleSheet.create({
   wordsLabel: { fontSize: 10, fontWeight: '700', color: colors.accentDark },
   wordsVal: { fontSize: 12.5, fontWeight: '600', color: colors.ink, marginTop: 2, lineHeight: 18 },
   signArea: {
-    marginTop: 16,
-    paddingTop: 10,
+    marginTop: 18,
+    paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: colors.surfaceAlt,
-    alignItems: 'flex-end',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 14,
     width: '100%',
   },
   sigBlock: {
+    flex: 1,
     alignItems: 'center',
-    width: '100%',
     maxWidth: 176,
     overflow: 'hidden',
+  },
+  sigBlankBox: {
+    width: '100%',
+    height: 44,
+    marginBottom: 4,
   },
   sigImageBox: {
     width: '100%',
@@ -635,25 +634,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.borderStrong,
     marginBottom: 6,
   },
-  sigLabel: { fontSize: 12.5, fontWeight: '700', color: colors.ink, textAlign: 'center' },
+  sigLabel: { fontSize: 12, fontWeight: '700', color: colors.ink, textAlign: 'center' },
   sigSubLabel: { fontSize: 10.5, color: colors.slateMuted, marginTop: 2, textAlign: 'center' },
-  qrRow: {
-    marginTop: 16,
-    padding: 12,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceAlt,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  qrRowActive: {
-    backgroundColor: colors.primarySoft,
-    borderColor: colors.primaryBorder,
-  },
-  qrImg: { width: 76, height: 76, borderRadius: 6, backgroundColor: colors.white, flexShrink: 0 },
-  qrContent: { flex: 1, flexShrink: 1 },
   qrKicker: { fontSize: 10.5, fontWeight: '700', color: colors.primaryDark, letterSpacing: 0.5 },
   qrDesc: { fontSize: 12, color: colors.slate, marginTop: 4, lineHeight: 17 },
   actions: { marginTop: 16, gap: 10 },

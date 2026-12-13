@@ -320,8 +320,10 @@ describe('Receipt Helpers & Staff Permissions', () => {
     });
     expect(Buffer.isBuffer(pdf)).toBe(true);
     expect(pdf.subarray(0, 5).toString('utf8')).toBe('%PDF-');
-    // Confirm single-page A4 receipt output (/Count 1 in PDF page tree)
-    expect(pdf.toString('latin1')).toContain('/Count 1');
+    // Confirm single-page A4 receipt output (/Count 1 in PDF page tree) and zero QR verification block
+    const pdfLatin = pdf.toString('latin1');
+    expect(pdfLatin).toContain('/Count 1');
+    expect(pdfLatin).not.toContain('OFFICIAL RECEIPT VERIFICATION QR');
   });
 
   it('enforces granular staff permissions while keeping admin full access', () => {
