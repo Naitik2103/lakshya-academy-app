@@ -126,7 +126,7 @@ export default function DashboardScreen() {
       label: 'Batch Summary',
       subtitle: 'Batch-wise student list and fee summary',
       icon: 'layers-outline',
-      onPress: () => router.push('/(tabs)/batches/summary' as Href),
+      onPress: () => router.push('/(tabs)/batch-summary' as Href),
     },
     {
       label: 'Collect Fee',

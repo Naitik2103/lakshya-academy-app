@@ -152,7 +152,10 @@ vi.mock('../config/prisma.js', () => {
     if (typeof where.batchId === 'string' && s.batchId !== where.batchId) return false;
     if (where.studentType !== undefined && s.studentType !== where.studentType) return false;
     if (where.OR && Array.isArray(where.OR)) {
-      return where.OR.some((clause: Record<string, unknown>) => matchStudent(clause, s));
+      if (!where.OR.some((clause: Record<string, unknown>) => matchStudent(clause, s))) return false;
+    }
+    if (where.AND && Array.isArray(where.AND)) {
+      if (!where.AND.every((clause: Record<string, unknown>) => matchStudent(clause, s))) return false;
     }
     if (where.rollNumber && typeof where.rollNumber === 'object') {
       const clause = where.rollNumber as { equals?: string; contains?: string };
@@ -167,6 +170,11 @@ vi.mock('../config/prisma.js', () => {
         if (clause.in && !clause.in.includes(String(s.mobile))) return false;
         if (clause.contains && !String(s.mobile).includes(clause.contains)) return false;
       }
+    }
+    if (where.alternateMobile && typeof where.alternateMobile === 'object') {
+      const clause = where.alternateMobile as { contains?: string };
+      const alt = s.alternateMobile ? String(s.alternateMobile) : '';
+      if (clause.contains && (!alt || !alt.includes(clause.contains))) return false;
     }
     if (where.email && typeof where.email === 'object') {
       const clause = where.email as { equals?: string; in?: string[]; contains?: string };
@@ -335,8 +343,13 @@ vi.mock('../config/prisma.js', () => {
       count: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
         state.students.filter((s) => matchStudent(where, s)).length
       ),
-      findMany: vi.fn(async ({ where }: { where?: Record<string, unknown> } = {}) =>
-        state.students.filter((s) => (where ? matchStudent(where, s) : true)).map(enrichStudent)
+      findMany: vi.fn(
+        async ({ where, skip, take }: { where?: Record<string, unknown>; skip?: number; take?: number } = {}) => {
+          const filtered = state.students.filter((s) => (where ? matchStudent(where, s) : true)).map(enrichStudent);
+          const start = typeof skip === 'number' ? skip : 0;
+          const sliced = typeof take === 'number' ? filtered.slice(start, start + take) : filtered.slice(start);
+          return sliced;
+        }
       ),
       findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
         const match = state.students.find((s) => matchStudent(where, s));
@@ -1406,5 +1419,212 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
     expect(detailRes.body.name).toBe('NEET DROPPER 2027');
     expect(detailRes.body.branch.name).toBe('Unai Branch');
     expect(detailRes.body.students).toHaveLength(2);
+  });
+
+  it('searches students accurately by name, mobile, roll number, full/partial Student Reference, pagination, and branch scope', async () => {
+    state.branches.push({
+      id: 'br_other',
+      code: 'CHIK',
+      name: 'Chikhli Branch',
+      address: 'College Road',
+      city: 'Chikhli',
+      state: 'Gujarat',
+      pincode: '396521',
+      phone: '9800001111',
+      email: 'chikhli@lakshya.edu.in',
+      isActive: true,
+    });
+    state.batches.push({
+      id: 'bat_other',
+      code: 'C27',
+      name: 'Chikhli Foundation',
+      timing: '04:00 PM - 06:00 PM',
+      capacity: 30,
+      courseId: null,
+      classId: null,
+      branchId: 'br_other',
+      academicYearId: null,
+      defaultFee: 30000,
+      isActive: true,
+      isArchived: false,
+      startDate: null,
+      endDate: null,
+      archivedAt: null,
+    });
+    state.users.push({
+      id: 'branch_unai_1',
+      email: 'unai.admin@lakshya.edu.in',
+      mobile: '9999900001',
+      fullName: 'Unai Admin',
+      roleId: 'role_branch_admin',
+      roleType: RoleType.BRANCH_ADMIN,
+      branchId: 'br_unai',
+      isActive: true,
+      staffPermissions: null,
+      branch: { id: 'br_unai', name: 'Unai Branch', code: 'UNAI' },
+      studentProfile: null,
+      parentProfile: null,
+      teacherProfile: null,
+    });
+    state.sessions.push({
+      id: 'sess_unai',
+      userId: 'branch_unai_1',
+      tokenId: 'tok_unai',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 86400_000),
+    });
+    const unaiAdminToken = jwt.sign(
+      { userId: 'branch_unai_1', roleType: RoleType.BRANCH_ADMIN, tokenId: 'tok_unai' },
+      env.jwtSecret,
+      { expiresIn: '1h' }
+    );
+
+    state.students.push(
+      {
+        id: 'stu_s1',
+        studentCode: 'LA-UNAI-2026-0002',
+        rollNumber: '01',
+        userId: null,
+        firstName: 'Jahanavi',
+        fatherName: 'Rajubhai',
+        surname: 'Patel',
+        fullName: 'Jahanavi Rajubhai Patel',
+        dob: null,
+        gender: Gender.FEMALE,
+        mobile: '9876543210',
+        alternateMobile: null,
+        email: 'jahanavi@test.local',
+        address: 'Unai',
+        branchId: 'br_unai',
+        courseId: null,
+        classId: null,
+        batchId: 'bat_simple',
+        academicYearId: null,
+        admissionDate: new Date('2026-06-01'),
+        totalCourseFees: 50000,
+        discount: 0,
+        feeFrequency: FeeFrequency.QUARTERLY,
+        status: StudentStatus.ACTIVE,
+        isActive: true,
+        studentType: StudentType.HOSTELLER,
+      },
+      {
+        id: 'stu_s2',
+        studentCode: 'LA-UNAI-2026-0003',
+        rollNumber: 'B-12',
+        userId: null,
+        firstName: 'Rohan',
+        fatherName: 'Suresh',
+        surname: 'Desai',
+        fullName: 'Rohan Suresh Desai',
+        dob: null,
+        gender: Gender.MALE,
+        mobile: '9123456789',
+        alternateMobile: null,
+        email: null,
+        address: 'Unai',
+        branchId: 'br_unai',
+        courseId: 'crs_jee',
+        classId: 'cls_11',
+        batchId: 'bat_m1',
+        academicYearId: 'ay_26',
+        admissionDate: new Date('2026-06-02'),
+        totalCourseFees: 40000,
+        discount: 0,
+        feeFrequency: FeeFrequency.QUARTERLY,
+        status: StudentStatus.ACTIVE,
+        isActive: true,
+        studentType: StudentType.TRAVELLING,
+      },
+      {
+        id: 'stu_other_1',
+        studentCode: 'LA-CHIK-2026-0001',
+        rollNumber: '01',
+        userId: null,
+        firstName: 'Jahanavi',
+        fatherName: 'Other',
+        surname: 'Patel',
+        fullName: 'Jahanavi Other Patel',
+        dob: null,
+        gender: Gender.FEMALE,
+        mobile: '9988776655',
+        alternateMobile: null,
+        email: null,
+        address: 'Chikhli',
+        branchId: 'br_other',
+        courseId: null,
+        classId: null,
+        batchId: 'bat_other',
+        academicYearId: null,
+        admissionDate: new Date('2026-06-03'),
+        totalCourseFees: 30000,
+        discount: 0,
+        feeFrequency: FeeFrequency.QUARTERLY,
+        status: StudentStatus.ACTIVE,
+        isActive: true,
+        studentType: StudentType.TRAVELLING,
+      }
+    );
+
+    // 1) Case-insensitive trimmed search by First + Surname ("  jahanavi patel  ") respects branch isolation
+    const byNameRes = await request(app)
+      .get('/api/students')
+      .query({ search: '  jahanavi patel  ' })
+      .set('Authorization', `Bearer ${unaiAdminToken}`);
+    expect(byNameRes.status).toBe(200);
+    expect(byNameRes.body.data).toHaveLength(1);
+    expect(byNameRes.body.data[0].id).toBe('stu_s1');
+
+    // 2) Full Student Reference & partial Student Reference searches
+    const fullRef = 'DP27-NEET-DROPPER-UNAI-01';
+    const byFullRefRes = await request(app)
+      .get('/api/students')
+      .query({ search: fullRef.toLowerCase() })
+      .set('Authorization', `Bearer ${unaiAdminToken}`);
+    expect(byFullRefRes.status).toBe(200);
+    expect(byFullRefRes.body.data.map((s: { id: string }) => s.id)).toContain('stu_s1');
+
+    const byPartialRefRes = await request(app)
+      .get('/api/students')
+      .query({ search: 'NEET-DROPPER' })
+      .set('Authorization', `Bearer ${unaiAdminToken}`);
+    expect(byPartialRefRes.status).toBe(200);
+    expect(byPartialRefRes.body.data).toHaveLength(1);
+    expect(byPartialRefRes.body.data[0].id).toBe('stu_s1');
+
+    // 3) Mobile number (partial & spaced) & Roll number (case-insensitive)
+    const byMobileRes = await request(app)
+      .get('/api/students')
+      .query({ search: '91234 56789' })
+      .set('Authorization', `Bearer ${unaiAdminToken}`);
+    expect(byMobileRes.status).toBe(200);
+    expect(byMobileRes.body.data).toHaveLength(1);
+    expect(byMobileRes.body.data[0].id).toBe('stu_s2');
+
+    const byRollRes = await request(app)
+      .get('/api/students')
+      .query({ search: 'b-12' })
+      .set('Authorization', `Bearer ${unaiAdminToken}`);
+    expect(byRollRes.status).toBe(200);
+    expect(byRollRes.body.data).toHaveLength(1);
+    expect(byRollRes.body.data[0].id).toBe('stu_s2');
+
+    // 4) Pagination + non-matching search
+    const page1 = await request(app)
+      .get('/api/students')
+      .query({ limit: 2, page: 1 })
+      .set('Authorization', `Bearer ${unaiAdminToken}`);
+    expect(page1.status).toBe(200);
+    expect(page1.body.data).toHaveLength(2);
+    expect(page1.body.pagination.total).toBe(3);
+    expect(page1.body.pagination.totalPages).toBe(2);
+
+    const noMatch = await request(app)
+      .get('/api/students')
+      .query({ search: 'nonexistent-student-99999' })
+      .set('Authorization', `Bearer ${unaiAdminToken}`);
+    expect(noMatch.status).toBe(200);
+    expect(noMatch.body.data).toHaveLength(0);
+    expect(noMatch.body.pagination.total).toBe(0);
   });
 });

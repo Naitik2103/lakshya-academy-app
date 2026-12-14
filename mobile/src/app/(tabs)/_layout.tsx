@@ -12,8 +12,10 @@ export default function TabsLayout() {
 
   return (
     <Tabs
+      backBehavior="initialRoute"
       screenOptions={{
         headerShown: false,
+        popToTopOnBlur: true,
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.slateMuted,
         tabBarLabelStyle: {
@@ -30,9 +32,34 @@ export default function TabsLayout() {
           paddingBottom: Math.max(insets.bottom, 6),
         },
       }}
+      screenListeners={({ navigation, route }) => ({
+        tabPress: () => {
+          const tabState = navigation.getState() as {
+            index?: number;
+            routes?: { key: string; state?: { key?: string; index?: number } }[];
+          };
+          const routes = tabState?.routes ?? [];
+          const activeIndex = tabState?.index ?? 0;
+          const isAlreadyFocused = routes[activeIndex]?.key === route.key;
+          const targetTab = routes.find((r) => r.key === route.key);
+          const nestedState = targetTab?.state;
+
+          if (
+            !isAlreadyFocused &&
+            nestedState?.key &&
+            typeof nestedState.index === 'number' &&
+            nestedState.index > 0
+          ) {
+            navigation.dispatch({
+              type: 'POP_TO_TOP',
+              target: nestedState.key,
+            });
+          }
+        },
+      })}
     >
       <Tabs.Screen
-        name="index"
+        name="(dashboard)"
         options={{
           title: 'Dashboard',
           tabBarIcon: ({ focused }) => (

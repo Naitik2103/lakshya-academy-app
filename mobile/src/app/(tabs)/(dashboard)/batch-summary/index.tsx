@@ -95,7 +95,7 @@ export default function BatchSummaryListScreen() {
             return (
               <Pressable
                 onPress={() =>
-                  router.push(`/(tabs)/batches/summary/${item.id}` as unknown as Href)
+                  router.push(`/(tabs)/batch-summary/${item.id}` as unknown as Href)
                 }
               >
                 <EditorialCard accent="primary" style={styles.card}>

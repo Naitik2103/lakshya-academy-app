@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { ApiError, apiRequest } from '@/api/client';
+import { StudentPickerField } from '@/components/fees/StudentPickerField';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
 import { FormField } from '@/components/ui/FormField';
@@ -23,7 +24,7 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { EmptyState } from '@/components/ui/StateViews';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { FeeAssignmentItem, ReceiptItem, StudentDetailResponse, StudentListItem } from '@/types/api';
+import type { FeeAssignmentItem, ReceiptItem, StudentDetailResponse } from '@/types/api';
 import { formatINR } from '@/utils/format';
 import { getStudentDisplayReference } from '@/utils/studentReference';
 
@@ -35,6 +36,10 @@ export default function CollectFeeScreen() {
   const canCollectCash = !isStudentOrParent && hasPermission('canCollectFees');
 
   const [studentId, setStudentId] = useState(params.studentId || '');
+  const [selectedStudentPreview, setSelectedStudentPreview] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
   const [selectedAssignmentId, setSelectedAssignmentId] = useState(params.assignmentId || '');
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'ONLINE_GATEWAY'>('CASH');
   const [amountDraft, setAmountDraft] = useState<string | null>(null);
@@ -42,16 +47,6 @@ export default function CollectFeeScreen() {
   const [idempotencyKey, setIdempotencyKey] = useState(() => Crypto.randomUUID());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const paymentModeLabel = paymentMethod === 'CASH' ? 'Cash' : 'Online';
-
-  const studentsQuery = useQuery({
-    queryKey: ['students', 'picker'],
-    queryFn: () =>
-      apiRequest<{ data: StudentListItem[] }>(
-        '/api/students',
-        { params: { limit: 100 } }
-      ),
-    enabled: canCollectCash,
-  });
 
   const studentDetailQuery = useQuery({
     queryKey: ['student', studentId],
@@ -166,20 +161,27 @@ export default function CollectFeeScreen() {
             </View>
           </View>
 
-          <OptionPicker
+          <StudentPickerField
             label="Select Student"
             required
             value={studentId}
-            onSelect={(val) => {
-              setStudentId(val);
+            enabled={canCollectCash}
+            selectedDisplayLabel={
+              studentDetail && studentDetail.id === studentId
+                ? `${studentDetail.fullName} (${getStudentDisplayReference(studentDetail)})`
+                : selectedStudentPreview?.id === studentId
+                ? selectedStudentPreview.label
+                : undefined
+            }
+            onSelect={(st) => {
+              setStudentId(st.id);
+              setSelectedStudentPreview({
+                id: st.id,
+                label: `${st.fullName} (${getStudentDisplayReference(st)})`,
+              });
               setSelectedAssignmentId('');
               setAmountDraft(null);
             }}
-            options={(studentsQuery.data?.data ?? []).map((st) => ({
-              label: `${st.fullName} (${getStudentDisplayReference(st)})`,
-              subtitle: st.mobile,
-              value: st.id,
-            }))}
           />
 
           {studentDetail ? (

@@ -419,6 +419,143 @@ function parseStudentStatus(raw: unknown): StudentStatus {
   return StudentStatus.ACTIVE;
 }
 
+function buildStudentNameClauses(term: string): Prisma.StudentWhereInput[] {
+  return [
+    { fullName: { contains: term, mode: 'insensitive' } },
+    { firstName: { contains: term, mode: 'insensitive' } },
+    { fatherName: { contains: term, mode: 'insensitive' } },
+    { surname: { contains: term, mode: 'insensitive' } },
+  ];
+}
+
+function buildStudentReferenceTokenClauses(term: string): Prisma.StudentWhereInput[] {
+  return [
+    { batch: { code: { contains: term, mode: 'insensitive' } } },
+    { batch: { name: { contains: term, mode: 'insensitive' } } },
+    { branch: { name: { contains: term, mode: 'insensitive' } } },
+    { rollNumber: { contains: term, mode: 'insensitive' } },
+  ];
+}
+
+function buildStudentTermClauses(term: string): Prisma.StudentWhereInput[] {
+  return [
+    ...buildStudentNameClauses(term),
+    { rollNumber: { contains: term, mode: 'insensitive' } },
+    { studentCode: { contains: term, mode: 'insensitive' } },
+    { batch: { code: { contains: term, mode: 'insensitive' } } },
+    { batch: { name: { contains: term, mode: 'insensitive' } } },
+    { branch: { name: { contains: term, mode: 'insensitive' } } },
+    { mobile: { contains: term } },
+    { alternateMobile: { contains: term } },
+    { email: { contains: term, mode: 'insensitive' } },
+  ];
+}
+
+function normalizeStudentSearchQuery(rawSearch?: string): string {
+  return (rawSearch || '').trim().replace(/\s+/g, ' ');
+}
+
+function buildStudentSearchWhere(rawSearch?: string): {
+  where?: Prisma.StudentWhereInput;
+  needsReferencePostFilter: boolean;
+  trimmed: string;
+} {
+  const trimmed = normalizeStudentSearchQuery(rawSearch);
+  if (!trimmed) {
+    return { needsReferencePostFilter: false, trimmed: '' };
+  }
+
+  const orClauses: Prisma.StudentWhereInput[] = buildStudentTermClauses(trimmed);
+  const compactDigits = trimmed.replace(/[\s-]+/g, '');
+  if (compactDigits !== trimmed && /^\d{4,}$/.test(compactDigits)) {
+    orClauses.push({ mobile: { contains: compactDigits } });
+    orClauses.push({ alternateMobile: { contains: compactDigits } });
+  }
+
+  const hasHyphen = trimmed.includes('-');
+  if (hasHyphen) {
+    const refTokens = trimmed
+      .split(/[\s-]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (refTokens.length > 1) {
+      orClauses.push({
+        AND: refTokens.map((token) => ({
+          OR: buildStudentReferenceTokenClauses(token),
+        })),
+      });
+    }
+    return {
+      where: { OR: orClauses },
+      needsReferencePostFilter: true,
+      trimmed,
+    };
+  }
+
+  const spaceTokens = trimmed
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (spaceTokens.length > 1) {
+    orClauses.push({
+      AND: spaceTokens.map((token) => ({
+        OR: buildStudentNameClauses(token),
+      })),
+    });
+  }
+
+  return {
+    where: { OR: orClauses },
+    needsReferencePostFilter: false,
+    trimmed,
+  };
+}
+
+function matchesStudentDirectOrReference(
+  student: {
+    fullName: string;
+    firstName: string | null;
+    fatherName: string | null;
+    surname: string | null;
+    rollNumber: string | null;
+    studentCode: string;
+    mobile: string;
+    alternateMobile: string | null;
+    email: string | null;
+    batch?: { code?: string | null; name?: string | null } | null;
+    branch?: { name?: string | null } | null;
+    studentReference: string;
+  },
+  trimmedQuery: string
+): boolean {
+  const q = trimmedQuery.toLowerCase();
+  const compactDigits = trimmedQuery.replace(/[\s-]+/g, '');
+  const fields = [
+    student.studentReference,
+    student.fullName,
+    student.firstName,
+    student.fatherName,
+    student.surname,
+    student.rollNumber,
+    student.studentCode,
+    student.mobile,
+    student.alternateMobile,
+    student.email,
+    student.batch?.code,
+    student.batch?.name,
+    student.branch?.name,
+  ];
+  if (fields.some((val) => val && val.toLowerCase().includes(q))) {
+    return true;
+  }
+  if (/^\d{4,}$/.test(compactDigits)) {
+    if (student.mobile.includes(compactDigits) || (student.alternateMobile || '').includes(compactDigits)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 router.get(
   '/',
   authenticate,
@@ -465,19 +602,9 @@ router.get(
       where.admissionDate = dateRange;
     }
 
-    if (search) {
-      where.OR = [
-        { fullName: { contains: search, mode: 'insensitive' } },
-        { firstName: { contains: search, mode: 'insensitive' } },
-        { fatherName: { contains: search, mode: 'insensitive' } },
-        { surname: { contains: search, mode: 'insensitive' } },
-        { rollNumber: { contains: search, mode: 'insensitive' } },
-        { studentCode: { contains: search, mode: 'insensitive' } },
-        { batch: { code: { contains: search, mode: 'insensitive' } } },
-        { branch: { name: { contains: search, mode: 'insensitive' } } },
-        { mobile: { contains: search } },
-        { email: { contains: search, mode: 'insensitive' } },
-      ];
+    const searchSpec = buildStudentSearchWhere(search);
+    if (searchSpec.where) {
+      where.OR = searchSpec.where.OR;
     }
 
     if (status && status !== 'ALL') {
@@ -496,12 +623,15 @@ router.get(
         ? { admissionDate: orderDir as 'asc' | 'desc' }
         : { createdAt: orderDir as 'asc' | 'desc' };
 
-    const [total, students] = await Promise.all([
+    const fetchAllForPostProcess =
+      sortBy === 'outstandingAmount' || searchSpec.needsReferencePostFilter;
+
+    const [rawTotal, students] = await Promise.all([
       prisma.student.count({ where }),
       prisma.student.findMany({
         where,
-        skip: sortBy === 'outstandingAmount' ? undefined : (pageNum - 1) * limitNum,
-        take: sortBy === 'outstandingAmount' ? undefined : limitNum,
+        skip: fetchAllForPostProcess ? undefined : (pageNum - 1) * limitNum,
+        take: fetchAllForPostProcess ? undefined : limitNum,
         orderBy,
         include: {
           branch: { select: { id: true, name: true, code: true } },
@@ -545,12 +675,20 @@ router.get(
       };
     });
 
+    if (searchSpec.needsReferencePostFilter) {
+      mapped = mapped.filter((st) => matchesStudentDirectOrReference(st, searchSpec.trimmed));
+    }
+
     if (sortBy === 'outstandingAmount') {
       mapped.sort((a, b) =>
         orderDir === 'asc'
           ? a.feeSummary.pendingFees - b.feeSummary.pendingFees
           : b.feeSummary.pendingFees - a.feeSummary.pendingFees
       );
+    }
+
+    const total = searchSpec.needsReferencePostFilter ? mapped.length : rawTotal;
+    if (fetchAllForPostProcess) {
       mapped = mapped.slice((pageNum - 1) * limitNum, pageNum * limitNum);
     }
 
