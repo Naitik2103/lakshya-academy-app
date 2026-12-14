@@ -1,11 +1,15 @@
-import { FeeStatus, PaymentRecordStatus, Prisma, RoleType } from '@prisma/client';
+import { FeeStatus, PaymentRecordStatus, Prisma, RoleType, StudentStatus } from '@prisma/client';
+import * as XLSX from 'xlsx';
 import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission, requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
+import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
+import { buildBatchSummaryPdfBuffer } from '../services/reportPdf.js';
 import { createRouter } from '../utils/createRouter.js';
+import { formatStudentTypeLabel } from '../utils/feeClassification.js';
 import { formatStudentReference } from '../utils/studentReference.js';
 
 const router = createRouter();
@@ -441,6 +445,8 @@ router.get('/batches', authenticate, async (req, res) => {
       students: {
         select: {
           id: true,
+          status: true,
+          isActive: true,
           feeAssignments: {
             select: {
               totalPayable: true,
@@ -460,8 +466,12 @@ router.get('/batches', authenticate, async (req, res) => {
       let totalPayable = 0;
       let totalCollected = 0;
       let totalPending = 0;
+      let activeStudentCount = 0;
 
       for (const st of b.students) {
+        if (st.isActive !== false && (!st.status || st.status === StudentStatus.ACTIVE)) {
+          activeStudentCount += 1;
+        }
         for (const fa of st.feeAssignments) {
           totalPayable += Number(fa.totalPayable);
           totalCollected += Number(fa.paidAmount);
@@ -498,6 +508,7 @@ router.get('/batches', authenticate, async (req, res) => {
         })),
         financials: {
           studentCount: b._count.students,
+          activeStudentCount,
           totalPayable,
           totalCollected,
           totalPending,
@@ -507,8 +518,10 @@ router.get('/batches', authenticate, async (req, res) => {
   );
 });
 
-router.get('/batches/:id', authenticate, async (req, res) => {
-  const id = String(req.params.id);
+async function fetchBatchRegisterForUser(
+  id: string,
+  user: { roleType: RoleType; branchId: string | null }
+) {
   const batch = await prisma.batch.findUnique({
     where: { id },
     include: {
@@ -544,22 +557,21 @@ router.get('/batches/:id', authenticate, async (req, res) => {
   });
 
   if (!batch) {
-    res.status(404).json({ error: 'Batch not found' });
-    return;
+    return { status: 404 as const, error: 'Batch not found' };
   }
 
   if (
-    req.user!.roleType !== RoleType.SUPER_ADMIN &&
-    req.user!.branchId &&
-    batch.branchId !== req.user!.branchId
+    user.roleType !== RoleType.SUPER_ADMIN &&
+    user.branchId &&
+    batch.branchId !== user.branchId
   ) {
-    res.status(403).json({ error: 'Access denied to this batch' });
-    return;
+    return { status: 403 as const, error: 'Access denied to this batch' };
   }
 
   let totalPayable = 0;
   let totalCollected = 0;
   let totalPending = 0;
+  let activeStudentCount = 0;
 
   const enrolledStudents = batch.students.map((s) => {
     const payable = s.feeAssignments.reduce((acc, f) => acc + Number(f.totalPayable), 0);
@@ -568,6 +580,12 @@ router.get('/batches/:id', authenticate, async (req, res) => {
     totalPayable += payable;
     totalCollected += paid;
     totalPending += pending;
+
+    const isStudentActive =
+      s.isActive !== false && (!s.status || s.status === StudentStatus.ACTIVE);
+    if (isStudentActive) {
+      activeStudentCount += 1;
+    }
 
     const feeStatus =
       s.feeAssignments.find((f) => f.status === FeeStatus.OVERDUE)?.status ||
@@ -592,6 +610,7 @@ router.get('/batches/:id', authenticate, async (req, res) => {
       fullName: s.fullName,
       mobile: s.mobile,
       alternateMobile: s.alternateMobile,
+      email: s.email ?? null,
       dob: s.dob,
       gender: s.gender,
       address: s.address,
@@ -608,6 +627,37 @@ router.get('/batches/:id', authenticate, async (req, res) => {
     };
   });
 
+  return {
+    status: 200 as const,
+    batch,
+    enrolledStudents,
+    activeStudentCount,
+    totalPayable,
+    totalCollected,
+    totalPending,
+  };
+}
+
+router.get('/batches/:id', authenticate, async (req, res) => {
+  const result = await fetchBatchRegisterForUser(String(req.params.id), {
+    roleType: req.user!.roleType,
+    branchId: req.user!.branchId,
+  });
+
+  if (result.status !== 200) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  const {
+    batch,
+    enrolledStudents,
+    activeStudentCount,
+    totalPayable,
+    totalCollected,
+    totalPending,
+  } = result;
+
   res.json({
     ...batch,
     defaultFee: batch.defaultFee !== null ? Number(batch.defaultFee) : Number(batch.course?.defaultFee ?? 0),
@@ -620,6 +670,7 @@ router.get('/batches/:id', authenticate, async (req, res) => {
     })),
     financials: {
       studentCount: enrolledStudents.length,
+      activeStudentCount,
       totalPayable,
       totalCollected,
       totalPending,
@@ -627,6 +678,139 @@ router.get('/batches/:id', authenticate, async (req, res) => {
     students: enrolledStudents,
   });
 });
+
+router.get(
+  '/batches/:id/summary/export/xlsx',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN, RoleType.STAFF),
+  async (req, res) => {
+    const result = await fetchBatchRegisterForUser(String(req.params.id), {
+      roleType: req.user!.roleType,
+      branchId: req.user!.branchId,
+    });
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    const {
+      batch,
+      enrolledStudents,
+      activeStudentCount,
+      totalPayable,
+      totalCollected,
+      totalPending,
+    } = result;
+
+    const studentRows = enrolledStudents.map((s) => ({
+      'Roll Number': s.rollNumber || '',
+      'Student Reference': s.studentReference,
+      'Student ID': s.studentCode,
+      'Full Name': s.fullName,
+      'Student Name': s.firstName || '',
+      "Father's Name": s.fatherName || '',
+      Surname: s.surname || '',
+      Mobile: s.mobile,
+      'Alternate Mobile': s.alternateMobile || '',
+      Email: s.email || '',
+      Gender: s.gender || '',
+      'Date of Birth': s.dob ? new Date(s.dob).toISOString().slice(0, 10) : '',
+      'Student Type': formatStudentTypeLabel(s.studentType),
+      'Student Status': s.status,
+      'Total Fees (INR)': s.feeSummary.totalPayable,
+      'Paid Amount (INR)': s.feeSummary.paidAmount,
+      'Remaining Balance (INR)': s.feeSummary.remainingAmount,
+      'Fee Status': s.feeSummary.status,
+    }));
+
+    const summaryRows = [
+      {
+        'Batch Name': batch.name,
+        'Batch Code': batch.code,
+        Branch: batch.branch.name,
+        Timing: batch.timing,
+        Capacity: batch.capacity,
+        'Active Students': activeStudentCount,
+        'Total Enrolled': enrolledStudents.length,
+        'Total Fees (INR)': totalPayable,
+        'Total Paid (INR)': totalCollected,
+        'Remaining Balance (INR)': totalPending,
+      },
+    ];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(studentRows), 'Student Register');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Batch Summary');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const safeName = batch.name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || batch.code;
+    const dateTag = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="Lakshya_Academy_${safeName}_Summary_${dateTag}.xlsx"`
+    );
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.send(buf);
+  }
+);
+
+router.get(
+  '/batches/:id/summary/export/pdf',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN, RoleType.STAFF),
+  async (req, res) => {
+    const result = await fetchBatchRegisterForUser(String(req.params.id), {
+      roleType: req.user!.roleType,
+      branchId: req.user!.branchId,
+    });
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    const { batch, enrolledStudents, activeStudentCount } = result;
+    const settings = await getAcademySettingsOrDefault();
+
+    const pdfBuffer = await buildBatchSummaryPdfBuffer({
+      batch: {
+        code: batch.code,
+        name: batch.name,
+        timing: batch.timing,
+        capacity: batch.capacity,
+        isArchived: batch.isArchived,
+        branch: batch.branch,
+      },
+      students: enrolledStudents.map((s) => ({
+        rollNumber: s.rollNumber,
+        studentCode: s.studentCode,
+        studentReference: s.studentReference,
+        fullName: s.fullName,
+        fatherName: s.fatherName,
+        mobile: s.mobile,
+        studentType: s.studentType,
+        status: s.status,
+        totalPayable: s.feeSummary.totalPayable,
+        paidAmount: s.feeSummary.paidAmount,
+        remainingAmount: s.feeSummary.remainingAmount,
+        feeStatus: s.feeSummary.status,
+      })),
+      activeStudentCount,
+      settings,
+    });
+
+    const safeName = batch.name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || batch.code;
+    const dateTag = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="Lakshya_Academy_${safeName}_Summary_${dateTag}.pdf"`
+    );
+    res.send(pdfBuffer);
+  }
+);
 
 async function validateBatchRelations(params: {
   branchId: string;

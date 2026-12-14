@@ -1,7 +1,7 @@
 import React, { useCallback } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { router, useFocusEffect } from 'expo-router';
+import { type Href, router, useFocusEffect } from 'expo-router';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest } from '@/api/client';
@@ -25,7 +25,7 @@ import { getStudentDisplayReference } from '@/utils/studentReference';
 export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
-  const { user, hasPermission } = useAuthStore();
+  const { user } = useAuthStore();
   const isStudentOrParent = user?.roleType === 'STUDENT' || user?.roleType === 'PARENT';
   const isTeacher = user?.roleType === 'TEACHER';
 
@@ -116,37 +116,31 @@ export default function DashboardScreen() {
     },
   ];
 
-  const quickActions = [
-    hasPermission('canRegisterStudents') && {
-      label: 'Add Student',
-      icon: 'person-add-outline' as const,
-      onPress: () => router.push('/(tabs)/students/new'),
+  const quickActions: {
+    label: string;
+    subtitle: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    onPress: () => void;
+  }[] = [
+    {
+      label: 'Batch Summary',
+      subtitle: 'Batch-wise student list and fee summary',
+      icon: 'layers-outline',
+      onPress: () => router.push('/(tabs)/batches/summary' as Href),
     },
-    hasPermission('canImportExcel') && {
-      label: 'Import Excel',
-      icon: 'cloud-upload-outline' as const,
-      onPress: () => router.push('/(tabs)/more/excel'),
-    },
-    hasPermission('canCollectFees') && {
+    {
       label: 'Collect Fee',
-      icon: 'cash-outline' as const,
+      subtitle: 'Quick payment collection',
+      icon: 'cash-outline',
       onPress: () => router.push('/(tabs)/fees/collect'),
     },
     {
-      label: 'View Students',
-      icon: 'people-outline' as const,
-      onPress: () => router.push('/(tabs)/students'),
-    },
-    hasPermission('canViewReports') && {
       label: 'Reports',
-      icon: 'bar-chart-outline' as const,
+      subtitle: 'Financial and collection reports',
+      icon: 'bar-chart-outline',
       onPress: () => router.push('/(tabs)/more/reports'),
     },
-  ].filter(Boolean) as {
-    label: string;
-    icon: keyof typeof Ionicons.glyphMap;
-    onPress: () => void;
-  }[];
+  ];
 
   return (
     <View style={styles.screen}>
@@ -204,16 +198,26 @@ export default function DashboardScreen() {
         {/* Quick Actions */}
         <View style={styles.section}>
           <SectionHeader title="Quick Actions" />
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.actionsRow}>
+          <View style={styles.actionsStack}>
             {quickActions.map((act) => (
-              <Pressable key={act.label} onPress={act.onPress} style={styles.actionPill}>
+              <Pressable
+                key={act.label}
+                onPress={act.onPress}
+                style={({ pressed }) => [styles.actionCard, pressed && styles.actionCardPressed]}
+                accessibilityRole="button"
+                accessibilityLabel={act.label}
+              >
                 <View style={styles.actionIconBox}>
-                  <Ionicons name={act.icon} size={18} color={colors.primary} />
+                  <Ionicons name={act.icon} size={20} color={colors.primary} />
                 </View>
-                <Text style={styles.actionText}>{act.label}</Text>
+                <View style={styles.actionBody}>
+                  <Text style={styles.actionTitle}>{act.label}</Text>
+                  <Text style={styles.actionSubtitle}>{act.subtitle}</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.slateLight} />
               </Pressable>
             ))}
-          </ScrollView>
+          </View>
         </View>
 
         {/* Paid vs Pending Distribution */}
@@ -410,27 +414,32 @@ const styles = StyleSheet.create({
   kpiValue: { fontSize: 20, fontWeight: '700', marginTop: 4 },
   kpiSub: { fontSize: 11, color: colors.slateMuted, marginTop: 3, lineHeight: 15 },
   section: { marginTop: spacing.lg },
-  actionsRow: { gap: 10, paddingRight: 8 },
-  actionPill: {
+  actionsStack: { gap: 10 },
+  actionCard: {
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radius.md,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     alignItems: 'center',
     flexDirection: 'row',
-    gap: 8,
+    gap: 12,
+  },
+  actionCardPressed: {
+    backgroundColor: colors.surfaceAlt,
   },
   actionIconBox: {
-    width: 30,
-    height: 30,
-    borderRadius: 6,
+    width: 40,
+    height: 40,
+    borderRadius: 10,
     backgroundColor: colors.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  actionText: { fontSize: 13, fontWeight: '600', color: colors.ink },
+  actionBody: { flex: 1, gap: 2 },
+  actionTitle: { fontSize: 15, fontWeight: '700', color: colors.ink },
+  actionSubtitle: { fontSize: 12, color: colors.slateMuted },
   viewAll: { fontSize: 12.5, fontWeight: '700', color: colors.primaryDark },
   emptyInline: { fontSize: 13, color: colors.slateMuted, paddingVertical: 8 },
   listRow: {

@@ -1053,3 +1053,128 @@ export async function buildStaffReportPdfBuffer(params: {
 
   return builder.finalize('Official Staff & Faculty Directory');
 }
+
+export interface BatchSummaryPdfStudent {
+  rollNumber?: string | null;
+  studentCode: string;
+  studentReference: string;
+  fullName: string;
+  fatherName?: string | null;
+  mobile: string;
+  studentType?: StudentType | null;
+  status: string;
+  totalPayable: number;
+  paidAmount: number;
+  remainingAmount: number;
+  feeStatus: FeeStatus;
+}
+
+export async function buildBatchSummaryPdfBuffer(params: {
+  batch: {
+    code: string;
+    name: string;
+    timing: string;
+    capacity: number;
+    isArchived: boolean;
+    branch: Branch;
+  };
+  students: BatchSummaryPdfStudent[];
+  activeStudentCount: number;
+  settings: AcademySettings;
+}): Promise<Buffer> {
+  const { batch, students, activeStudentCount, settings } = params;
+  const academyName = settings.academyName || 'Lakshya Academy';
+  const { branchLine, contactLine } = buildBranchHeaderLines(settings, batch.branch);
+
+  const totalPayable = students.reduce((sum, s) => sum + s.totalPayable, 0);
+  const totalCollected = students.reduce((sum, s) => sum + s.paidAmount, 0);
+  const totalRemaining = students.reduce((sum, s) => sum + s.remainingAmount, 0);
+
+  const builder = new LakshyaPdfBuilder(
+    {
+      academyName,
+      tagline: settings.tagline || 'HERE WE CREATE AWAKENED MINDS',
+      branchLine,
+      contactLine,
+      documentTitle: 'BATCH SUMMARY & STUDENT REGISTER',
+      documentSubtitle: `${batch.name} (${batch.branch.name})`,
+      statusBadge: {
+        label: batch.isArchived ? 'ARCHIVED' : 'ACTIVE BATCH',
+        tone: batch.isArchived ? 'neutral' : 'paid',
+      },
+      generatedAt: new Date(),
+      metadata: [
+        { label: 'Branch', value: `${batch.branch.name} (${batch.branch.code})` },
+        { label: 'Timing', value: batch.timing },
+        { label: 'Batch Capacity', value: `${activeStudentCount} active / ${batch.capacity} seats` },
+        { label: 'Total Students', value: `${students.length} enrolled` },
+      ],
+    },
+    `${academyName} - Batch Summary ${batch.name}`
+  );
+
+  const inr = (v: unknown) => formatIndianCurrency(v, builder.fonts.supportsRupee, 2);
+
+  builder.drawKpiRow([
+    {
+      label: 'Active Students',
+      value: `${activeStudentCount}`,
+      sublabel: `${students.length} total in batch (${batch.capacity} capacity)`,
+      tone: 'primary',
+    },
+    {
+      label: 'Total Fees Payable',
+      value: inr(totalPayable),
+      sublabel: `Paid: ${inr(totalCollected)}`,
+      tone: 'paid',
+    },
+    {
+      label: 'Remaining Fees',
+      value: inr(totalRemaining),
+      sublabel: totalRemaining > 0 ? 'Outstanding batch balance' : 'All dues settled',
+      tone: totalRemaining > 0 ? 'saffron' : 'paid',
+    },
+  ]);
+
+  builder.drawSectionHeading(
+    'Batch Student Fee Register',
+    'Complete enrolled student list with roll number, contact, and fee balances'
+  );
+  builder.drawTable({
+    columns: [
+      { key: 'roll', label: 'ROLL & REF', width: 92, bold: true },
+      { key: 'student', label: 'STUDENT & CONTACT', width: 155, bold: true },
+      { key: 'total', label: 'TOTAL FEE', width: 72, align: 'right' },
+      { key: 'paid', label: 'PAID', width: 70, align: 'right', colorKey: 'paidColor' },
+      { key: 'remaining', label: 'REMAINING', width: 74, align: 'right', bold: true, colorKey: 'remColor' },
+      { key: 'status', label: 'STATUS', width: 52, align: 'center', bold: true, colorKey: 'statusColor' },
+    ],
+    rows: students.map((s) => ({
+      roll: `${s.rollNumber ? `Roll ${s.rollNumber}` : 'No Roll'}\n${s.studentReference}`,
+      student: `${s.fullName}\n${s.mobile}${s.studentType ? ` • ${formatStudentTypeLabel(s.studentType)}` : ''}`,
+      total: inr(s.totalPayable),
+      paid: inr(s.paidAmount),
+      paidColor: PDF_COLORS.paid,
+      remaining: inr(s.remainingAmount),
+      remColor: s.remainingAmount > 0 ? PDF_COLORS.overdue : PDF_COLORS.muted,
+      status: s.feeStatus,
+      statusColor:
+        s.feeStatus === FeeStatus.PAID
+          ? PDF_COLORS.paid
+          : s.feeStatus === FeeStatus.OVERDUE
+          ? PDF_COLORS.overdue
+          : PDF_COLORS.saffronDark,
+    })),
+    totalsRow: {
+      roll: 'TOTAL',
+      student: `${students.length} student(s)`,
+      total: inr(totalPayable),
+      paid: inr(totalCollected),
+      remaining: inr(totalRemaining),
+      status: '',
+    },
+    emptyMessage: 'No students are assigned to this batch yet.',
+  });
+
+  return builder.finalize(`Official Batch Summary — ${batch.name}`);
+}

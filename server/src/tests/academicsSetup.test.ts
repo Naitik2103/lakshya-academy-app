@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
+import * as XLSX from 'xlsx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RoleType } from '@prisma/client';
 
@@ -58,12 +59,39 @@ interface MemBatch {
   createdAt: Date;
 }
 
+interface MemStudent {
+  id: string;
+  studentCode: string;
+  rollNumber: string | null;
+  firstName: string | null;
+  fatherName: string | null;
+  surname: string | null;
+  fullName: string;
+  mobile: string;
+  email: string | null;
+  studentType: 'HOSTELLER' | 'TRAVELLING' | null;
+  status: 'ACTIVE' | 'INACTIVE' | 'DROPPED' | 'COMPLETED';
+  isActive: boolean;
+  admissionDate: Date;
+  branchId: string;
+  batchId: string;
+  feeAssignments: Array<{
+    id: string;
+    totalPayable: number;
+    paidAmount: number;
+    remainingAmount: number;
+    status: string;
+    dueDate: Date | null;
+  }>;
+}
+
 const mem = vi.hoisted(() => ({
   users: new Map<string, Record<string, unknown>>(),
   branches: new Map<string, MemBranch>(),
   courses: new Map<string, MemCourse>(),
   classes: new Map<string, MemClass>(),
   batches: new Map<string, MemBatch>(),
+  students: new Map<string, MemStudent>(),
   years: new Map<string, { id: string; name: string; startDate: Date; endDate: Date; isCurrent: boolean }>(),
   batchStudentCounts: new Map<string, number>(),
   batchVerifiedPaymentCounts: new Map<string, number>(),
@@ -192,13 +220,68 @@ vi.mock('../config/prisma.js', () => {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mem.years.get(where.id) ?? null),
     },
     batch: {
+      findMany: vi.fn(async ({ where }: { where?: { branchId?: string; isArchived?: boolean; isActive?: boolean } } = {}) => {
+        const all = Array.from(mem.batches.values()).filter((b) => {
+          if (where?.branchId && b.branchId !== where.branchId) return false;
+          if (where?.isArchived !== undefined && b.isArchived !== where.isArchived) return false;
+          if (where?.isActive !== undefined && b.isActive !== where.isActive) return false;
+          return true;
+        });
+        return all.map((b) => {
+          const br = mem.branches.get(b.branchId) ?? null;
+          const ay = b.academicYearId ? mem.years.get(b.academicYearId) ?? null : null;
+          const batchStudents = Array.from(mem.students.values()).filter((s) => s.batchId === b.id);
+          return {
+            ...b,
+            branch: br ? { id: br.id, name: br.name, code: br.code } : null,
+            course: null,
+            academicClass: null,
+            academicYear: ay ? { id: ay.id, name: ay.name } : null,
+            teachers: [],
+            students: batchStudents.map((s) => ({
+              id: s.id,
+              status: s.status,
+              isActive: s.isActive,
+              feeAssignments: s.feeAssignments,
+            })),
+            _count: {
+              students: mem.batchStudentCounts.get(b.id) ?? batchStudents.length,
+              teachers: mem.batchTeacherCounts.get(b.id) ?? 0,
+            },
+          };
+        });
+      }),
       findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) => {
         if (where.id) {
           const b = mem.batches.get(where.id);
           if (!b) return null;
+          const br = mem.branches.get(b.branchId) ?? null;
+          const ay = b.academicYearId ? mem.years.get(b.academicYearId) ?? null : null;
+          const batchStudents = Array.from(mem.students.values()).filter((s) => s.batchId === b.id);
           return {
             ...b,
-            _count: { students: mem.batchStudentCounts.get(b.id) ?? 0 },
+            branch: br
+              ? {
+                  id: br.id,
+                  name: br.name,
+                  code: br.code,
+                  address: br.address,
+                  city: br.city,
+                  state: br.state,
+                  pincode: br.pincode,
+                  phone: br.phone,
+                  email: br.email,
+                }
+              : null,
+            course: null,
+            academicClass: null,
+            academicYear: ay ? { id: ay.id, name: ay.name } : null,
+            teachers: [],
+            students: batchStudents,
+            _count: {
+              students: mem.batchStudentCounts.get(b.id) ?? batchStudents.length,
+              teachers: mem.batchTeacherCounts.get(b.id) ?? 0,
+            },
           };
         }
         if (where.code) {
@@ -263,6 +346,9 @@ vi.mock('../config/prisma.js', () => {
     activityLog: {
       findUnique: vi.fn(async () => null),
     },
+    academySettings: {
+      findUnique: vi.fn(async () => null),
+    },
     $transaction: vi.fn(async (cb: (tx: typeof prismaMock) => Promise<unknown>) => cb(prismaMock)),
   };
 
@@ -289,6 +375,7 @@ describe('Academic Setup Master Data CRUD & Validation (Mocked Prisma)', () => {
     mem.courses.clear();
     mem.classes.clear();
     mem.batches.clear();
+    mem.students.clear();
     mem.years.clear();
     mem.batchStudentCounts.clear();
     mem.batchVerifiedPaymentCounts.clear();
@@ -791,5 +878,224 @@ describe('Academic Setup Master Data CRUD & Validation (Mocked Prisma)', () => {
     expect(deleteReceiptRes.status).toBe(409);
     expect(deleteReceiptRes.body.code).toBe('BATCH_HAS_FINANCIAL_RECORDS');
     expect(mem.batches.has(receiptBatch.id)).toBe(true);
+  });
+
+  it('returns Batch Summary student counts, register details, Excel/PDF exports, and enforces RBAC', async () => {
+    mem.branches.set('br_1', {
+      id: 'br_1',
+      code: 'UNAI',
+      name: 'Unai Branch',
+      address: 'Main Road',
+      city: 'Unai',
+      state: 'Gujarat',
+      pincode: '396590',
+      phone: '9876543210',
+      email: 'unai@lakshya.test',
+      isActive: true,
+      createdAt: new Date(),
+    });
+    mem.branches.set('br_2', {
+      id: 'br_2',
+      code: 'CHIK',
+      name: 'Chikhli Branch',
+      address: 'College Road',
+      city: 'Chikhli',
+      state: 'Gujarat',
+      pincode: '396521',
+      phone: '9876543211',
+      email: 'chikhli@lakshya.test',
+      isActive: true,
+      createdAt: new Date(),
+    });
+
+    const batchRes = await request(app)
+      .post('/api/academics/batches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'NEET Dropper 2027',
+        timing: '08:00 AM - 12:00 PM',
+        capacity: 50,
+        branchId: 'br_1',
+      });
+    expect(batchRes.status).toBe(201);
+    const batchId = (batchRes.body as { id: string }).id;
+
+    const otherBatchRes = await request(app)
+      .post('/api/academics/batches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'Other Branch Batch',
+        timing: '04:00 PM - 06:00 PM',
+        capacity: 30,
+        branchId: 'br_2',
+      });
+    expect(otherBatchRes.status).toBe(201);
+    const otherBatchId = (otherBatchRes.body as { id: string }).id;
+
+    mem.students.set('st_1', {
+      id: 'st_1',
+      studentCode: 'LA-UNAI-2026-0001',
+      rollNumber: '01',
+      firstName: 'Jahanavi',
+      fatherName: 'Rajubhai',
+      surname: 'Patel',
+      fullName: 'Jahanavi Rajubhai Patel',
+      mobile: '9876543210',
+      email: 'jahanavi@test.local',
+      studentType: 'HOSTELLER',
+      status: 'ACTIVE',
+      isActive: true,
+      admissionDate: new Date('2026-06-01'),
+      branchId: 'br_1',
+      batchId,
+      feeAssignments: [
+        {
+          id: 'fa_1',
+          totalPayable: 45000,
+          paidAmount: 20000,
+          remainingAmount: 25000,
+          status: 'PARTIAL',
+          dueDate: null,
+        },
+      ],
+    });
+    mem.students.set('st_2', {
+      id: 'st_2',
+      studentCode: 'LA-UNAI-2026-0002',
+      rollNumber: '02',
+      firstName: 'Kiran',
+      fatherName: 'Mahesh',
+      surname: 'Desai',
+      fullName: 'Kiran Mahesh Desai',
+      mobile: '9876500000',
+      email: null,
+      studentType: 'TRAVELLING',
+      status: 'INACTIVE',
+      isActive: false,
+      admissionDate: new Date('2026-06-02'),
+      branchId: 'br_1',
+      batchId,
+      feeAssignments: [],
+    });
+
+    const listRes = await request(app)
+      .get('/api/academics/batches')
+      .set('Authorization', `Bearer ${branchAdminToken}`);
+    expect(listRes.status).toBe(200);
+    const listBatches = listRes.body as Array<{
+      id: string;
+      name: string;
+      financials?: { studentCount: number; activeStudentCount?: number; totalPayable: number; totalCollected: number; totalPending: number };
+    }>;
+    expect(listBatches).toHaveLength(1);
+    expect(listBatches[0].id).toBe(batchId);
+    expect(listBatches[0].financials).toMatchObject({
+      studentCount: 2,
+      activeStudentCount: 1,
+      totalPayable: 45000,
+      totalCollected: 20000,
+      totalPending: 25000,
+    });
+
+    const detailRes = await request(app)
+      .get(`/api/academics/batches/${batchId}`)
+      .set('Authorization', `Bearer ${branchAdminToken}`);
+    expect(detailRes.status).toBe(200);
+    expect(detailRes.body.financials).toMatchObject({
+      studentCount: 2,
+      activeStudentCount: 1,
+      totalPayable: 45000,
+      totalCollected: 20000,
+      totalPending: 25000,
+    });
+    expect(detailRes.body.students).toHaveLength(2);
+    expect(detailRes.body.students[0]).toMatchObject({
+      id: 'st_1',
+      rollNumber: '01',
+      fullName: 'Jahanavi Rajubhai Patel',
+      feeSummary: {
+        totalPayable: 45000,
+        paidAmount: 20000,
+        remainingAmount: 25000,
+        status: 'PARTIAL',
+      },
+    });
+
+    // Cross-branch admin blocked on detail, XLSX, and PDF
+    expect(
+      (await request(app).get(`/api/academics/batches/${otherBatchId}`).set('Authorization', `Bearer ${branchAdminToken}`))
+        .status
+    ).toBe(403);
+    expect(
+      (
+        await request(app)
+          .get(`/api/academics/batches/${otherBatchId}/summary/export/xlsx`)
+          .set('Authorization', `Bearer ${branchAdminToken}`)
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await request(app)
+          .get(`/api/academics/batches/${otherBatchId}/summary/export/pdf`)
+          .set('Authorization', `Bearer ${branchAdminToken}`)
+      ).status
+    ).toBe(403);
+
+    // Student blocked on exports
+    expect(
+      (
+        await request(app)
+          .get(`/api/academics/batches/${batchId}/summary/export/xlsx`)
+          .set('Authorization', `Bearer ${studentToken}`)
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await request(app)
+          .get(`/api/academics/batches/${batchId}/summary/export/pdf`)
+          .set('Authorization', `Bearer ${studentToken}`)
+      ).status
+    ).toBe(403);
+
+    // Valid XLSX download
+    const xlsxRes = await request(app)
+      .get(`/api/academics/batches/${batchId}/summary/export/xlsx`)
+      .set('Authorization', `Bearer ${branchAdminToken}`)
+      .buffer(true)
+      .parse((res, callback) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => callback(null, Buffer.concat(chunks)));
+      });
+    expect(xlsxRes.status).toBe(200);
+    expect(xlsxRes.headers['content-type']).toContain(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    const xlsxBuf = xlsxRes.body as Buffer;
+    expect(xlsxBuf.subarray(0, 2).toString()).toBe('PK');
+    const wb = XLSX.read(xlsxBuf, { type: 'buffer' });
+    expect(wb.SheetNames).toEqual(['Student Register', 'Batch Summary']);
+    const registerRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Student Register']);
+    expect(registerRows).toHaveLength(2);
+    expect(registerRows[0]['Full Name']).toBe('Jahanavi Rajubhai Patel');
+    expect(registerRows[0]['Total Fees (INR)']).toBe(45000);
+    expect(registerRows[0]['Paid Amount (INR)']).toBe(20000);
+    expect(registerRows[0]['Remaining Balance (INR)']).toBe(25000);
+
+    // Valid PDF download
+    const pdfRes = await request(app)
+      .get(`/api/academics/batches/${batchId}/summary/export/pdf`)
+      .set('Authorization', `Bearer ${branchAdminToken}`)
+      .buffer(true)
+      .parse((res, callback) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => callback(null, Buffer.concat(chunks)));
+      });
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers['content-type']).toContain('application/pdf');
+    const pdfBuf = pdfRes.body as Buffer;
+    expect(pdfBuf.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(pdfBuf.length).toBeGreaterThan(1500);
   });
 });

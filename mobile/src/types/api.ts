@@ -125,6 +125,7 @@ export interface BatchItem {
   assignedStaff?: { teacherId: string; fullName: string; subject: string | null }[];
   financials?: {
     studentCount: number;
+    activeStudentCount?: number;
     totalPayable: number;
     totalCollected: number;
     totalPending: number;
