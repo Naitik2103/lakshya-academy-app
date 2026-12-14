@@ -24,7 +24,6 @@ import { colors, radius, spacing } from '@/theme/tokens';
 import type { BatchItem, BranchItem } from '@/types/api';
 
 const schema = z.object({
-  code: z.string().min(2, 'Batch code is required'),
   name: z.string().min(2, 'Batch name is required'),
   timing: z.string().min(2, 'Batch timing is required'),
   capacity: z.string().min(1, 'Capacity required'),
@@ -68,7 +67,6 @@ export default function BatchFormScreen() {
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues: {
-      code: '',
       name: '',
       timing: '08:00 AM - 10:30 AM',
       capacity: '40',
@@ -83,7 +81,6 @@ export default function BatchFormScreen() {
     const b = existingBatchQuery.data;
     if (b) {
       reset({
-        code: b.code,
         name: b.name,
         timing: b.timing,
         capacity: String(b.capacity),
@@ -111,7 +108,6 @@ export default function BatchFormScreen() {
   const mutation = useMutation({
     mutationFn: (values: FormValues) => {
       const payload = {
-        code: values.code.trim().toUpperCase(),
         name: values.name.trim(),
         timing: values.timing.trim(),
         capacity: Number(values.capacity || 40),
@@ -176,13 +172,6 @@ export default function BatchFormScreen() {
         ) : null}
 
         <EditorialCard>
-          <Controller
-            control={control}
-            name="code"
-            render={({ field: { onChange, value } }) => (
-              <FormField label="Batch Code" required placeholder="JEE-26-A" autoCapitalize="characters" value={value} onChangeText={onChange} error={errors.code?.message} />
-            )}
-          />
           <Controller
             control={control}
             name="name"

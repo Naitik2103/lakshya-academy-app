@@ -79,6 +79,7 @@ vi.mock('../config/prisma.js', () => {
   const prismaMock = {
     branch: {
       findFirst: vi.fn(async () => ({ id: 'branch_1', name: 'Unai', code: 'UNAI', isActive: true })),
+      findUnique: vi.fn(async () => ({ id: 'branch_1', name: 'Unai', code: 'UNAI', isActive: true })),
     },
     academicYear: {
       findFirst: vi.fn(async () => ({ id: 'ay_1', name: '2026-27', isCurrent: true })),
@@ -116,15 +117,25 @@ vi.mock('../config/prisma.js', () => {
               branchId: 'branch_1',
               academicYearId: null,
             }
-          : {
-              id: 'batch_1',
-              code: 'B1',
-              name: 'Morning',
-              courseId: 'course_1',
-              classId: 'class_1',
-              branchId: 'branch_1',
-              academicYearId: 'ay_1',
-            }
+          : where.id === 'batch_auto'
+            ? {
+                id: 'batch_auto',
+                code: 'NR-01',
+                name: 'NEET Rankers',
+                courseId: null,
+                classId: null,
+                branchId: 'branch_1',
+                academicYearId: null,
+              }
+            : {
+                id: 'batch_1',
+                code: 'B1',
+                name: 'Morning',
+                courseId: 'course_1',
+                classId: 'class_1',
+                branchId: 'branch_1',
+                academicYearId: 'ay_1',
+              }
       ),
     },
     role: {
@@ -783,9 +794,31 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
     expect(res1.body.fullName).toBe('Urmi Dilipbhai Patel');
     expect(res1.body.branchId).toBe('branch_1');
     expect(res1.body.batchId).toBe('batch_simple');
+    expect(res1.body.studentReference).toBe('DP27-NEET-DROPPER-UNAI-01');
     expect(res1.body.courseId).toBeNull();
     expect(res1.body.classId).toBeNull();
     expect(res1.body.academicYearId).toBeNull();
+
+    const autoBatchStudent = await request(app)
+      .post('/api/students')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Kavya',
+        fatherName: 'Sureshbhai',
+        surname: 'Desai',
+        rollNumber: '05',
+        dob: '2009-03-22',
+        gender: 'FEMALE',
+        mobile: '9876512349',
+        address: 'College Road, Unai',
+        batchId: 'batch_auto',
+        studentType: 'HOSTELLER',
+        totalCourseFees: 48000,
+      });
+
+    expect(autoBatchStudent.status).toBe(201);
+    expect(autoBatchStudent.body.branchId).toBe('branch_1');
+    expect(autoBatchStudent.body.studentReference).toBe('NR-01-NEET-RANKERS-UNAI-05');
 
     const dupRoll = await request(app)
       .post('/api/students')

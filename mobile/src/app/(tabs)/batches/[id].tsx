@@ -38,6 +38,7 @@ export default function BatchDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const queryClient = useQueryClient();
   const hasPermission = useAuthStore((s) => s.hasPermission);
+  const isAdmin = useAuthStore((s) => s.isAdmin);
 
   const detailQuery = useQuery({
     queryKey: ['batch', id],
@@ -65,6 +66,40 @@ export default function BatchDetailScreen() {
     },
     onError: (err) => {
       Alert.alert('Action Failed', err instanceof ApiError ? err.message : 'Unable to archive batch');
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ deleted: boolean }>(`/api/academics/batches/${id}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      const deletedName = detailQuery.data?.name || 'Batch';
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['branches'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.removeQueries({ queryKey: ['batch', id] });
+      Alert.alert('Batch Deleted', `"${deletedName}" has been permanently deleted.`, [
+        { text: 'OK', onPress: () => router.back() },
+      ]);
+    },
+    onError: (err) => {
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to delete batch. Please deactivate or archive it instead.';
+      const archived = Boolean(detailQuery.data?.isArchived);
+      Alert.alert(
+        'Cannot Delete Batch',
+        message,
+        archived
+          ? [{ text: 'OK' }]
+          : [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Archive Batch Instead', onPress: () => archiveMutation.mutate() },
+            ]
+      );
     },
   });
 
@@ -100,6 +135,17 @@ export default function BatchDetailScreen() {
       [
         { text: 'Cancel', style: 'cancel' },
         { text: b.isArchived ? 'Restore' : 'Archive', onPress: () => archiveMutation.mutate() },
+      ]
+    );
+  };
+
+  const confirmDelete = () => {
+    Alert.alert(
+      'Delete Batch?',
+      `Are you sure you want to permanently delete "${b.name}"?\n\nOnly empty batches with no students, fee assignments, payments, or receipts can be deleted.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: () => deleteMutation.mutate() },
       ]
     );
   };
@@ -193,6 +239,16 @@ export default function BatchDetailScreen() {
                 compact
                 loading={archiveMutation.isPending}
                 onPress={confirmArchive}
+              />
+            ) : null}
+            {isAdmin() ? (
+              <Button
+                title="Delete Batch"
+                variant="danger"
+                compact
+                loading={deleteMutation.isPending}
+                icon={<Ionicons name="trash-outline" size={16} color={colors.white} />}
+                onPress={confirmDelete}
               />
             ) : null}
           </View>

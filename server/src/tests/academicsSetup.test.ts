@@ -67,6 +67,9 @@ const mem = vi.hoisted(() => ({
   years: new Map<string, { id: string; name: string; startDate: Date; endDate: Date; isCurrent: boolean }>(),
   batchStudentCounts: new Map<string, number>(),
   batchVerifiedPaymentCounts: new Map<string, number>(),
+  batchFeeAssignmentCounts: new Map<string, number>(),
+  batchReceiptCounts: new Map<string, number>(),
+  batchTeacherCounts: new Map<string, number>(),
   seq: 1,
 }));
 
@@ -77,170 +80,193 @@ vi.mock('../services/auditLog.js', () => ({
 vi.mock('../config/prisma.js', () => {
   const nextId = (prefix: string) => `${prefix}_${mem.seq++}`;
 
-  return {
-    prisma: {
-      user: {
-        findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mem.users.get(where.id) ?? null),
-      },
-      branch: {
-        findMany: vi.fn(async ({ where }: { where?: { id?: string } }) => {
-          const all = Array.from(mem.branches.values());
-          const filtered = where?.id ? all.filter((b) => b.id === where.id) : all;
-          return filtered.map((b) => ({
-            ...b,
-            users: [],
-            _count: { students: 0, teachers: 0, batches: 0 },
-          }));
-        }),
-        findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) => {
-          if (where.id) return mem.branches.get(where.id) ?? null;
-          if (where.code) {
-            return Array.from(mem.branches.values()).find((b) => b.code === where.code) ?? null;
-          }
-          return null;
-        }),
-        create: vi.fn(async ({ data }: { data: Omit<MemBranch, 'id' | 'isActive' | 'createdAt'> & { isActive?: boolean } }) => {
-          const created: MemBranch = {
-            ...data,
-            id: nextId('br'),
-            isActive: data.isActive ?? true,
-            createdAt: new Date(),
-          };
-          mem.branches.set(created.id, created);
-          return created;
-        }),
-        update: vi.fn(async ({ where, data }: { where: { id: string }; data: Partial<MemBranch> }) => {
-          const curr = mem.branches.get(where.id)!;
-          const next = { ...curr, ...data };
-          mem.branches.set(where.id, next);
-          return next;
-        }),
-      },
-      course: {
-        findMany: vi.fn(async () =>
-          Array.from(mem.courses.values()).map((c) => ({
-            ...c,
-            branch: c.branchId ? { id: c.branchId, name: mem.branches.get(c.branchId)?.name ?? '' } : null,
-            _count: { students: 0, batches: 0, classes: 0 },
-          }))
-        ),
-        findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) => {
-          if (where.id) return mem.courses.get(where.id) ?? null;
-          if (where.code) {
-            return Array.from(mem.courses.values()).find((c) => c.code === where.code) ?? null;
-          }
-          return null;
-        }),
-        create: vi.fn(async ({ data }: { data: Omit<MemCourse, 'id' | 'isActive' | 'createdAt'> & { isActive?: boolean } }) => {
-          const created: MemCourse = {
-            ...data,
-            id: nextId('crs'),
-            isActive: data.isActive ?? true,
-            createdAt: new Date(),
-          };
-          mem.courses.set(created.id, created);
-          return created;
-        }),
-        update: vi.fn(async ({ where, data }: { where: { id: string }; data: Partial<MemCourse> }) => {
-          const curr = mem.courses.get(where.id)!;
-          const next = { ...curr, ...data };
-          mem.courses.set(where.id, next);
-          return next;
-        }),
-      },
-      academicClass: {
-        findMany: vi.fn(async () =>
-          Array.from(mem.classes.values()).map((cl) => ({
-            ...cl,
-            course: { id: cl.courseId, name: mem.courses.get(cl.courseId)?.name ?? '' },
-            branch: { id: cl.branchId, name: mem.branches.get(cl.branchId)?.name ?? '' },
-            _count: { batches: 0, students: 0 },
-          }))
-        ),
-        findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mem.classes.get(where.id) ?? null),
-        create: vi.fn(async ({ data }: { data: Omit<MemClass, 'id' | 'isActive' | 'createdAt'> & { isActive?: boolean } }) => {
-          const created: MemClass = {
-            ...data,
-            id: nextId('cls'),
-            isActive: data.isActive ?? true,
-            createdAt: new Date(),
-          };
-          mem.classes.set(created.id, created);
-          return {
-            ...created,
-            course: { id: created.courseId, name: mem.courses.get(created.courseId)?.name ?? '' },
-            branch: { id: created.branchId, name: mem.branches.get(created.branchId)?.name ?? '' },
-            _count: { batches: 0, students: 0 },
-          };
-        }),
-        update: vi.fn(async ({ where, data }: { where: { id: string }; data: Partial<MemClass> }) => {
-          const curr = mem.classes.get(where.id)!;
-          const next = { ...curr, ...data };
-          mem.classes.set(where.id, next);
-          return {
-            ...next,
-            course: { id: next.courseId, name: mem.courses.get(next.courseId)?.name ?? '' },
-            branch: { id: next.branchId, name: mem.branches.get(next.branchId)?.name ?? '' },
-            _count: { batches: 0, students: 0 },
-          };
-        }),
-      },
-      academicYear: {
-        findMany: vi.fn(async () => Array.from(mem.years.values())),
-        findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mem.years.get(where.id) ?? null),
-      },
-      batch: {
-        findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) => {
-          if (where.id) {
-            const b = mem.batches.get(where.id);
-            if (!b) return null;
-            return {
-              ...b,
-              _count: { students: mem.batchStudentCounts.get(b.id) ?? 0 },
-            };
-          }
-          if (where.code) {
-            return Array.from(mem.batches.values()).find((b) => b.code === where.code) ?? null;
-          }
-          return null;
-        }),
-        create: vi.fn(async ({ data }: { data: Omit<MemBatch, 'id' | 'isArchived' | 'archivedAt' | 'createdAt'> }) => {
-          const created: MemBatch = {
-            ...data,
-            id: nextId('bat'),
-            isArchived: false,
-            archivedAt: null,
-            createdAt: new Date(),
-          };
-          mem.batches.set(created.id, created);
-          return created;
-        }),
-        update: vi.fn(async ({ where, data }: { where: { id: string }; data: Partial<MemBatch> }) => {
-          const curr = mem.batches.get(where.id)!;
-          const next = { ...curr, ...data };
-          mem.batches.set(where.id, next);
-          return next;
-        }),
-        delete: vi.fn(async ({ where }: { where: { id: string } }) => {
-          mem.batches.delete(where.id);
-          return { id: where.id };
-        }),
-      },
-      feePayment: {
-        groupBy: vi.fn(async () => []),
-        count: vi.fn(async ({ where }: { where?: { student?: { batchId?: string } } }) => {
-          const batchId = where?.student?.batchId;
-          return batchId ? mem.batchVerifiedPaymentCounts.get(batchId) ?? 0 : 0;
-        }),
-      },
-      studentFeeAssignment: {
-        findMany: vi.fn(async () => []),
-      },
-      activityLog: {
-        findUnique: vi.fn(async () => null),
-      },
+  const prismaMock = {
+    user: {
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mem.users.get(where.id) ?? null),
     },
+    branch: {
+      findMany: vi.fn(async ({ where }: { where?: { id?: string } }) => {
+        const all = Array.from(mem.branches.values());
+        const filtered = where?.id ? all.filter((b) => b.id === where.id) : all;
+        return filtered.map((b) => ({
+          ...b,
+          users: [],
+          _count: { students: 0, teachers: 0, batches: 0 },
+        }));
+      }),
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) => {
+        if (where.id) return mem.branches.get(where.id) ?? null;
+        if (where.code) {
+          return Array.from(mem.branches.values()).find((b) => b.code === where.code) ?? null;
+        }
+        return null;
+      }),
+      create: vi.fn(async ({ data }: { data: Omit<MemBranch, 'id' | 'isActive' | 'createdAt'> & { isActive?: boolean } }) => {
+        const created: MemBranch = {
+          ...data,
+          id: nextId('br'),
+          isActive: data.isActive ?? true,
+          createdAt: new Date(),
+        };
+        mem.branches.set(created.id, created);
+        return created;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Partial<MemBranch> }) => {
+        const curr = mem.branches.get(where.id)!;
+        const next = { ...curr, ...data };
+        mem.branches.set(where.id, next);
+        return next;
+      }),
+    },
+    course: {
+      findMany: vi.fn(async () =>
+        Array.from(mem.courses.values()).map((c) => ({
+          ...c,
+          branch: c.branchId ? { id: c.branchId, name: mem.branches.get(c.branchId)?.name ?? '' } : null,
+          _count: { students: 0, batches: 0, classes: 0 },
+        }))
+      ),
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) => {
+        if (where.id) return mem.courses.get(where.id) ?? null;
+        if (where.code) {
+          return Array.from(mem.courses.values()).find((c) => c.code === where.code) ?? null;
+        }
+        return null;
+      }),
+      create: vi.fn(async ({ data }: { data: Omit<MemCourse, 'id' | 'isActive' | 'createdAt'> & { isActive?: boolean } }) => {
+        const created: MemCourse = {
+          ...data,
+          id: nextId('crs'),
+          isActive: data.isActive ?? true,
+          createdAt: new Date(),
+        };
+        mem.courses.set(created.id, created);
+        return created;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Partial<MemCourse> }) => {
+        const curr = mem.courses.get(where.id)!;
+        const next = { ...curr, ...data };
+        mem.courses.set(where.id, next);
+        return next;
+      }),
+    },
+    academicClass: {
+      findMany: vi.fn(async () =>
+        Array.from(mem.classes.values()).map((cl) => ({
+          ...cl,
+          course: { id: cl.courseId, name: mem.courses.get(cl.courseId)?.name ?? '' },
+          branch: { id: cl.branchId, name: mem.branches.get(cl.branchId)?.name ?? '' },
+          _count: { batches: 0, students: 0 },
+        }))
+      ),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mem.classes.get(where.id) ?? null),
+      create: vi.fn(async ({ data }: { data: Omit<MemClass, 'id' | 'isActive' | 'createdAt'> & { isActive?: boolean } }) => {
+        const created: MemClass = {
+          ...data,
+          id: nextId('cls'),
+          isActive: data.isActive ?? true,
+          createdAt: new Date(),
+        };
+        mem.classes.set(created.id, created);
+        return {
+          ...created,
+          course: { id: created.courseId, name: mem.courses.get(created.courseId)?.name ?? '' },
+          branch: { id: created.branchId, name: mem.branches.get(created.branchId)?.name ?? '' },
+          _count: { batches: 0, students: 0 },
+        };
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Partial<MemClass> }) => {
+        const curr = mem.classes.get(where.id)!;
+        const next = { ...curr, ...data };
+        mem.classes.set(where.id, next);
+        return {
+          ...next,
+          course: { id: next.courseId, name: mem.courses.get(next.courseId)?.name ?? '' },
+          branch: { id: next.branchId, name: mem.branches.get(next.branchId)?.name ?? '' },
+          _count: { batches: 0, students: 0 },
+        };
+      }),
+    },
+    academicYear: {
+      findMany: vi.fn(async () => Array.from(mem.years.values())),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mem.years.get(where.id) ?? null),
+    },
+    batch: {
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) => {
+        if (where.id) {
+          const b = mem.batches.get(where.id);
+          if (!b) return null;
+          return {
+            ...b,
+            _count: { students: mem.batchStudentCounts.get(b.id) ?? 0 },
+          };
+        }
+        if (where.code) {
+          return Array.from(mem.batches.values()).find((b) => b.code === where.code) ?? null;
+        }
+        return null;
+      }),
+      create: vi.fn(async ({ data }: { data: Omit<MemBatch, 'id' | 'isArchived' | 'archivedAt' | 'createdAt'> }) => {
+        const created: MemBatch = {
+          ...data,
+          id: nextId('bat'),
+          isArchived: false,
+          archivedAt: null,
+          createdAt: new Date(),
+        };
+        mem.batches.set(created.id, created);
+        return created;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Partial<MemBatch> }) => {
+        const curr = mem.batches.get(where.id)!;
+        const next = { ...curr, ...data };
+        mem.batches.set(where.id, next);
+        return next;
+      }),
+      delete: vi.fn(async ({ where }: { where: { id: string } }) => {
+        mem.batches.delete(where.id);
+        return { id: where.id };
+      }),
+    },
+    student: {
+      count: vi.fn(async ({ where }: { where?: { batchId?: string } }) => {
+        const batchId = where?.batchId;
+        return batchId ? mem.batchStudentCounts.get(batchId) ?? 0 : 0;
+      }),
+    },
+    feePayment: {
+      groupBy: vi.fn(async () => []),
+      count: vi.fn(async ({ where }: { where?: { student?: { batchId?: string } } }) => {
+        const batchId = where?.student?.batchId;
+        return batchId ? mem.batchVerifiedPaymentCounts.get(batchId) ?? 0 : 0;
+      }),
+    },
+    studentFeeAssignment: {
+      findMany: vi.fn(async () => []),
+      count: vi.fn(async ({ where }: { where?: { student?: { batchId?: string } } }) => {
+        const batchId = where?.student?.batchId;
+        return batchId ? mem.batchFeeAssignmentCounts.get(batchId) ?? 0 : 0;
+      }),
+    },
+    receipt: {
+      count: vi.fn(async ({ where }: { where?: { student?: { batchId?: string } } }) => {
+        const batchId = where?.student?.batchId;
+        return batchId ? mem.batchReceiptCounts.get(batchId) ?? 0 : 0;
+      }),
+    },
+    teacherBatch: {
+      count: vi.fn(async ({ where }: { where?: { batchId?: string } }) => {
+        const batchId = where?.batchId;
+        return batchId ? mem.batchTeacherCounts.get(batchId) ?? 0 : 0;
+      }),
+    },
+    activityLog: {
+      findUnique: vi.fn(async () => null),
+    },
+    $transaction: vi.fn(async (cb: (tx: typeof prismaMock) => Promise<unknown>) => cb(prismaMock)),
   };
+
+  return { prisma: prismaMock };
 });
 
 import { createApp } from '../app.js';
@@ -266,6 +292,9 @@ describe('Academic Setup Master Data CRUD & Validation (Mocked Prisma)', () => {
     mem.years.clear();
     mem.batchStudentCounts.clear();
     mem.batchVerifiedPaymentCounts.clear();
+    mem.batchFeeAssignmentCounts.clear();
+    mem.batchReceiptCounts.clear();
+    mem.batchTeacherCounts.clear();
     mem.seq = 1;
 
     mem.years.set('ay_2026', {
@@ -575,10 +604,192 @@ describe('Academic Setup Master Data CRUD & Validation (Mocked Prisma)', () => {
       });
 
     expect(updateBatchRes.status).toBe(200);
+    expect(updateBatchRes.body.code).toBe('NEET-27-B1');
     expect(updateBatchRes.body.name).toBe('NEET Rankers Morning');
     expect(updateBatchRes.body.capacity).toBe(60);
     expect(updateBatchRes.body.courseId).toBeNull();
     expect(updateBatchRes.body.classId).toBeNull();
     expect(updateBatchRes.body.academicYearId).toBeNull();
+  });
+
+  it('auto-generates unique Batch.code when omitted on create and preserves existing code on edit without code', async () => {
+    const branchRes = await request(app)
+      .post('/api/branches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        code: 'VNS2',
+        name: 'Vansda South',
+        address: 'Station Road',
+        city: 'Vansda',
+        state: 'Gujarat',
+        pincode: '396580',
+        phone: '9876500002',
+        email: 'vansda2@lakshya.edu.in',
+      });
+    expect(branchRes.status).toBe(201);
+    const branchId = branchRes.body.id as string;
+
+    const firstRes = await request(app)
+      .post('/api/academics/batches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'NEET Rankers Batch',
+        timing: '08:00 AM - 11:00 AM',
+        capacity: 50,
+        branchId,
+        defaultFee: 45000,
+      });
+
+    expect(firstRes.status).toBe(201);
+    expect(firstRes.body.code).toBe('NR-01');
+    expect(firstRes.body.name).toBe('NEET Rankers Batch');
+
+    const secondRes = await request(app)
+      .post('/api/academics/batches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'NEET Rankers Batch',
+        timing: '04:00 PM - 07:00 PM',
+        capacity: 40,
+        branchId,
+      });
+
+    expect(secondRes.status).toBe(201);
+    expect(secondRes.body.code).toBe('NR-02');
+    expect(secondRes.body.code).not.toBe(firstRes.body.code);
+
+    const editRes = await request(app)
+      .put(`/api/academics/batches/${firstRes.body.id as string}`)
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'NEET Rankers Updated',
+        timing: '07:30 AM - 10:30 AM',
+        capacity: 55,
+      });
+
+    expect(editRes.status).toBe(200);
+    expect(editRes.body.name).toBe('NEET Rankers Updated');
+    expect(editRes.body.code).toBe('NR-01');
+  });
+
+  it('safely deletes only empty batches and blocks deletion when students, fees, payments, receipts, or unauthorized callers exist', async () => {
+    const branchRes = await request(app)
+      .post('/api/branches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        code: 'UNA3',
+        name: 'Unai Branch',
+        address: 'Main Road',
+        city: 'Unai',
+        state: 'Gujarat',
+        pincode: '396590',
+        phone: '9876500003',
+        email: 'unai3@lakshya.edu.in',
+      });
+    expect(branchRes.status).toBe(201);
+    const branchId = branchRes.body.id as string;
+
+    const otherBranchRes = await request(app)
+      .post('/api/branches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        code: 'VNS3',
+        name: 'Vansda Other Branch',
+        address: 'Station Road',
+        city: 'Vansda',
+        state: 'Gujarat',
+        pincode: '396580',
+        phone: '9876500004',
+        email: 'vansda3@lakshya.edu.in',
+      });
+    expect(otherBranchRes.status).toBe(201);
+    const otherBranchId = otherBranchRes.body.id as string;
+
+    const makeBatch = async (name: string, targetBranchId = branchId) => {
+      const r = await request(app)
+        .post('/api/academics/batches')
+        .set('Authorization', `Bearer ${superToken}`)
+        .send({
+          name,
+          timing: '08:00 AM - 10:00 AM',
+          capacity: 40,
+          branchId: targetBranchId,
+        });
+      expect(r.status).toBe(201);
+      return r.body as { id: string; name: string; code: string };
+    };
+
+    const emptyBatch = await makeBatch('Empty Demo Batch');
+    const otherBranchBatch = await makeBatch('Other Branch Empty Batch', otherBranchId);
+    const studentBatch = await makeBatch('Enrolled Student Batch');
+    const feeBatch = await makeBatch('Fee Ledger Batch');
+    const paymentBatch = await makeBatch('Payment Batch');
+    const receiptBatch = await makeBatch('Receipt Batch');
+
+    // Unauthorized role (Student) blocked
+    const unauthRes = await request(app)
+      .delete(`/api/academics/batches/${emptyBatch.id}`)
+      .set('Authorization', `Bearer ${studentToken}`);
+    expect(unauthRes.status).toBe(403);
+    expect(mem.batches.has(emptyBatch.id)).toBe(true);
+
+    // Branch Admin from branch br_1 trying to delete a batch in br_2 is blocked
+    const crossBranchRes = await request(app)
+      .delete(`/api/academics/batches/${otherBranchBatch.id}`)
+      .set('Authorization', `Bearer ${branchAdminToken}`);
+    expect(crossBranchRes.status).toBe(403);
+    expect(mem.batches.has(otherBranchBatch.id)).toBe(true);
+
+    // Case A: Empty batch deletes cleanly without removing sibling batches
+    const deleteEmptyRes = await request(app)
+      .delete(`/api/academics/batches/${emptyBatch.id}`)
+      .set('Authorization', `Bearer ${superToken}`);
+    expect(deleteEmptyRes.status).toBe(200);
+    expect(deleteEmptyRes.body).toEqual({
+      deleted: true,
+      id: emptyBatch.id,
+      name: 'Empty Demo Batch',
+    });
+    expect(mem.batches.has(emptyBatch.id)).toBe(false);
+    expect(mem.batches.has(studentBatch.id)).toBe(true);
+
+    // Case B: Batch with students is blocked with clear student message
+    mem.batchStudentCounts.set(studentBatch.id, 3);
+    const deleteStudentRes = await request(app)
+      .delete(`/api/academics/batches/${studentBatch.id}`)
+      .set('Authorization', `Bearer ${superToken}`);
+    expect(deleteStudentRes.status).toBe(409);
+    expect(deleteStudentRes.body.code).toBe('BATCH_HAS_STUDENTS');
+    expect(deleteStudentRes.body.error).toContain('3 student(s)');
+    expect(deleteStudentRes.body.error).toContain('archive');
+    expect(mem.batches.has(studentBatch.id)).toBe(true);
+
+    // Case C1: Batch with fee assignments is blocked
+    mem.batchFeeAssignmentCounts.set(feeBatch.id, 2);
+    const deleteFeeRes = await request(app)
+      .delete(`/api/academics/batches/${feeBatch.id}`)
+      .set('Authorization', `Bearer ${superToken}`);
+    expect(deleteFeeRes.status).toBe(409);
+    expect(deleteFeeRes.body.code).toBe('BATCH_HAS_FINANCIAL_RECORDS');
+    expect(deleteFeeRes.body.error).toContain('fee assignments, payments, or receipt records');
+    expect(mem.batches.has(feeBatch.id)).toBe(true);
+
+    // Case C2: Batch with payments is blocked
+    mem.batchVerifiedPaymentCounts.set(paymentBatch.id, 1);
+    const deletePaymentRes = await request(app)
+      .delete(`/api/academics/batches/${paymentBatch.id}`)
+      .set('Authorization', `Bearer ${superToken}`);
+    expect(deletePaymentRes.status).toBe(409);
+    expect(deletePaymentRes.body.code).toBe('BATCH_HAS_FINANCIAL_RECORDS');
+    expect(mem.batches.has(paymentBatch.id)).toBe(true);
+
+    // Case C3: Batch with receipts is blocked
+    mem.batchReceiptCounts.set(receiptBatch.id, 1);
+    const deleteReceiptRes = await request(app)
+      .delete(`/api/academics/batches/${receiptBatch.id}`)
+      .set('Authorization', `Bearer ${superToken}`);
+    expect(deleteReceiptRes.status).toBe(409);
+    expect(deleteReceiptRes.body.code).toBe('BATCH_HAS_FINANCIAL_RECORDS');
+    expect(mem.batches.has(receiptBatch.id)).toBe(true);
   });
 });

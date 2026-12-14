@@ -1,4 +1,4 @@
-import { FeeStatus, PaymentRecordStatus, RoleType } from '@prisma/client';
+import { FeeStatus, PaymentRecordStatus, Prisma, RoleType } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
@@ -29,7 +29,7 @@ const classSchema = z.object({
 });
 
 const batchSchema = z.object({
-  code: z.string().min(2).max(24),
+  code: z.string().trim().min(2).max(24).optional(),
   name: z.string().min(2),
   timing: z.string().min(2),
   capacity: z.coerce.number().int().min(1).max(500),
@@ -660,6 +660,36 @@ async function validateBatchRelations(params: {
   return null;
 }
 
+async function generateUniqueBatchCode(batchName: string): Promise<string> {
+  const words = batchName
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w && w !== 'BATCH');
+
+  let prefix = '';
+  if (words.length >= 2) {
+    prefix = words
+      .map((w) => w[0])
+      .join('')
+      .slice(0, 6);
+  } else if (words.length === 1) {
+    prefix = words[0].slice(0, 4);
+  }
+  if (prefix.length < 2) {
+    prefix = 'BAT';
+  }
+
+  for (let i = 1; i <= 999; i += 1) {
+    const candidate = `${prefix}-${String(i).padStart(2, '0')}`.slice(0, 24);
+    const exists = await prisma.batch.findUnique({ where: { code: candidate } });
+    if (!exists) return candidate;
+  }
+
+  return `${prefix.slice(0, 10)}-${Date.now().toString(36).toUpperCase()}`.slice(0, 24);
+}
+
 router.post(
   '/batches',
   authenticate,
@@ -671,12 +701,14 @@ router.post(
       req.user!.roleType === RoleType.BRANCH_ADMIN || (req.user!.roleType === RoleType.STAFF && req.user!.branchId)
         ? req.user!.branchId!
         : body.branchId;
-    const normalizedCode = body.code.trim().toUpperCase();
+    const explicitCode = body.code?.trim() ? body.code.trim().toUpperCase() : null;
 
-    const duplicate = await prisma.batch.findUnique({ where: { code: normalizedCode } });
-    if (duplicate) {
-      res.status(409).json({ error: 'Batch code already exists' });
-      return;
+    if (explicitCode) {
+      const duplicate = await prisma.batch.findUnique({ where: { code: explicitCode } });
+      if (duplicate) {
+        res.status(409).json({ error: 'Batch code already exists' });
+        return;
+      }
     }
 
     const relationErr = await validateBatchRelations({
@@ -690,22 +722,39 @@ router.post(
       return;
     }
 
-    const batch = await prisma.batch.create({
-      data: {
-        code: normalizedCode,
-        name: body.name.trim(),
-        timing: body.timing.trim(),
-        capacity: body.capacity,
-        courseId: body.courseId ?? null,
-        classId: body.classId ?? null,
-        branchId,
-        academicYearId: body.academicYearId ?? null,
-        startDate: body.startDate ? new Date(body.startDate) : null,
-        endDate: body.endDate ? new Date(body.endDate) : null,
-        defaultFee: body.defaultFee ?? null,
-        isActive: body.isActive ?? true,
-      },
-    });
+    let batch;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const resolvedCode = explicitCode ?? (await generateUniqueBatchCode(body.name));
+      try {
+        batch = await prisma.batch.create({
+          data: {
+            code: resolvedCode,
+            name: body.name.trim(),
+            timing: body.timing.trim(),
+            capacity: body.capacity,
+            courseId: body.courseId ?? null,
+            classId: body.classId ?? null,
+            branchId,
+            academicYearId: body.academicYearId ?? null,
+            startDate: body.startDate ? new Date(body.startDate) : null,
+            endDate: body.endDate ? new Date(body.endDate) : null,
+            defaultFee: body.defaultFee ?? null,
+            isActive: body.isActive ?? true,
+          },
+        });
+        break;
+      } catch (err) {
+        if (
+          !explicitCode &&
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2002' &&
+          attempt < 2
+        ) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     await recordAuditLog({
       userId: req.user!.id,
@@ -714,8 +763,8 @@ router.post(
       branchId,
       action: 'BATCH_CREATED',
       entityType: 'Batch',
-      entityId: batch.id,
-      description: `Created batch ${batch.name} (${batch.code})`,
+      entityId: batch!.id,
+      description: `Created batch ${batch!.name} (${batch!.code})`,
       ipAddress: req.ip,
     });
 
@@ -742,7 +791,8 @@ router.put(
       return;
     }
 
-    const nextCode = body.code ? body.code.trim().toUpperCase() : undefined;
+    const { code: rawCode, ...restBody } = body;
+    const nextCode = rawCode?.trim() ? rawCode.trim().toUpperCase() : undefined;
     if (nextCode && nextCode !== existing.code) {
       const duplicate = await prisma.batch.findUnique({ where: { code: nextCode } });
       if (duplicate) {
@@ -767,7 +817,7 @@ router.put(
     const updated = await prisma.batch.update({
       where: { id },
       data: {
-        ...body,
+        ...restBody,
         branchId: nextBranchId,
         ...(body.name ? { name: body.name.trim() } : {}),
         ...(body.timing ? { timing: body.timing.trim() } : {}),
@@ -882,43 +932,134 @@ router.delete(
   requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
   async (req, res) => {
     const id = String(req.params.id);
-    const batch = await prisma.batch.findUnique({
-      where: { id },
-      include: {
-        _count: { select: { students: true } },
-      },
-    });
-    if (!batch) {
-      res.status(404).json({ error: 'Batch not found' });
-      return;
-    }
 
-    const paymentCount = await prisma.feePayment.count({
-      where: { student: { batchId: id }, status: PaymentRecordStatus.VERIFIED },
-    });
+    try {
+      const outcome = await prisma.$transaction(async (tx) => {
+        const batch = await tx.batch.findUnique({
+          where: { id },
+          include: {
+            _count: { select: { students: true } },
+          },
+        });
+        if (!batch) {
+          return { status: 404 as const, body: { error: 'Batch not found' } };
+        }
 
-    if (batch._count.students > 0 || paymentCount > 0) {
-      res.status(409).json({
-        error: 'Cannot delete a batch that has student or financial records. Please archive the batch instead.',
+        if (
+          req.user!.roleType !== RoleType.SUPER_ADMIN &&
+          req.user!.branchId &&
+          batch.branchId !== req.user!.branchId
+        ) {
+          return { status: 403 as const, body: { error: 'Cannot delete batch outside your branch' } };
+        }
+
+        const txStudentCount =
+          typeof (tx as { student?: { count?: (args: unknown) => Promise<number> } }).student?.count === 'function'
+            ? await (tx as unknown as { student: { count: (args: unknown) => Promise<number> } }).student.count({
+                where: { batchId: id },
+              })
+            : 0;
+        const studentCount = Math.max(batch._count?.students ?? 0, txStudentCount);
+
+        const [feeAssignmentCount, paymentCount, receiptCount, teacherCount] = await Promise.all([
+          tx.studentFeeAssignment.count({
+            where: { student: { batchId: id } },
+          }),
+          tx.feePayment.count({
+            where: { student: { batchId: id } },
+          }),
+          typeof (tx as { receipt?: { count?: (args: unknown) => Promise<number> } }).receipt?.count === 'function'
+            ? (tx as unknown as { receipt: { count: (args: unknown) => Promise<number> } }).receipt.count({
+                where: { student: { batchId: id } },
+              })
+            : Promise.resolve(0),
+          typeof (tx as { teacherBatch?: { count?: (args: unknown) => Promise<number> } }).teacherBatch?.count === 'function'
+            ? (tx as unknown as { teacherBatch: { count: (args: unknown) => Promise<number> } }).teacherBatch.count({
+                where: { batchId: id },
+              })
+            : Promise.resolve(0),
+        ]);
+
+        if (studentCount > 0) {
+          return {
+            status: 409 as const,
+            body: {
+              error: `Cannot delete "${batch.name}" because ${studentCount} student(s) are assigned to it. Deactivate or archive the batch instead to preserve student records.`,
+              code: 'BATCH_HAS_STUDENTS',
+              canArchive: true,
+              counts: {
+                students: studentCount,
+                feeAssignments: feeAssignmentCount,
+                payments: paymentCount,
+                receipts: receiptCount,
+              },
+            },
+          };
+        }
+
+        if (feeAssignmentCount > 0 || paymentCount > 0 || receiptCount > 0) {
+          return {
+            status: 409 as const,
+            body: {
+              error: `Cannot delete "${batch.name}" because it has linked fee assignments, payments, or receipt records. Deactivate or archive the batch instead to preserve financial history.`,
+              code: 'BATCH_HAS_FINANCIAL_RECORDS',
+              canArchive: true,
+              counts: {
+                students: studentCount,
+                feeAssignments: feeAssignmentCount,
+                payments: paymentCount,
+                receipts: receiptCount,
+              },
+            },
+          };
+        }
+
+        if (teacherCount > 0) {
+          return {
+            status: 409 as const,
+            body: {
+              error: `Cannot delete "${batch.name}" because ${teacherCount} faculty assignment(s) are linked to it. Remove faculty assignments or archive the batch instead.`,
+              code: 'BATCH_HAS_TEACHERS',
+              canArchive: true,
+            },
+          };
+        }
+
+        await tx.batch.delete({ where: { id } });
+        return { status: 200 as const, batch };
       });
-      return;
+
+      if (outcome.status !== 200) {
+        res.status(outcome.status).json(outcome.body);
+        return;
+      }
+
+      const { batch } = outcome;
+      await recordAuditLog({
+        userId: req.user!.id,
+        userName: req.user!.fullName,
+        userRole: req.user!.roleType,
+        branchId: batch.branchId,
+        action: 'BATCH_DELETED',
+        entityType: 'Batch',
+        entityId: batch.id,
+        description: `Deleted empty batch ${batch.name} (${batch.code})`,
+        ipAddress: req.ip,
+      });
+
+      res.json({ deleted: true, id: batch.id, name: batch.name });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') {
+        res.status(409).json({
+          error:
+            'Cannot delete this batch because dependent historical records exist. Deactivate or archive the batch instead.',
+          code: 'BATCH_HAS_DEPENDENCIES',
+          canArchive: true,
+        });
+        return;
+      }
+      throw err;
     }
-
-    await prisma.batch.delete({ where: { id } });
-
-    await recordAuditLog({
-      userId: req.user!.id,
-      userName: req.user!.fullName,
-      userRole: req.user!.roleType,
-      branchId: batch.branchId,
-      action: 'BATCH_DELETED',
-      entityType: 'Batch',
-      entityId: batch.id,
-      description: `Deleted empty batch ${batch.name} (${batch.code})`,
-      ipAddress: req.ip,
-    });
-
-    res.json({ deleted: true });
   }
 );
 
