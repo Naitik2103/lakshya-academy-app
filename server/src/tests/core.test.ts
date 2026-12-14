@@ -375,6 +375,36 @@ describe('Receipt Helpers & Staff Permissions', () => {
       ])
     );
     refTextSpy.mockRestore();
+
+    const cleanTextSpy = vi.spyOn(LakshyaPdfBuilder.prototype, 'drawKeyValueCard');
+    const cleanPdf = await buildReceiptPdfBuffer({
+      receipt: {
+        ...receipt,
+        className: '',
+        courseName: '',
+        batchName: 'NEET DROPPER BATCH 2027',
+      },
+      branch,
+      settings,
+      enrichment: {
+        student: {
+          rollNumber: '02',
+          batch: { code: 'DP27', name: 'NEET DROPPER BATCH 2027' },
+          branch: { name: 'Unai Branch' },
+        },
+      },
+    });
+    expect(cleanPdf.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(cleanPdf.toString('latin1')).toContain('/Count 1');
+    const cleanItems = cleanTextSpy.mock.calls[0]?.[1] ?? [];
+    expect(cleanItems.some((item) => item.label === 'Class' || item.label === 'Course' || item.label === 'Academic Year')).toBe(false);
+    expect(cleanItems).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: 'Branch', value: 'Unai Branch' }),
+        expect.objectContaining({ label: 'Batch', value: 'NEET DROPPER BATCH 2027' }),
+      ])
+    );
+    cleanTextSpy.mockRestore();
   });
 
   it('formats composite Student Reference from Batch Code, Batch Name, Branch Name, and Roll Number with safe legacy fallback', () => {

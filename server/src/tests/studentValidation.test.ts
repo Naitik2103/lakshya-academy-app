@@ -40,10 +40,11 @@ const state = vi.hoisted(() => ({
     email: string | null;
     address: string | null;
     branchId: string;
-    courseId: string;
-    classId: string;
+    courseId: string | null;
+    classId: string | null;
     batchId: string;
-    academicYearId: string;
+    academicYearId: string | null;
+    rollNumber?: string | null;
     totalCourseFees: number;
     discount: number;
     feeFrequency: FeeFrequency;
@@ -82,6 +83,7 @@ vi.mock('../config/prisma.js', () => {
     academicYear: {
       findFirst: vi.fn(async () => ({ id: 'ay_1', name: '2026-27', isCurrent: true })),
       findFirstOrThrow: vi.fn(async () => ({ id: 'ay_1', name: '2026-27', isCurrent: true })),
+      findUnique: vi.fn(async () => ({ id: 'ay_1', name: '2026-27', isCurrent: true })),
       findUniqueOrThrow: vi.fn(async () => ({ id: 'ay_1', name: '2026-27', isCurrent: true })),
     },
     academicClass: {
@@ -103,14 +105,27 @@ vi.mock('../config/prisma.js', () => {
         classId: 'class_1',
         branchId: 'branch_1',
       })),
-      findUniqueOrThrow: vi.fn(async () => ({
-        id: 'batch_1',
-        code: 'B1',
-        name: 'Morning',
-        courseId: 'course_1',
-        classId: 'class_1',
-        branchId: 'branch_1',
-      })),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) =>
+        where.id === 'batch_simple'
+          ? {
+              id: 'batch_simple',
+              code: 'DP27',
+              name: 'NEET Dropper',
+              courseId: null,
+              classId: null,
+              branchId: 'branch_1',
+              academicYearId: null,
+            }
+          : {
+              id: 'batch_1',
+              code: 'B1',
+              name: 'Morning',
+              courseId: 'course_1',
+              classId: 'class_1',
+              branchId: 'branch_1',
+              academicYearId: 'ay_1',
+            }
+      ),
     },
     role: {
       findUniqueOrThrow: vi.fn(async ({ where }: { where: { name: RoleType } }) => ({
@@ -162,6 +177,19 @@ vi.mock('../config/prisma.js', () => {
                 return false;
               });
             }
+            if (typeof where.batchId === 'string' && where.rollNumber) {
+              const targetRoll =
+                typeof where.rollNumber === 'object'
+                  ? (where.rollNumber as { equals?: string }).equals
+                  : String(where.rollNumber);
+              return (
+                s.branchId === where.branchId &&
+                s.batchId === where.batchId &&
+                typeof s.rollNumber === 'string' &&
+                typeof targetRoll === 'string' &&
+                s.rollNumber.toUpperCase() === targetRoll.toUpperCase()
+              );
+            }
             if (typeof where.mobile === 'string') return s.mobile === where.mobile;
             return false;
           }) ?? null
@@ -173,10 +201,10 @@ vi.mock('../config/prisma.js', () => {
         return {
           ...s,
           branch: { id: s.branchId, name: 'Unai', code: 'UNAI' },
-          course: { id: s.courseId, name: 'Science 10' },
-          academicClass: { id: s.classId, name: 'Class 10' },
+          course: s.courseId ? { id: s.courseId, name: 'Science 10' } : null,
+          academicClass: s.classId ? { id: s.classId, name: 'Class 10' } : null,
           batch: { id: s.batchId, name: 'Morning' },
-          academicYear: { id: s.academicYearId, name: '2026-27' },
+          academicYear: s.academicYearId ? { id: s.academicYearId, name: '2026-27' } : null,
           parents: [],
           feeAssignments: [],
           payments: [],
@@ -199,10 +227,10 @@ vi.mock('../config/prisma.js', () => {
           email: (data.email as string | null) ?? null,
           address: (data.address as string | null) ?? null,
           branchId: String(data.branchId),
-          courseId: String(data.courseId),
-          classId: String(data.classId),
+          courseId: (data.courseId as string | null) ?? null,
+          classId: (data.classId as string | null) ?? null,
           batchId: String(data.batchId),
-          academicYearId: String(data.academicYearId),
+          academicYearId: (data.academicYearId as string | null) ?? null,
           totalCourseFees: Number(data.totalCourseFees),
           discount: Number(data.discount ?? 0),
           feeFrequency: data.feeFrequency as FeeFrequency,
@@ -731,5 +759,52 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
       .send(scen10.payload);
     expect(res10.status).toBe(200);
     expect(res10.body.fullName).toBe('Kiran Suresh Patel Desai Patel');
+  });
+
+  it('admits student directly to a Batch without branchId, courseId, classId, or academicYearId and enforces batch roll uniqueness', async () => {
+    const res1 = await request(app)
+      .post('/api/students')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Urmi',
+        fatherName: 'Dilipbhai',
+        surname: 'Patel',
+        rollNumber: '01',
+        dob: '2009-04-10',
+        gender: 'FEMALE',
+        mobile: '9876512345',
+        address: 'Near Station, Unai',
+        batchId: 'batch_simple',
+        studentType: 'TRAVELLING',
+        totalCourseFees: 45000,
+      });
+
+    expect(res1.status).toBe(201);
+    expect(res1.body.fullName).toBe('Urmi Dilipbhai Patel');
+    expect(res1.body.branchId).toBe('branch_1');
+    expect(res1.body.batchId).toBe('batch_simple');
+    expect(res1.body.courseId).toBeNull();
+    expect(res1.body.classId).toBeNull();
+    expect(res1.body.academicYearId).toBeNull();
+
+    const dupRoll = await request(app)
+      .post('/api/students')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Priya',
+        fatherName: 'Rameshbhai',
+        surname: 'Patel',
+        rollNumber: '01',
+        dob: '2009-06-15',
+        gender: 'FEMALE',
+        mobile: '9876512346',
+        address: 'Main Road, Unai',
+        batchId: 'batch_simple',
+        studentType: 'HOSTELLER',
+        totalCourseFees: 45000,
+      });
+
+    expect(dupRoll.status).toBe(409);
+    expect(dupRoll.body.error).toContain('Roll Number 01 is already assigned in this batch');
   });
 });

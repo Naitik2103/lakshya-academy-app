@@ -21,7 +21,7 @@ import { OptionPicker } from '@/components/ui/OptionPicker';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing } from '@/theme/tokens';
-import type { AcademicYearItem, BatchItem, BranchItem, ClassItem, CourseItem } from '@/types/api';
+import type { BatchItem, BranchItem } from '@/types/api';
 
 const schema = z.object({
   code: z.string().min(2, 'Batch code is required'),
@@ -29,9 +29,6 @@ const schema = z.object({
   timing: z.string().min(2, 'Batch timing is required'),
   capacity: z.string().min(1, 'Capacity required'),
   branchId: z.string().min(1, 'Branch is required'),
-  courseId: z.string().min(1, 'Course is required'),
-  classId: z.string().min(1, 'Class is required'),
-  academicYearId: z.string().min(1, 'Academic year is required'),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
   defaultFee: z.string().optional(),
@@ -49,18 +46,6 @@ export default function BatchFormScreen() {
     queryKey: ['branches'],
     queryFn: () => apiRequest<BranchItem[]>('/api/branches'),
   });
-  const coursesQuery = useQuery({
-    queryKey: ['courses'],
-    queryFn: () => apiRequest<CourseItem[]>('/api/academics/courses'),
-  });
-  const classesQuery = useQuery({
-    queryKey: ['classes'],
-    queryFn: () => apiRequest<ClassItem[]>('/api/academics/classes'),
-  });
-  const yearsQuery = useQuery({
-    queryKey: ['academic-years'],
-    queryFn: () => apiRequest<AcademicYearItem[]>('/api/academics/academic-years'),
-  });
   const existingBatchQuery = useQuery({
     queryKey: ['batch', editId],
     queryFn: () => apiRequest<BatchItem>(`/api/academics/batches/${editId}`),
@@ -70,9 +55,6 @@ export default function BatchFormScreen() {
   useFocusEffect(
     useCallback(() => {
       void queryClient.invalidateQueries({ queryKey: ['branches'] });
-      void queryClient.invalidateQueries({ queryKey: ['courses'] });
-      void queryClient.invalidateQueries({ queryKey: ['classes'] });
-      void queryClient.invalidateQueries({ queryKey: ['academic-years'] });
     }, [queryClient])
   );
 
@@ -91,9 +73,6 @@ export default function BatchFormScreen() {
       timing: '08:00 AM - 10:30 AM',
       capacity: '40',
       branchId: user?.branch?.id || '',
-      courseId: '',
-      classId: '',
-      academicYearId: '',
       startDate: '',
       endDate: '',
       defaultFee: '',
@@ -109,9 +88,6 @@ export default function BatchFormScreen() {
         timing: b.timing,
         capacity: String(b.capacity),
         branchId: b.branchId,
-        courseId: b.courseId,
-        classId: b.classId,
-        academicYearId: b.academicYearId,
         startDate: b.startDate ? b.startDate.slice(0, 10) : '',
         endDate: b.endDate ? b.endDate.slice(0, 10) : '',
         defaultFee: b.defaultFee ? String(b.defaultFee) : '',
@@ -120,8 +96,6 @@ export default function BatchFormScreen() {
   }, [existingBatchQuery.data, reset]);
 
   const branchId = watch('branchId');
-  const courseId = watch('courseId');
-  const classId = watch('classId');
 
   const activeBranches = (branchesQuery.data ?? []).filter(
     (b) => b.isActive || b.id === branchId
@@ -134,13 +108,6 @@ export default function BatchFormScreen() {
     }
   }, [editId, branchId, branchesQuery.data, setValue]);
 
-  useEffect(() => {
-    if (!editId && yearsQuery.data?.length) {
-      const current = yearsQuery.data.find((y) => y.isCurrent) ?? yearsQuery.data[0];
-      setValue('academicYearId', current.id);
-    }
-  }, [editId, yearsQuery.data, setValue]);
-
   const mutation = useMutation({
     mutationFn: (values: FormValues) => {
       const payload = {
@@ -149,9 +116,6 @@ export default function BatchFormScreen() {
         timing: values.timing.trim(),
         capacity: Number(values.capacity || 40),
         branchId: values.branchId,
-        courseId: values.courseId,
-        classId: values.classId,
-        academicYearId: values.academicYearId,
         startDate: values.startDate?.trim() || null,
         endDate: values.endDate?.trim() || null,
         defaultFee: values.defaultFee?.trim() ? Number(values.defaultFee) : null,
@@ -170,8 +134,6 @@ export default function BatchFormScreen() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['branches'] });
-      void queryClient.invalidateQueries({ queryKey: ['courses'] });
-      void queryClient.invalidateQueries({ queryKey: ['classes'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       if (editId) void queryClient.invalidateQueries({ queryKey: ['batch', editId] });
       Alert.alert('Saved', editId ? 'Batch updated.' : 'New batch created.', [
@@ -183,20 +145,8 @@ export default function BatchFormScreen() {
     },
   });
 
-  const filteredCourses = (coursesQuery.data ?? []).filter(
-    (c) => (c.isActive || c.id === courseId) && (!branchId || !c.branchId || c.branchId === branchId)
-  );
-  const filteredClasses = (classesQuery.data ?? []).filter(
-    (c) =>
-      (c.isActive || c.id === classId) &&
-      (!branchId || c.branchId === branchId) &&
-      (!courseId || c.courseId === courseId)
-  );
   const missingPrereqs =
-    !branchesQuery.isLoading &&
-    !coursesQuery.isLoading &&
-    !classesQuery.isLoading &&
-    (activeBranches.length === 0 || filteredCourses.length === 0 || filteredClasses.length === 0);
+    !branchesQuery.isLoading && activeBranches.length === 0;
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -211,7 +161,7 @@ export default function BatchFormScreen() {
         {missingPrereqs && !editId ? (
           <View style={styles.setupBanner}>
             <Text style={styles.setupBannerText}>
-              To create a batch, ensure an active Branch, Course, and Class / Level exist for your selection.
+              To create a batch, ensure an active Branch exists first.
             </Text>
             {isAdmin() ? (
               <Button
@@ -248,95 +198,12 @@ export default function BatchFormScreen() {
                 label="Branch"
                 required
                 value={value}
-                onSelect={(val) => {
-                  onChange(val);
-                  const courseStillValid = (coursesQuery.data ?? []).some(
-                    (c) => c.id === courseId && c.isActive && (!c.branchId || c.branchId === val)
-                  );
-                  if (!courseStillValid) {
-                    setValue('courseId', '');
-                    setValue('classId', '');
-                  } else {
-                    const classStillValid = (classesQuery.data ?? []).some(
-                      (cl) => cl.id === classId && cl.isActive && cl.branchId === val && cl.courseId === courseId
-                    );
-                    if (!classStillValid) setValue('classId', '');
-                  }
-                }}
+                onSelect={onChange}
                 options={activeBranches.map((b) => ({ label: `${b.name} (${b.code})`, value: b.id }))}
                 error={errors.branchId?.message}
                 emptyMessage="No active branches found. Create a branch in Academic Setup first."
                 emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
                 onEmptyAction={() => router.push('/(tabs)/more/academic-setup' as Href)}
-              />
-            )}
-          />
-          <Controller
-            control={control}
-            name="courseId"
-            render={({ field: { onChange, value } }) => (
-              <OptionPicker
-                label="Course"
-                required
-                value={value}
-                onSelect={(val) => {
-                  onChange(val);
-                  const course = coursesQuery.data?.find((c) => c.id === val);
-                  if (course && !editId) setValue('defaultFee', String(course.defaultFee));
-                  const classStillValid = (classesQuery.data ?? []).some(
-                    (cl) => cl.id === classId && cl.isActive && cl.branchId === branchId && cl.courseId === val
-                  );
-                  if (!classStillValid) setValue('classId', '');
-                }}
-                options={filteredCourses.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))}
-                disabled={!branchId}
-                error={errors.courseId?.message}
-                emptyMessage={
-                  branchId
-                    ? 'No active courses available for this branch.'
-                    : 'Select a branch first.'
-                }
-                emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
-                onEmptyAction={() => router.push('/(tabs)/more/academic-setup' as Href)}
-              />
-            )}
-          />
-          <Controller
-            control={control}
-            name="classId"
-            render={({ field: { onChange, value } }) => (
-              <OptionPicker
-                label="Class / Level"
-                required
-                value={value}
-                onSelect={onChange}
-                options={filteredClasses.map((c) => ({
-                  label: c.level ? `${c.name} (${c.level})` : c.name,
-                  value: c.id,
-                }))}
-                disabled={!branchId || !courseId}
-                error={errors.classId?.message}
-                emptyMessage={
-                  !courseId
-                    ? 'Select a course first.'
-                    : 'No active classes found for this branch and course.'
-                }
-                emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
-                onEmptyAction={() => router.push('/(tabs)/more/academic-setup' as Href)}
-              />
-            )}
-          />
-          <Controller
-            control={control}
-            name="academicYearId"
-            render={({ field: { onChange, value } }) => (
-              <OptionPicker
-                label="Academic Year"
-                required
-                value={value}
-                onSelect={onChange}
-                options={(yearsQuery.data ?? []).map((y) => ({ label: y.name, value: y.id }))}
-                error={errors.academicYearId?.message}
               />
             )}
           />

@@ -89,6 +89,23 @@ const state = vi.hoisted(() => {
       endDate: null,
       archivedAt: null,
     },
+    {
+      id: 'bat_simple',
+      code: 'DP27',
+      name: 'NEET DROPPER 2027',
+      timing: '08:00 AM - 12:00 PM',
+      capacity: 15,
+      courseId: null as string | null,
+      classId: null as string | null,
+      branchId: 'br_unai',
+      academicYearId: null as string | null,
+      defaultFee: 50000,
+      isActive: true,
+      isArchived: false,
+      startDate: null,
+      endDate: null,
+      archivedAt: null,
+    },
   ],
   students: [] as Record<string, unknown>[],
   parents: [] as { id: string; userId: string | null; fullName: string; mobile: string; email: string | null; address: string | null }[],
@@ -243,9 +260,9 @@ vi.mock('../config/prisma.js', () => {
         return {
           ...b,
           branch: state.branches.find((br) => br.id === b.branchId)!,
-          course: state.courses.find((c) => c.id === b.courseId)!,
-          academicClass: state.classes.find((c) => c.id === b.classId)!,
-          academicYear: state.academicYears.find((a) => a.id === b.academicYearId)!,
+          course: b.courseId ? state.courses.find((c) => c.id === b.courseId) ?? null : null,
+          academicClass: b.classId ? state.classes.find((c) => c.id === b.classId) ?? null : null,
+          academicYear: b.academicYearId ? state.academicYears.find((a) => a.id === b.academicYearId) ?? null : null,
           teachers: [],
           ...(include?.students
             ? {
@@ -1336,5 +1353,58 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
       .send(badMultipart.body);
     expect(badRes.status).toBe(400);
     expect(badRes.body.error).toContain('Only .xlsx, .xls, or .csv');
+  });
+
+  it('supports template, preview, and commit for a simplified batch without Course, Class, or Academic Year', async () => {
+    const csvText = [
+      'Student Name,Father Name,Surname,Roll Number,Mobile Number,Alternate Mobile Number,DOB,Gender,Address,Student Type,Email',
+      'Jahanavi,Rajubhai,Patel,01,9876500101,,2009-07-12,FEMALE,"Unai, Gujarat",TRAVELLING,jahanavi.simple@example.com',
+      'Karan,Mohanbhai,Desai,02,9876500102,,2009-08-19,MALE,"Vansda, Gujarat",HOSTELLER,karan.simple@example.com',
+    ].join('\n');
+
+    const previewRes = await request(app)
+      .post('/api/students/batches/bat_simple/import/preview')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('file', Buffer.from(csvText, 'utf8'), {
+        filename: 'simple_batch.csv',
+        contentType: 'text/csv',
+      });
+
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.body.batch.id).toBe('bat_simple');
+    expect(previewRes.body.batch.branchName).toBe('Unai Branch');
+    expect(previewRes.body.validCount).toBe(2);
+    expect(previewRes.body.invalidCount).toBe(0);
+
+    const commitRes = await request(app)
+      .post('/api/students/batches/bat_simple/import/commit')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ rows: previewRes.body.rows });
+
+    expect(commitRes.status).toBe(201);
+    expect(commitRes.body.importedCount).toBe(2);
+    expect(commitRes.body.failedCount).toBe(0);
+    const simpleStudents = state.students.filter((s) => s.batchId === 'bat_simple');
+    expect(simpleStudents).toHaveLength(2);
+    expect(simpleStudents[0]).toMatchObject({
+      fullName: 'Jahanavi Rajubhai Patel',
+      branchId: 'br_unai',
+      batchId: 'bat_simple',
+      courseId: null,
+      classId: null,
+      academicYearId: null,
+    });
+    expect(state.feeAssignments[0]).toMatchObject({
+      title: 'NEET DROPPER 2027',
+      academicYearId: null,
+    });
+
+    const detailRes = await request(app)
+      .get('/api/academics/batches/bat_simple')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(detailRes.status).toBe(200);
+    expect(detailRes.body.name).toBe('NEET DROPPER 2027');
+    expect(detailRes.body.branch.name).toBe('Unai Branch');
+    expect(detailRes.body.students).toHaveLength(2);
   });
 });

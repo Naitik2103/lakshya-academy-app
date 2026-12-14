@@ -184,10 +184,10 @@ model Batch {
   name           String
   timing         String
   capacity       Int            @default(40)
-  courseId       String
-  classId        String
+  courseId       String?
+  classId        String?
   branchId       String
-  academicYearId String
+  academicYearId String?
   isActive       Boolean        @default(true)
   createdAt      DateTime       @default(now())
   archivedAt     DateTime?
@@ -195,10 +195,10 @@ model Batch {
   endDate        DateTime?
   isArchived     Boolean        @default(false)
   startDate      DateTime?
-  academicYear   AcademicYear   @relation(fields: [academicYearId], references: [id])
+  academicYear   AcademicYear?  @relation(fields: [academicYearId], references: [id])
   branch         Branch         @relation(fields: [branchId], references: [id])
-  academicClass  AcademicClass  @relation(fields: [classId], references: [id])
-  course         Course         @relation(fields: [courseId], references: [id])
+  academicClass  AcademicClass? @relation(fields: [classId], references: [id])
+  course         Course?        @relation(fields: [courseId], references: [id])
   students       Student[]
   teachers       TeacherBatch[]
 
@@ -258,10 +258,10 @@ model Student {
   avatarUrl       String?
   address         String?
   branchId        String
-  courseId        String
-  classId         String
+  courseId        String?
+  classId         String?
   batchId         String
-  academicYearId  String
+  academicYearId  String?
   admissionDate   DateTime               @default(now())
   totalCourseFees Decimal                @db.Decimal(12, 2)
   discount        Decimal                @default(0) @db.Decimal(12, 2)
@@ -282,14 +282,15 @@ model Student {
   receipts        Receipt[]
   feeAssignments  StudentFeeAssignment[]
   parents         StudentParent[]
-  academicYear    AcademicYear           @relation(fields: [academicYearId], references: [id])
+  academicYear    AcademicYear?          @relation(fields: [academicYearId], references: [id])
   batch           Batch                  @relation(fields: [batchId], references: [id])
   branch          Branch                 @relation(fields: [branchId], references: [id])
-  academicClass   AcademicClass          @relation(fields: [classId], references: [id])
-  course          Course                 @relation(fields: [courseId], references: [id])
+  academicClass   AcademicClass?         @relation(fields: [classId], references: [id])
+  course          Course?                @relation(fields: [courseId], references: [id])
   user            User?                  @relation(fields: [userId], references: [id])
 
   @@unique([branchId, academicYearId, batchId, rollNumber])
+  @@unique([branchId, batchId, rollNumber])
   @@index([branchId])
   @@index([courseId])
   @@index([batchId])
@@ -339,11 +340,11 @@ model FeeStructure {
   branchId       String?
   courseId       String?
   classId        String?
-  academicYearId String
+  academicYearId String?
   isActive       Boolean                @default(true)
   createdAt      DateTime               @default(now())
   updatedAt      DateTime               @updatedAt
-  academicYear   AcademicYear           @relation(fields: [academicYearId], references: [id])
+  academicYear   AcademicYear?          @relation(fields: [academicYearId], references: [id])
   branch         Branch?                @relation(fields: [branchId], references: [id])
   academicClass  AcademicClass?         @relation(fields: [classId], references: [id])
   course         Course?                @relation(fields: [courseId], references: [id])
@@ -358,7 +359,7 @@ model StudentFeeAssignment {
   id                String        @id @default(cuid())
   studentId         String
   feeStructureId    String?
-  academicYearId    String
+  academicYearId    String?
   title             String
   feeType           FeeType       @default(COURSE)
   frequency         FeeFrequency  @default(QUARTERLY)
@@ -377,7 +378,7 @@ model StudentFeeAssignment {
   updatedAt         DateTime      @updatedAt
   payments          FeePayment[]
   paymentLinks      PaymentLink[]
-  academicYear      AcademicYear  @relation(fields: [academicYearId], references: [id])
+  academicYear      AcademicYear? @relation(fields: [academicYearId], references: [id])
   feeStructure      FeeStructure? @relation(fields: [feeStructureId], references: [id])
   student           Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
 

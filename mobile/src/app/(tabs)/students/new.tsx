@@ -23,7 +23,7 @@ import { OptionPicker } from '@/components/ui/OptionPicker';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { BatchItem, BranchItem, ClassItem, CourseItem } from '@/types/api';
+import type { BatchItem } from '@/types/api';
 import { formatINR } from '@/utils/format';
 import {
   normalizeRollNumber,
@@ -49,9 +49,6 @@ const schema = z
     gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
     address: z.string(),
     admissionDate: z.string(),
-    branchId: z.string().min(1, 'Branch is required'),
-    courseId: z.string().min(1, 'Course is required'),
-    classId: z.string().min(1, 'Class is required'),
     batchId: z.string().min(1, 'Batch is required'),
     studentType: z.string(),
     totalCourseFees: z.string().min(1, 'Total course fees required'),
@@ -107,18 +104,6 @@ export default function NewStudentScreen() {
   const { user, isAdmin } = useAuthStore();
   const [serverError, setServerError] = useState<string | null>(null);
 
-  const branchesQuery = useQuery({
-    queryKey: ['branches'],
-    queryFn: () => apiRequest<BranchItem[]>('/api/branches'),
-  });
-  const coursesQuery = useQuery({
-    queryKey: ['courses'],
-    queryFn: () => apiRequest<CourseItem[]>('/api/academics/courses'),
-  });
-  const classesQuery = useQuery({
-    queryKey: ['classes'],
-    queryFn: () => apiRequest<ClassItem[]>('/api/academics/classes'),
-  });
   const batchesQuery = useQuery({
     queryKey: ['batches'],
     queryFn: () => apiRequest<BatchItem[]>('/api/academics/batches'),
@@ -126,9 +111,6 @@ export default function NewStudentScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void queryClient.invalidateQueries({ queryKey: ['branches'] });
-      void queryClient.invalidateQueries({ queryKey: ['courses'] });
-      void queryClient.invalidateQueries({ queryKey: ['classes'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
     }, [queryClient])
   );
@@ -156,9 +138,6 @@ export default function NewStudentScreen() {
       gender: 'MALE',
       address: '',
       admissionDate: todayStr,
-      branchId: user?.branch?.id || '',
-      courseId: '',
-      classId: '',
       batchId: '',
       studentType: '',
       totalCourseFees: '0',
@@ -179,36 +158,33 @@ export default function NewStudentScreen() {
       fatherName: watchedFatherName,
       surname: watchedSurname,
     }) ?? '';
-  const selectedBranchId = watch('branchId');
-  const selectedCourseId = watch('courseId');
-  const selectedClassId = watch('classId');
   const selectedBatchId = watch('batchId');
   const totalFeeNum = Number(watch('totalCourseFees') || 0);
   const discountNum = Number(watch('discount') || 0);
   const initialPaymentAmountNum = Number(watch('initialPaymentAmount') || 0);
   const finalPayable = Math.max(0, totalFeeNum - discountNum);
 
-  const activeBranches = useMemo(
-    () => (branchesQuery.data ?? []).filter((b) => b.isActive),
-    [branchesQuery.data]
+  const availableBatches = useMemo(
+    () =>
+      (batchesQuery.data ?? []).filter(
+        (b) =>
+          b.isActive &&
+          !b.isArchived &&
+          (user?.roleType === 'SUPER_ADMIN' || !user?.branch?.id || b.branchId === user.branch.id)
+      ),
+    [batchesQuery.data, user]
+  );
+
+  const selectedBatch = useMemo(
+    () => availableBatches.find((b) => b.id === selectedBatchId) ?? null,
+    [availableBatches, selectedBatchId]
   );
 
   useEffect(() => {
-    const firstActiveBranch = activeBranches[0];
-    if (!selectedBranchId && firstActiveBranch) {
-      setValue('branchId', firstActiveBranch.id);
+    if (selectedBatch) {
+      setValue('totalCourseFees', String(selectedBatch.defaultFee ?? 0));
     }
-  }, [activeBranches, selectedBranchId, setValue]);
-
-  useEffect(() => {
-    const batch = batchesQuery.data?.find((b) => b.id === selectedBatchId);
-    if (batch) {
-      setValue('branchId', batch.branchId);
-      setValue('courseId', batch.courseId);
-      setValue('classId', batch.classId);
-      setValue('totalCourseFees', String(batch.defaultFee ?? 0));
-    }
-  }, [selectedBatchId, batchesQuery.data, setValue]);
+  }, [selectedBatch, setValue]);
 
   const mutation = useMutation({
     mutationFn: (values: FormValues) => {
@@ -220,6 +196,7 @@ export default function NewStudentScreen() {
         resolveStudentFullName({ firstName, fatherName, surname }) ??
         [firstName, fatherName, surname].filter(Boolean).join(' ');
       const rollNumber = normalizeRollNumber(values.rollNumber);
+      const batch = availableBatches.find((b) => b.id === values.batchId);
       return apiRequest<{
         id: string;
         studentCode: string;
@@ -251,9 +228,7 @@ export default function NewStudentScreen() {
           gender: values.gender,
           address: values.address.trim(),
           admissionDate: values.admissionDate.trim(),
-          branchId: values.branchId,
-          courseId: values.courseId,
-          classId: values.classId,
+          ...(batch?.branchId ? { branchId: batch.branchId } : {}),
           batchId: values.batchId,
           studentType: values.studentType,
           totalCourseFees: Number(values.totalCourseFees || 0),
@@ -345,34 +320,8 @@ export default function NewStudentScreen() {
     },
   });
 
-  const filteredCourses = (coursesQuery.data ?? []).filter(
-    (c) =>
-      c.isActive && (!selectedBranchId || !c.branchId || c.branchId === selectedBranchId)
-  );
-  const filteredClasses = (classesQuery.data ?? []).filter(
-    (c) =>
-      c.isActive &&
-      (!selectedBranchId || c.branchId === selectedBranchId) &&
-      (!selectedCourseId || c.courseId === selectedCourseId)
-  );
-  const filteredBatches = (batchesQuery.data ?? []).filter(
-    (b) =>
-      b.isActive &&
-      !b.isArchived &&
-      (!selectedBranchId || b.branchId === selectedBranchId) &&
-      (!selectedCourseId || b.courseId === selectedCourseId) &&
-      (!selectedClassId || b.classId === selectedClassId)
-  );
-
   const masterMissing =
-    !branchesQuery.isLoading &&
-    !coursesQuery.isLoading &&
-    !classesQuery.isLoading &&
-    !batchesQuery.isLoading &&
-    (activeBranches.length === 0 ||
-      filteredCourses.length === 0 ||
-      filteredClasses.length === 0 ||
-      filteredBatches.length === 0);
+    !batchesQuery.isLoading && availableBatches.length === 0;
 
   const openAcademicSetup = () => router.push('/(tabs)/more/academic-setup' as Href);
 
@@ -463,7 +412,7 @@ export default function NewStudentScreen() {
                 value={value}
                 onChangeText={onChange}
                 onBlur={onBlur}
-                hint="Unique within selected Branch, Academic Year & Batch (used to build Student Reference)"
+                hint="Unique within selected Branch & Batch (used to build Student Reference)"
                 error={errors.rollNumber?.message}
               />
             )}
@@ -563,7 +512,7 @@ export default function NewStudentScreen() {
           {masterMissing ? (
             <View style={styles.setupNotice}>
               <Text style={styles.setupNoticeText}>
-                Student admission requires an active Branch, Course, Class / Level, and Batch.
+                Student admission requires an active Branch and Batch.
               </Text>
               {isAdmin() ? (
                 <Button
@@ -585,147 +534,6 @@ export default function NewStudentScreen() {
           />
           <Controller
             control={control}
-            name="branchId"
-            render={({ field: { onChange, value } }) => (
-              <OptionPicker
-                label="Branch"
-                required
-                value={value}
-                onSelect={(val) => {
-                  onChange(val);
-                  const courseStillValid = (coursesQuery.data ?? []).some(
-                    (c) => c.id === selectedCourseId && c.isActive && (!c.branchId || c.branchId === val)
-                  );
-                  if (!courseStillValid) {
-                    setValue('courseId', '');
-                    setValue('classId', '');
-                    setValue('batchId', '');
-                  } else {
-                    const classStillValid = (classesQuery.data ?? []).some(
-                      (cl) =>
-                        cl.id === selectedClassId &&
-                        cl.isActive &&
-                        cl.branchId === val &&
-                        cl.courseId === selectedCourseId
-                    );
-                    if (!classStillValid) {
-                      setValue('classId', '');
-                      setValue('batchId', '');
-                    } else {
-                      const batchStillValid = (batchesQuery.data ?? []).some(
-                        (b) =>
-                          b.id === selectedBatchId &&
-                          b.isActive &&
-                          !b.isArchived &&
-                          b.branchId === val &&
-                          b.courseId === selectedCourseId &&
-                          b.classId === selectedClassId
-                      );
-                      if (!batchStillValid) setValue('batchId', '');
-                    }
-                  }
-                }}
-                options={activeBranches.map((b) => ({
-                  label: `${b.name} (${b.code})`,
-                  subtitle: `${b.city}, ${b.state}`,
-                  value: b.id,
-                }))}
-                error={errors.branchId?.message}
-                emptyMessage="No active branches found. Create a branch in Academic Setup first."
-                emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
-                onEmptyAction={openAcademicSetup}
-              />
-            )}
-          />
-          <Controller
-            control={control}
-            name="courseId"
-            render={({ field: { onChange, value } }) => (
-              <OptionPicker
-                label="Course"
-                required
-                value={value}
-                onSelect={(val) => {
-                  onChange(val);
-                  const classStillValid = (classesQuery.data ?? []).some(
-                    (cl) =>
-                      cl.id === selectedClassId &&
-                      cl.isActive &&
-                      cl.branchId === selectedBranchId &&
-                      cl.courseId === val
-                  );
-                  if (!classStillValid) setValue('classId', '');
-                  const batchStillValid = (batchesQuery.data ?? []).some(
-                    (b) =>
-                      b.id === selectedBatchId &&
-                      b.isActive &&
-                      !b.isArchived &&
-                      b.branchId === selectedBranchId &&
-                      b.courseId === val
-                  );
-                  if (!batchStillValid) setValue('batchId', '');
-                  const pickedCourse = coursesQuery.data?.find((c) => c.id === val);
-                  if (pickedCourse && Number(totalFeeNum) <= 0) {
-                    setValue('totalCourseFees', String(pickedCourse.defaultFee));
-                  }
-                }}
-                options={filteredCourses.map((c) => ({
-                  label: `${c.name} (${c.code})`,
-                  subtitle: `Default Fee ${formatINR(c.defaultFee)} • ${c.durationMonths} mo`,
-                  value: c.id,
-                }))}
-                disabled={!selectedBranchId}
-                error={errors.courseId?.message}
-                emptyMessage={
-                  selectedBranchId
-                    ? 'No active courses available for the selected branch.'
-                    : 'Select a branch first.'
-                }
-                emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
-                onEmptyAction={openAcademicSetup}
-              />
-            )}
-          />
-          <Controller
-            control={control}
-            name="classId"
-            render={({ field: { onChange, value } }) => (
-              <OptionPicker
-                label="Class / Level"
-                required
-                value={value}
-                onSelect={(val) => {
-                  onChange(val);
-                  const batchStillValid = (batchesQuery.data ?? []).some(
-                    (b) =>
-                      b.id === selectedBatchId &&
-                      b.isActive &&
-                      !b.isArchived &&
-                      b.branchId === selectedBranchId &&
-                      b.courseId === selectedCourseId &&
-                      b.classId === val
-                  );
-                  if (!batchStillValid) setValue('batchId', '');
-                }}
-                options={filteredClasses.map((c) => ({
-                  label: c.level ? `${c.name} (${c.level})` : c.name,
-                  subtitle: c.course?.name,
-                  value: c.id,
-                }))}
-                disabled={!selectedBranchId || !selectedCourseId}
-                error={errors.classId?.message}
-                emptyMessage={
-                  !selectedCourseId
-                    ? 'Select a course first.'
-                    : 'No active classes / levels found for this course.'
-                }
-                emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
-                onEmptyAction={openAcademicSetup}
-              />
-            )}
-          />
-          <Controller
-            control={control}
             name="batchId"
             render={({ field: { onChange, value } }) => (
               <OptionPicker
@@ -733,23 +541,26 @@ export default function NewStudentScreen() {
                 required
                 value={value}
                 onSelect={onChange}
-                options={filteredBatches.map((b) => ({
+                options={availableBatches.map((b) => ({
                   label: `${b.name} (${b.code})`,
-                  subtitle: `${b.timing} • Default Fee ${formatINR(b.defaultFee)}`,
+                  subtitle: `${b.branch.name} • ${b.timing} • Default Fee ${formatINR(b.defaultFee)}`,
                   value: b.id,
                 }))}
-                disabled={!selectedBranchId || !selectedCourseId || !selectedClassId}
                 error={errors.batchId?.message}
-                emptyMessage={
-                  !selectedClassId
-                    ? 'Select a class / level first.'
-                    : 'No active batches match this branch, course, and class.'
-                }
+                emptyMessage="No active batches found. Create a branch and batch in Academic Setup first."
                 emptyActionLabel={isAdmin() ? 'Open Academic Setup' : undefined}
                 onEmptyAction={openAcademicSetup}
               />
             )}
           />
+          {selectedBatch ? (
+            <View style={styles.previewBanner}>
+              <Text style={styles.previewBannerLabel}>Branch (Derived from Batch)</Text>
+              <Text style={styles.previewBannerVal}>
+                {selectedBatch.branch.name} ({selectedBatch.branch.code})
+              </Text>
+            </View>
+          ) : null}
           <Controller
             control={control}
             name="studentType"

@@ -21,7 +21,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/ui/StateViews
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { BatchItem, CourseItem, StudentListItem } from '@/types/api';
+import type { BatchItem, StudentListItem } from '@/types/api';
 import { formatDate, formatINR, formatStudentType } from '@/utils/format';
 import { getStudentDisplayReference } from '@/utils/studentReference';
 
@@ -60,7 +60,6 @@ export default function StudentsListScreen() {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [studentTypeFilter, setStudentTypeFilter] = useState('ALL');
   const [batchId, setBatchId] = useState('ALL');
-  const [courseId, setCourseId] = useState('ALL');
   const [sortOption, setSortOption] = useState('createdAt:desc');
   const [showFilters, setShowFilters] = useState(false);
 
@@ -71,15 +70,10 @@ export default function StudentsListScreen() {
     queryFn: () => apiRequest<BatchItem[]>('/api/academics/batches'),
   });
 
-  const coursesQuery = useQuery({
-    queryKey: ['courses', 'filter'],
-    queryFn: () => apiRequest<CourseItem[]>('/api/academics/courses'),
-  });
-
   const studentsQuery = useInfiniteQuery({
     queryKey: [
       'students',
-      { search, statusFilter, studentTypeFilter, batchId, courseId, sortBy, sortOrder },
+      { search, statusFilter, studentTypeFilter, batchId, sortBy, sortOrder },
     ],
     initialPageParam: 1,
     queryFn: ({ pageParam }) =>
@@ -89,7 +83,6 @@ export default function StudentsListScreen() {
           status: statusFilter,
           studentType: studentTypeFilter !== 'ALL' ? studentTypeFilter : undefined,
           batchId,
-          courseId,
           sortBy,
           sortOrder,
           page: pageParam,
@@ -210,15 +203,6 @@ export default function StudentsListScreen() {
             ]}
           />
           <OptionPicker
-            label="Course"
-            value={courseId}
-            onSelect={setCourseId}
-            options={[
-              { label: 'All Courses', value: 'ALL' },
-              ...(coursesQuery.data ?? []).map((c) => ({ label: c.name, value: c.id })),
-            ]}
-          />
-          <OptionPicker
             label="Sort Order"
             value={sortOption}
             onSelect={setSortOption}
@@ -257,7 +241,7 @@ export default function StudentsListScreen() {
                     </Text>
                     <Text style={styles.name}>{item.fullName}</Text>
                     <Text style={styles.meta}>
-                      {item.course.name} • {item.batch.name}
+                      {item.branch.name} • {item.batch.name}
                     </Text>
                   </View>
                   <StatusBadge label={item.feeSummary.status} />

@@ -108,20 +108,20 @@ export interface BatchItem {
   name: string;
   timing: string;
   capacity: number;
-  courseId: string;
-  classId: string;
+  courseId?: string | null;
+  classId?: string | null;
   branchId: string;
-  academicYearId: string;
+  academicYearId?: string | null;
   startDate: string | null;
   endDate: string | null;
   defaultFee: number;
   isActive: boolean;
   isArchived: boolean;
   archivedAt: string | null;
-  course: { id: string; name: string };
-  academicClass: { id: string; name: string };
+  course?: { id: string; name: string } | null;
+  academicClass?: { id: string; name: string } | null;
   branch: { id: string; name: string; code: string };
-  academicYear: { id: string; name: string };
+  academicYear?: { id: string; name: string } | null;
   assignedStaff?: { teacherId: string; fullName: string; subject: string | null }[];
   financials?: {
     studentCount: number;
@@ -176,8 +176,8 @@ export interface ReceiptItem {
   studentName: string;
   studentCode: string;
   studentReference?: string;
-  className: string;
-  courseName: string;
+  className?: string;
+  courseName?: string;
   batchName: string | null;
   totalCourseFees: number | string | null;
   previouslyPaid: number | string | null;
@@ -276,8 +276,8 @@ export interface StudentListItem {
   status: StudentStatus;
   isActive: boolean;
   branch: { id: string; name: string; code: string };
-  course: { id: string; name: string };
-  academicClass: { id: string; name: string };
+  course?: { id: string; name: string } | null;
+  academicClass?: { id: string; name: string } | null;
   batch: { id: string; name: string; code?: string };
   feeSummary: {
     totalFees: number;
@@ -321,9 +321,9 @@ export interface BatchImportPreviewResponse {
     name: string;
     branchId: string;
     branchName: string;
-    courseName: string;
-    className: string;
-    academicYearName: string;
+    courseName?: string;
+    className?: string;
+    academicYearName?: string;
     capacity: number;
     enrolledCount: number;
     remainingCapacity: number;
@@ -347,9 +347,9 @@ export interface BatchImportCommitResponse {
     code: string;
     name: string;
     branchName: string;
-    courseName: string;
-    className: string;
-    academicYearName: string;
+    courseName?: string;
+    className?: string;
+    academicYearName?: string;
     capacity: number;
     previousEnrolledCount: number;
     updatedEnrolledCount: number;
@@ -368,7 +368,7 @@ export interface BatchImportCommitResponse {
 export interface StudentDetailResponse extends Omit<StudentListItem, 'feeSummary'> {
   userId?: string | null;
   user?: { id: string; isActive: boolean } | null;
-  academicYear: AcademicYearItem;
+  academicYear?: AcademicYearItem | null;
   parents: {
     id: string;
     relation: string;
@@ -473,8 +473,8 @@ export interface TeacherDashboardResponse {
     timing: string;
     capacity: number;
     assignedSubject: string | null;
-    course: { id: string; name: string };
-    academicClass: { id: string; name: string };
+    course?: { id: string; name: string } | null;
+    academicClass?: { id: string; name: string } | null;
     _count: { students: number };
   }[];
   students: {
@@ -486,8 +486,8 @@ export interface TeacherDashboardResponse {
     mobile: string;
     email: string | null;
     branch?: { name: string };
-    course: { name: string };
-    academicClass: { name: string };
+    course?: { name: string } | null;
+    academicClass?: { name: string } | null;
     batch: { code?: string; name: string; timing: string };
   }[];
 }
@@ -533,10 +533,10 @@ export interface StudentPortalData {
   email: string | null;
   mobile: string;
   branch: { id: string; name: string; code: string };
-  course: { id: string; name: string };
-  academicClass: { id: string; name: string };
+  course?: { id: string; name: string } | null;
+  academicClass?: { id: string; name: string } | null;
   batch: { id: string; code?: string; name: string; timing?: string };
-  academicYear?: { id: string; name: string };
+  academicYear?: { id: string; name: string } | null;
   feeAssignments: FeeAssignmentItem[];
   payments: PaymentItem[];
   receipts: ReceiptItem[];

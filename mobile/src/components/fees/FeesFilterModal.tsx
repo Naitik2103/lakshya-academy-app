@@ -12,10 +12,8 @@ import { Button } from '@/components/ui/Button';
 import { OptionPicker } from '@/components/ui/OptionPicker';
 import { colors, radius, spacing } from '@/theme/tokens';
 import type {
-  AcademicYearItem,
   BatchItem,
   BranchItem,
-  ClassItem,
   StudentListItem,
 } from '@/types/api';
 import { getStudentDisplayReference } from '@/utils/studentReference';
@@ -26,8 +24,6 @@ export type FeeFilterPaymentMode = 'ALL' | 'CASH' | 'ONLINE';
 
 export interface FeesFilterState {
   branchId: string;
-  academicYearId: string;
-  classId: string;
   batchId: string;
   studentId: string;
   studentType: FeeFilterStudentType;
@@ -37,8 +33,6 @@ export interface FeesFilterState {
 
 export const EMPTY_FEES_FILTERS: FeesFilterState = {
   branchId: 'ALL',
-  academicYearId: 'ALL',
-  classId: 'ALL',
   batchId: 'ALL',
   studentId: 'ALL',
   studentType: 'ALL',
@@ -49,8 +43,6 @@ export const EMPTY_FEES_FILTERS: FeesFilterState = {
 export function countActiveFeesFilters(filters: FeesFilterState): number {
   let count = 0;
   if (filters.branchId !== 'ALL') count += 1;
-  if (filters.academicYearId !== 'ALL') count += 1;
-  if (filters.classId !== 'ALL') count += 1;
   if (filters.batchId !== 'ALL') count += 1;
   if (filters.studentId !== 'ALL') count += 1;
   if (filters.studentType !== 'ALL') count += 1;
@@ -66,8 +58,6 @@ interface FeesFilterModalProps {
   onApply: (next: FeesFilterState) => void;
   onClear: () => void;
   branches: BranchItem[];
-  academicYears: AcademicYearItem[];
-  classes: ClassItem[];
   batches: BatchItem[];
   students: StudentListItem[];
   lockedBranchId?: string | null;
@@ -90,8 +80,6 @@ function FeesFilterSheetContent({
   onApply,
   onClear,
   branches,
-  academicYears,
-  classes,
   batches,
   students,
   lockedBranchId,
@@ -103,29 +91,21 @@ function FeesFilterSheetContent({
 
   const effectiveBranchId = lockedBranchId || draft.branchId;
 
-  const filteredClasses = useMemo(() => {
-    if (effectiveBranchId === 'ALL') return classes;
-    return classes.filter((c) => !c.branchId || c.branchId === effectiveBranchId);
-  }, [classes, effectiveBranchId]);
-
   const filteredBatches = useMemo(() => {
     return batches.filter((b) => {
       if (effectiveBranchId !== 'ALL' && b.branchId !== effectiveBranchId) return false;
-      if (draft.academicYearId !== 'ALL' && b.academicYearId !== draft.academicYearId) return false;
-      if (draft.classId !== 'ALL' && b.classId !== draft.classId) return false;
       return true;
     });
-  }, [batches, effectiveBranchId, draft.academicYearId, draft.classId]);
+  }, [batches, effectiveBranchId]);
 
   const filteredStudents = useMemo(() => {
     return students.filter((s) => {
       if (effectiveBranchId !== 'ALL' && s.branch.id !== effectiveBranchId) return false;
-      if (draft.classId !== 'ALL' && s.academicClass.id !== draft.classId) return false;
       if (draft.batchId !== 'ALL' && s.batch.id !== draft.batchId) return false;
       if (draft.studentType !== 'ALL' && s.studentType !== draft.studentType) return false;
       return true;
     });
-  }, [students, effectiveBranchId, draft.classId, draft.batchId, draft.studentType]);
+  }, [students, effectiveBranchId, draft.batchId, draft.studentType]);
 
   return (
     <Pressable style={styles.sheet} onPress={() => undefined}>
@@ -148,7 +128,6 @@ function FeesFilterSheetContent({
                 setDraft((prev) => ({
                   ...prev,
                   branchId: nextBranch,
-                  classId: 'ALL',
                   batchId: 'ALL',
                   studentId: 'ALL',
                 }))
@@ -156,45 +135,6 @@ function FeesFilterSheetContent({
               options={[
                 { label: 'All Branches', value: 'ALL' },
                 ...branches.map((b) => ({ label: `${b.name} (${b.code})`, value: b.id })),
-              ]}
-            />
-
-            <OptionPicker
-              label="Academic Year"
-              value={draft.academicYearId}
-              onSelect={(nextYear) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  academicYearId: nextYear,
-                  batchId: 'ALL',
-                }))
-              }
-              options={[
-                { label: 'All Academic Years', value: 'ALL' },
-                ...academicYears.map((ay) => ({
-                  label: ay.isCurrent ? `${ay.name} (Current)` : ay.name,
-                  value: ay.id,
-                })),
-              ]}
-            />
-
-            <OptionPicker
-              label="Class / Standard"
-              value={draft.classId}
-              onSelect={(nextClass) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  classId: nextClass,
-                  batchId: 'ALL',
-                  studentId: 'ALL',
-                }))
-              }
-              options={[
-                { label: 'All Classes / Standards', value: 'ALL' },
-                ...filteredClasses.map((cl) => ({
-                  label: cl.level ? `${cl.name} (${cl.level})` : cl.name,
-                  value: cl.id,
-                })),
               ]}
             />
 

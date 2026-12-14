@@ -119,7 +119,7 @@ export function BranchFormModal({ visible, editing, onClose }: BranchFormModalPr
         <View style={styles.sheet}>
           <Text style={typography.h2}>{editing ? 'Edit Branch' : 'Create Branch'}</Text>
           <Text style={styles.sub}>
-            Branches organize courses, classes, batches, and branch-level access.
+            Branches organize batches and branch-level access.
           </Text>
 
           <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">

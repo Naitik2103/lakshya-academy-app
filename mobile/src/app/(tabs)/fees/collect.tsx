@@ -191,14 +191,12 @@ export default function CollectFeeScreen() {
                 </Text>
               </View>
               <View style={styles.sumRow}>
-                <Text style={styles.sumLabel}>Batch & Course</Text>
-                <Text style={styles.sumVal}>
-                  {studentDetail.batch.name} • {studentDetail.course.name}
-                </Text>
+                <Text style={styles.sumLabel}>Branch</Text>
+                <Text style={styles.sumVal}>{studentDetail.branch.name}</Text>
               </View>
               <View style={styles.sumRow}>
-                <Text style={styles.sumLabel}>Academic Year</Text>
-                <Text style={styles.sumVal}>{studentDetail.academicYear?.name || '2026-27'}</Text>
+                <Text style={styles.sumLabel}>Batch</Text>
+                <Text style={styles.sumVal}>{studentDetail.batch.name}</Text>
               </View>
             </View>
           ) : null}

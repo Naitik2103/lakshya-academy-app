@@ -75,20 +75,13 @@ export async function buildReceiptPdfBuffer(params: {
     formatGstinDisplay(settings.gstNumber),
   ].filter((line): line is string => Boolean(line));
 
-  const academicYear =
-    enrichment?.feePayment?.feeAssignment?.academicYear?.name ||
-    enrichment?.student?.academicYear?.name ||
-    undefined;
-
   const paymentModeLabel = formatPaymentMethodLabel(receipt.paymentMethod);
 
   const headerMeta: PdfMetaItem[] = [
     { label: 'Payment Date', value: formatPdfDateTime(receipt.paymentDate) },
     { label: 'Payment Mode', value: paymentModeLabel },
   ];
-  if (academicYear) {
-    headerMeta.push({ label: 'Academic Year', value: academicYear });
-  } else if (branch?.name) {
+  if (branch?.name) {
     headerMeta.push({ label: 'Branch', value: branch.name });
   }
 
@@ -136,8 +129,6 @@ export async function buildReceiptPdfBuffer(params: {
     studentMeta.push({ label: 'Roll Number', value: enrichment.student.rollNumber });
   }
   if (branch?.name) studentMeta.push({ label: 'Branch', value: branch.name });
-  if (receipt.className) studentMeta.push({ label: 'Class', value: receipt.className });
-  if (receipt.courseName) studentMeta.push({ label: 'Course', value: receipt.courseName });
   if (receipt.batchName) studentMeta.push({ label: 'Batch', value: receipt.batchName });
   if (enrichment?.student?.studentType) {
     studentMeta.push({ label: 'Student Type', value: formatStudentTypeLabel(enrichment.student.studentType) });

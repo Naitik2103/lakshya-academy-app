@@ -202,8 +202,10 @@ router.post(
     }
 
     const year = body.academicYearId
-      ? await prisma.academicYear.findUniqueOrThrow({ where: { id: body.academicYearId } })
-      : await prisma.academicYear.findFirstOrThrow({ where: { isCurrent: true } });
+      ? await prisma.academicYear.findUnique({ where: { id: body.academicYearId } })
+      : student.academicYearId
+        ? await prisma.academicYear.findUnique({ where: { id: student.academicYearId } })
+        : await prisma.academicYear.findFirst({ where: { isCurrent: true } });
 
     const due = new Date(body.dueDate);
     const computed = computeFeeLedger({
@@ -220,7 +222,7 @@ router.post(
       data: {
         studentId: body.studentId,
         feeStructureId: body.feeStructureId ?? null,
-        academicYearId: year.id,
+        academicYearId: year?.id ?? null,
         title: body.title,
         feeType: body.feeType,
         frequency: body.frequency,

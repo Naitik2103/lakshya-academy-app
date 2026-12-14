@@ -31,10 +31,8 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type {
-  AcademicYearItem,
   BatchItem,
   BranchItem,
-  ClassItem,
   FeeAssignmentItem,
   PaymentItem,
   ReceiptItem,
@@ -80,18 +78,6 @@ export default function FeesScreen() {
     enabled: !isStudentOrParent,
   });
 
-  const academicYearsQuery = useQuery({
-    queryKey: ['academic-years', 'fees-filter'],
-    queryFn: () => apiRequest<AcademicYearItem[]>('/api/academics/academic-years'),
-    enabled: !isStudentOrParent,
-  });
-
-  const classesQuery = useQuery({
-    queryKey: ['classes', 'fees-filter'],
-    queryFn: () => apiRequest<ClassItem[]>('/api/academics/classes'),
-    enabled: !isStudentOrParent,
-  });
-
   const batchesQuery = useQuery({
     queryKey: ['batches', 'fees-filter'],
     queryFn: () => apiRequest<BatchItem[]>('/api/academics/batches'),
@@ -118,8 +104,6 @@ export default function FeesScreen() {
   const sharedFilterParams = useMemo(
     () => ({
       branchId: filters.branchId !== 'ALL' ? filters.branchId : undefined,
-      academicYearId: filters.academicYearId !== 'ALL' ? filters.academicYearId : undefined,
-      classId: filters.classId !== 'ALL' ? filters.classId : undefined,
       batchId: filters.batchId !== 'ALL' ? filters.batchId : undefined,
       studentId: filters.studentId !== 'ALL' ? filters.studentId : undefined,
       studentType: filters.studentType !== 'ALL' ? filters.studentType : undefined,
@@ -203,14 +187,6 @@ export default function FeesScreen() {
       const b = branchesQuery.data?.find((x) => x.id === filters.branchId);
       chips.push({ key: 'branchId', label: `Branch: ${b?.name || 'Selected'}` });
     }
-    if (filters.academicYearId !== 'ALL') {
-      const ay = academicYearsQuery.data?.find((x) => x.id === filters.academicYearId);
-      chips.push({ key: 'academicYearId', label: `Year: ${ay?.name || 'Selected'}` });
-    }
-    if (filters.classId !== 'ALL') {
-      const cl = classesQuery.data?.find((x) => x.id === filters.classId);
-      chips.push({ key: 'classId', label: `Class: ${cl?.name || 'Selected'}` });
-    }
     if (filters.batchId !== 'ALL') {
       const bt = batchesQuery.data?.find((x) => x.id === filters.batchId);
       chips.push({ key: 'batchId', label: `Batch: ${bt?.name || 'Selected'}` });
@@ -239,8 +215,6 @@ export default function FeesScreen() {
     filters,
     lockedBranchId,
     branchesQuery.data,
-    academicYearsQuery.data,
-    classesQuery.data,
     batchesQuery.data,
     studentsPickerQuery.data,
   ]);
@@ -678,8 +652,6 @@ export default function FeesScreen() {
           setFilterModalOpen(false);
         }}
         branches={branchesQuery.data ?? []}
-        academicYears={academicYearsQuery.data ?? []}
-        classes={classesQuery.data ?? []}
         batches={batchesQuery.data ?? []}
         students={studentsPickerQuery.data?.data ?? []}
         lockedBranchId={lockedBranchId}

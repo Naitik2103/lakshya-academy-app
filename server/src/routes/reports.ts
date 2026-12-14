@@ -300,7 +300,7 @@ router.get(
         batchId: b.id,
         batchName: b.name,
         code: b.code,
-        courseName: b.course.name,
+        courseName: b.course?.name ?? '',
         studentCount: studentLedgerMap.size,
         transactionCount: paymentSplit.transactionCount,
         totalPayable,
@@ -339,8 +339,8 @@ router.get(
       studentName: a.student.fullName,
       mobile: a.student.mobile,
       branchName: a.student.branch.name,
-      courseName: a.student.course.name,
-      className: a.student.academicClass.name,
+      courseName: a.student.course?.name ?? '',
+      className: a.student.academicClass?.name ?? '',
       batchName: a.student.batch.name,
       baseAmount: Number(a.baseAmount),
       totalPayable: Number(a.totalPayable),
@@ -362,7 +362,7 @@ router.get(
       studentName: a.student.fullName,
       mobile: a.student.mobile,
       batchName: a.student.batch.name,
-      courseName: a.student.course.name,
+      courseName: a.student.course?.name ?? '',
       remainingAmount: Number(a.remainingAmount),
       dueDate: a.dueDate,
     }));
@@ -471,7 +471,6 @@ router.get(
         'Roll Number': a.student.rollNumber || '',
         'Student Name': a.student.fullName,
         Mobile: a.student.mobile,
-        Course: a.student.course.name,
         Batch: a.student.batch.name,
         'Due Date': a.dueDate.toISOString().slice(0, 10),
         'Total Payable (INR)': Number(a.totalPayable),
@@ -517,7 +516,6 @@ router.get(
         return {
           'Batch Code': b.code,
           'Batch Name': b.name,
-          Course: b.course.name,
           Students: byStu.size,
           'Total Payable (INR)': ba.reduce((s, a) => s + Number(a.totalPayable), 0),
           'Cash Collected (INR)': split.cash,
@@ -565,7 +563,6 @@ router.get(
         'Student Reference': buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
         'Roll Number': p.student.rollNumber || '',
         'Student Name': p.student.fullName,
-        Course: p.student.course.name,
         Batch: p.student.batch.name,
         Branch: p.branch.name,
         Method: formatPaymentMethodLabel(p.paymentMethod),
@@ -673,16 +670,11 @@ router.get(
 
     const selectedBatch =
       batchId && batchId !== 'ALL' ? batches.find((b) => b.id === batchId) : undefined;
-    const selectedYear =
-      academicYearId && academicYearId !== 'ALL'
-        ? await prisma.academicYear.findUnique({ where: { id: academicYearId }, select: { name: true } })
-        : null;
 
     const pdfBuffer = await buildFinancialAndModuleReportPdf({
       reportType,
       settings,
       branch: activeBranch,
-      academicYearLabel: selectedYear?.name,
       batchLabel: selectedBatch ? `${selectedBatch.name} (${selectedBatch.code})` : undefined,
       studentType,
       paymentMethod,

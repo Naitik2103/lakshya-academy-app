@@ -66,7 +66,7 @@ export default function MoreMenuScreen() {
     },
     isAdmin() && {
       title: 'Academic Setup',
-      subtitle: 'Manage branches, courses, classes & batches',
+      subtitle: 'Manage branches & batches',
       icon: 'school-outline' as const,
       route: '/(tabs)/more/academic-setup',
     },

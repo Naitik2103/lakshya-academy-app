@@ -114,7 +114,7 @@ export interface ReportPdfPayment {
     rollNumber?: string | null;
     studentReference?: string;
     fullName: string;
-    course: { name: string };
+    course?: { name: string } | null;
     batch: { id: string; name: string; code: string };
   };
   branch: { id: string; name: string };
@@ -140,8 +140,8 @@ export interface ReportPdfAssignment {
     fullName: string;
     mobile: string;
     branch: { id: string; name: string };
-    course: { name: string };
-    academicClass: { name: string };
+    course?: { name: string } | null;
+    academicClass?: { name: string } | null;
     batch: { id: string; name: string; code: string };
   };
 }
@@ -150,7 +150,7 @@ export interface ReportPdfBatch {
   id: string;
   code: string;
   name: string;
-  course: { name: string };
+  course?: { name: string } | null;
 }
 
 export interface StaffReportRecord {
@@ -186,10 +186,10 @@ export interface StudentProfilePdfInput {
     status: string;
     admissionDate: Date;
     branch: Branch;
-    course: { name: string };
-    academicClass: { name: string };
+    course?: { name: string } | null;
+    academicClass?: { name: string } | null;
     batch: { name: string; code: string; timing: string };
-    academicYear: { name: string };
+    academicYear?: { name: string } | null;
     parents: { relation: string; parent: { fullName: string; mobile: string } }[];
     feeAssignments: {
       title: string;
@@ -363,7 +363,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
       return {
         batchCode: b.code,
         batchName: b.name,
-        courseName: b.course.name,
+        courseName: b.course?.name ?? '',
         studentCount: new Set(ba.map((a) => a.student.id)).size,
         payable: ba.reduce((s, a) => s + Number(a.totalPayable), 0),
         collected: bp.reduce((s, p) => s + Number(p.amount), 0),
@@ -465,8 +465,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
       builder.drawSectionHeading('3. Collection by Batch', 'Fee receivables and collections grouped by batch');
       builder.drawTable({
         columns: [
-          { key: 'batch', label: 'BATCH', width: 134, bold: true },
-          { key: 'course', label: 'COURSE', width: 88 },
+          { key: 'batch', label: 'BATCH', width: 222, bold: true },
           { key: 'students', label: 'STUDENTS', width: 58, align: 'center' },
           { key: 'payable', label: 'PAYABLE', width: 78, align: 'right' },
           { key: 'collected', label: 'COLLECTED', width: 79, align: 'right', bold: true, colorKey: 'collectedColor' },
@@ -474,7 +473,6 @@ export async function buildFinancialAndModuleReportPdf(params: {
         ],
         rows: batchSummaryRows.map((b) => ({
           batch: `${b.batchName} (${b.batchCode})`,
-          course: b.courseName,
           students: String(b.studentCount),
           payable: inr(b.payable),
           collected: inr(b.collected),
@@ -484,7 +482,6 @@ export async function buildFinancialAndModuleReportPdf(params: {
         })),
         totalsRow: {
           batch: 'ALL BATCHES TOTAL',
-          course: '',
           students: String(batchSummaryRows.reduce((s, b) => s + b.studentCount, 0)),
           payable: inr(batchSummaryRows.reduce((s, b) => s + b.payable, 0)),
           collected: inr(batchSummaryRows.reduce((s, b) => s + b.collected, 0)),
@@ -675,7 +672,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
     builder.drawTable({
       columns: [
         { key: 'student', label: 'STUDENT REF & NAME', width: 138, bold: true },
-        { key: 'batch', label: 'BATCH & COURSE', width: 96 },
+        { key: 'batch', label: 'BATCH', width: 96 },
         { key: 'payable', label: 'PAYABLE', width: 74, align: 'right' },
         { key: 'paid', label: 'PAID', width: 74, align: 'right', colorKey: 'paidColor' },
         { key: 'pending', label: 'PENDING', width: 75, align: 'right', bold: true, colorKey: 'pendingColor' },
@@ -683,7 +680,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
       ],
       rows: assignments.map((a) => ({
         student: `${a.student.studentReference || buildStudentReferenceFromRelations(a.student)} • ${a.student.fullName}`,
-        batch: `${a.student.batch.name}\n${a.student.course.name}`,
+        batch: `${a.student.batch.name} (${a.student.batch.code})`,
         payable: inr(a.totalPayable),
         paid: inr(a.paidAmount),
         paidColor: PDF_COLORS.paid,
@@ -903,9 +900,8 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
       },
       generatedAt: new Date(),
       metadata: [
-        { label: 'Course', value: student.course.name },
+        { label: 'Branch', value: student.branch.name },
         { label: 'Batch', value: `${student.batch.name} (${student.batch.code})` },
-        { label: 'Academic Year', value: student.academicYear.name },
       ],
     },
     `${academyName} - Student Profile ${studentReference}`
@@ -930,7 +926,7 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
     ...(student.alternateMobile ? [{ label: 'Alternate Mobile', value: student.alternateMobile }] : []),
     ...(student.dob ? [{ label: 'Date of Birth', value: formatPdfDate(student.dob) }] : []),
     ...(student.gender ? [{ label: 'Gender', value: student.gender }] : []),
-    { label: 'Class & Course', value: `${student.academicClass.name} • ${student.course.name}` },
+    { label: 'Branch', value: student.branch.name },
     { label: 'Batch & Timing', value: `${student.batch.name} (${student.batch.timing})` },
     { label: 'Student Type', value: formatStudentTypeLabel(student.studentType) },
     { label: 'Admission Date', value: formatPdfDate(student.admissionDate) },

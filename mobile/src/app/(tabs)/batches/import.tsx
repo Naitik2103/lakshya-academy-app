@@ -322,14 +322,13 @@ export default function BatchImportStudentsScreen() {
 
           <Text style={styles.batchName}>{batch.name}</Text>
           <Text style={styles.batchMeta}>
-            Code: {batch.code} • {batch.academicYear.name} • {batch.branch.name}
+            Code: {batch.code} • {batch.branch.name}
           </Text>
           <Text style={styles.batchSub}>
-            Course: {batch.course.name} • Class: {batch.academicClass.name} • Remaining Seats:{' '}
-            {remainingSeats}
+            Timing: {batch.timing} • Remaining Seats: {remainingSeats}
           </Text>
           <Text style={styles.batchHint}>
-            All imported students will be assigned directly to this batch. Spreadsheet rows with mismatched Branch, Course, Class, or Batch values are rejected.
+            All imported students will be assigned directly to this batch, with Branch automatically derived. Spreadsheet rows with mismatched Branch or Batch values are rejected.
           </Text>
         </EditorialCard>
 
@@ -526,7 +525,7 @@ export default function BatchImportStudentsScreen() {
 
             <View style={styles.resultList}>
               <ResultLine label="Assigned Batch" value={`${commitResult.batch.name} (${commitResult.batch.code})`} />
-              <ResultLine label="Branch / Course" value={`${commitResult.batch.branchName} • ${commitResult.batch.courseName}`} />
+              <ResultLine label="Branch" value={commitResult.batch.branchName} />
               <ResultLine label="Successfully Imported" value={`${commitResult.importedCount} student(s)`} />
               <ResultLine label="Failed Records" value={`${commitResult.failedCount}`} />
               <ResultLine

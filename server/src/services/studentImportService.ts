@@ -73,16 +73,16 @@ export interface LockedBatchContext {
   timing: string;
   capacity: number;
   branchId: string;
-  courseId: string;
-  classId: string;
-  academicYearId: string;
+  courseId: string | null;
+  classId: string | null;
+  academicYearId: string | null;
   isActive: boolean;
   isArchived: boolean;
   defaultFee: unknown;
   branch: { id: string; code: string; name: string };
-  course: { id: string; code: string; name: string; defaultFee: unknown };
-  academicClass: { id: string; name: string; level: string | null };
-  academicYear: { id: string; name: string };
+  course?: { id: string; code: string; name: string; defaultFee: unknown } | null;
+  academicClass?: { id: string; name: string; level: string | null } | null;
+  academicYear?: { id: string; name: string } | null;
 }
 
 export interface BatchImportPreviewRow {
@@ -119,9 +119,9 @@ export interface BatchImportPreviewResult {
     name: string;
     branchId: string;
     branchName: string;
-    courseName: string;
-    className: string;
-    academicYearName: string;
+    courseName?: string;
+    className?: string;
+    academicYearName?: string;
     capacity: number;
     enrolledCount: number;
     remainingCapacity: number;
@@ -746,10 +746,10 @@ export function buildBatchImportTemplateFile(params: {
     const guideLines = [
       'LAKSHYA ACADEMY — STUDENT ADMISSION IMPORT INSTRUCTIONS (CSV / EXCEL)',
       batch
-        ? `Target Locked Batch: ${batch.name} (${batch.code}) | Branch: ${batch.branch.name} | Course: ${batch.course.name} | Class: ${batch.academicClass.name} | Year: ${batch.academicYear.name}`
-        : 'Assign Branch, Course, Class, Academic Year, and Batch from Batch Details inside the app.',
+        ? `Target Locked Batch: ${batch.name} (${batch.code}) | Branch: ${batch.branch.name}`
+        : 'Select Batch inside Batch Details in the app; Branch is derived automatically.',
       batch ? `Batch Capacity: ${batch.capacity} students` : 'Do not add Student ID / studentCode manually — system generates LA-<BRANCH>-YYYY-0001 automatically.',
-      'Branch, Course, Class, Academic Year, and Batch are automatically assigned from the selected batch in the app.',
+      'Branch and Batch are automatically assigned from the selected batch in the app.',
       'No financial or fee columns are used in bulk import; configure fees and collect payments later in Fees Management.',
       '',
       'TEMPLATE COLUMNS (11 FIELDS):',
@@ -848,14 +848,11 @@ export function buildBatchImportTemplateFile(params: {
       ? [
           ['Locked Target Batch', `${batch.name} (${batch.code})`],
           ['Auto-Assigned Branch', `${batch.branch.name} (${batch.branch.code})`],
-          ['Auto-Assigned Course', batch.course.name],
-          ['Auto-Assigned Class / Level', batch.academicClass.name],
-          ['Auto-Assigned Academic Year', batch.academicYear.name],
           ['Batch Capacity', batch.capacity],
         ]
       : [
           ['System Student ID', 'Auto-generated as LA-<BRANCH>-YYYY-0001 (never enter manually)'],
-          ['Batch Assignment', 'Selected in Batch Details; Branch, Course, Class & Academic Year auto-assigned'],
+          ['Batch Assignment', 'Selected in Batch Details; Branch and Batch are auto-assigned'],
         ]),
     ['Fee & Payments', 'No fee or payment columns in template; configure or collect fees later in Fees Management'],
     [],
@@ -932,7 +929,6 @@ export async function previewBatchStudentImport(params: {
     prisma.student.findMany({
       where: {
         branchId: batch.branchId,
-        academicYearId: batch.academicYearId,
         batchId: batch.id,
       },
       select: { id: true, rollNumber: true },
@@ -1032,11 +1028,16 @@ export async function previewBatchStudentImport(params: {
     if (branchName && !matchesBatchAttribute(branchName, batch.branch.name, batch.branch.code)) {
       errors.push(`Branch "${branchName}" does not match selected batch branch "${batch.branch.name}"`);
     }
-    if (courseName && !matchesBatchAttribute(courseName, batch.course.name, batch.course.code)) {
+    if (
+      courseName &&
+      batch.course &&
+      !matchesBatchAttribute(courseName, batch.course.name, batch.course.code)
+    ) {
       errors.push(`Course "${courseName}" does not match selected batch course "${batch.course.name}"`);
     }
     if (
       className &&
+      batch.academicClass &&
       !matchesBatchAttribute(
         className,
         batch.academicClass.name,
@@ -1108,8 +1109,8 @@ export async function previewBatchStudentImport(params: {
       studentType: typeRes.value || '',
       email: normalizedEmail || rawEmail || undefined,
       branchName: branchName || batch.branch.name,
-      courseName: courseName || batch.course.name,
-      className: className || batch.academicClass.name,
+      courseName: courseName || batch.course?.name || undefined,
+      className: className || batch.academicClass?.name || undefined,
       batchName: batchName || batch.name,
       studentReference: formatStudentReference({
         batchCode: batch.code,
@@ -1143,9 +1144,9 @@ export async function previewBatchStudentImport(params: {
       name: batch.name,
       branchId: batch.branchId,
       branchName: batch.branch.name,
-      courseName: batch.course.name,
-      className: batch.academicClass.name,
-      academicYearName: batch.academicYear.name,
+      courseName: batch.course?.name ?? '',
+      className: batch.academicClass?.name ?? '',
+      academicYearName: batch.academicYear?.name ?? '',
       capacity: batch.capacity,
       enrolledCount,
       remainingCapacity,
@@ -1219,10 +1220,15 @@ export async function commitBatchStudentImport(params: {
     if (row.branchName && !matchesBatchAttribute(row.branchName, batch.branch.name, batch.branch.code)) {
       errors.push(`Branch "${row.branchName}" does not match selected batch branch`);
     }
-    if (row.courseName && !matchesBatchAttribute(row.courseName, batch.course.name, batch.course.code)) {
+    if (
+      batch.course &&
+      row.courseName &&
+      !matchesBatchAttribute(row.courseName, batch.course.name, batch.course.code)
+    ) {
       errors.push(`Course "${row.courseName}" does not match selected batch course`);
     }
     if (
+      batch.academicClass &&
       row.className &&
       !matchesBatchAttribute(
         row.className,
@@ -1300,7 +1306,6 @@ export async function commitBatchStudentImport(params: {
         const currentBatchStudents = await tx.student.findMany({
           where: {
             branchId: batch.branchId,
-            academicYearId: batch.academicYearId,
             batchId: batch.id,
           },
           select: { id: true, rollNumber: true },
@@ -1367,7 +1372,7 @@ export async function commitBatchStudentImport(params: {
 
         const importTimestamp = new Date();
         const admissionYear = importTimestamp.getUTCFullYear();
-        const defaultCourseFee = roundMoney(Number(batch.defaultFee ?? batch.course.defaultFee ?? 0));
+        const defaultCourseFee = roundMoney(Number(batch.defaultFee ?? batch.course?.defaultFee ?? 0));
 
         const importedStudents: Array<{
           id: string;
@@ -1402,11 +1407,11 @@ export async function commitBatchStudentImport(params: {
               email: r.email,
               address: r.address,
               branchId: batch.branchId,
-              courseId: batch.courseId,
-              classId: batch.classId,
+              courseId: batch.courseId ?? null,
+              classId: batch.classId ?? null,
               batchId: batch.id,
               studentType: r.studentType,
-              academicYearId: batch.academicYearId,
+              academicYearId: batch.academicYearId ?? null,
               admissionDate: importTimestamp,
               totalCourseFees: defaultCourseFee,
               discount: 0,
@@ -1450,8 +1455,8 @@ export async function commitBatchStudentImport(params: {
           await tx.studentFeeAssignment.create({
             data: {
               studentId: student.id,
-              academicYearId: batch.academicYearId,
-              title: `${batch.course.name} (${batch.academicYear.name})`,
+              academicYearId: batch.academicYearId ?? null,
+              title: batch.academicYear?.name ? `${batch.name} (${batch.academicYear.name})` : batch.name,
               feeType: FeeType.COURSE,
               frequency: FeeFrequency.QUARTERLY,
               baseAmount: defaultCourseFee,
@@ -1510,9 +1515,9 @@ export async function commitBatchStudentImport(params: {
             code: batch.code,
             name: batch.name,
             branchName: batch.branch.name,
-            courseName: batch.course.name,
-            className: batch.academicClass.name,
-            academicYearName: batch.academicYear.name,
+            courseName: batch.course?.name ?? '',
+            className: batch.academicClass?.name ?? '',
+            academicYearName: batch.academicYear?.name ?? '',
             capacity: batch.capacity,
             previousEnrolledCount: currentCount,
             updatedEnrolledCount: currentCount + importedStudents.length,

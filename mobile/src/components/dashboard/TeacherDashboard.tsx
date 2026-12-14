@@ -170,7 +170,7 @@ export function TeacherDashboard() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.rowTitle}>{b.name}</Text>
                     <Text style={styles.rowSub}>
-                      {b.course.name} • {b.academicClass.name} • {b.timing}
+                      {b.timing}
                     </Text>
                     {b.assignedSubject ? (
                       <Text style={styles.subjectTag}>Subject: {b.assignedSubject}</Text>

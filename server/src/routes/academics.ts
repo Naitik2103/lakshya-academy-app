@@ -33,10 +33,10 @@ const batchSchema = z.object({
   name: z.string().min(2),
   timing: z.string().min(2),
   capacity: z.coerce.number().int().min(1).max(500),
-  courseId: z.string().min(1),
-  classId: z.string().min(1),
+  courseId: z.string().min(1).nullable().optional(),
+  classId: z.string().min(1).nullable().optional(),
   branchId: z.string().min(1),
-  academicYearId: z.string().min(1),
+  academicYearId: z.string().min(1).nullable().optional(),
   startDate: z.string().optional().nullable(),
   endDate: z.string().optional().nullable(),
   defaultFee: z.coerce.number().min(0).optional().nullable(),
@@ -481,7 +481,7 @@ router.get('/batches', authenticate, async (req, res) => {
         academicYearId: b.academicYearId,
         startDate: b.startDate,
         endDate: b.endDate,
-        defaultFee: b.defaultFee !== null ? Number(b.defaultFee) : Number(b.course.defaultFee),
+        defaultFee: b.defaultFee !== null ? Number(b.defaultFee) : Number(b.course?.defaultFee ?? 0),
         isActive: b.isActive,
         isArchived: b.isArchived,
         archivedAt: b.archivedAt,
@@ -610,7 +610,7 @@ router.get('/batches/:id', authenticate, async (req, res) => {
 
   res.json({
     ...batch,
-    defaultFee: batch.defaultFee !== null ? Number(batch.defaultFee) : Number(batch.course.defaultFee),
+    defaultFee: batch.defaultFee !== null ? Number(batch.defaultFee) : Number(batch.course?.defaultFee ?? 0),
     assignedStaff: batch.teachers.map((t) => ({
       teacherId: t.teacherId,
       fullName: t.teacher.user.fullName,
@@ -630,29 +630,31 @@ router.get('/batches/:id', authenticate, async (req, res) => {
 
 async function validateBatchRelations(params: {
   branchId: string;
-  courseId: string;
-  classId: string;
-  academicYearId: string;
+  courseId?: string | null;
+  classId?: string | null;
+  academicYearId?: string | null;
 }): Promise<{ status: number; error: string } | null> {
   const [branch, course, academicClass, academicYear] = await Promise.all([
     prisma.branch.findUnique({ where: { id: params.branchId } }),
-    prisma.course.findUnique({ where: { id: params.courseId } }),
-    prisma.academicClass.findUnique({ where: { id: params.classId } }),
-    prisma.academicYear.findUnique({ where: { id: params.academicYearId } }),
+    params.courseId ? prisma.course.findUnique({ where: { id: params.courseId } }) : Promise.resolve(null),
+    params.classId ? prisma.academicClass.findUnique({ where: { id: params.classId } }) : Promise.resolve(null),
+    params.academicYearId
+      ? prisma.academicYear.findUnique({ where: { id: params.academicYearId } })
+      : Promise.resolve(null),
   ]);
 
   if (!branch) return { status: 404, error: 'Selected branch not found' };
-  if (!course) return { status: 404, error: 'Selected course not found' };
-  if (!academicClass) return { status: 404, error: 'Selected class not found' };
-  if (!academicYear) return { status: 404, error: 'Selected academic year not found' };
+  if (params.courseId && !course) return { status: 404, error: 'Selected course not found' };
+  if (params.classId && !academicClass) return { status: 404, error: 'Selected class not found' };
+  if (params.academicYearId && !academicYear) return { status: 404, error: 'Selected academic year not found' };
 
-  if (course.branchId && course.branchId !== params.branchId) {
+  if (course?.branchId && course.branchId !== params.branchId) {
     return { status: 400, error: 'Selected course belongs to a different branch' };
   }
-  if (academicClass.branchId !== params.branchId) {
+  if (academicClass && academicClass.branchId !== params.branchId) {
     return { status: 400, error: 'Selected class belongs to a different branch' };
   }
-  if (academicClass.courseId !== params.courseId) {
+  if (academicClass && params.courseId && academicClass.courseId !== params.courseId) {
     return { status: 400, error: 'Selected class does not belong to the selected course' };
   }
   return null;
@@ -679,9 +681,9 @@ router.post(
 
     const relationErr = await validateBatchRelations({
       branchId,
-      courseId: body.courseId,
-      classId: body.classId,
-      academicYearId: body.academicYearId,
+      courseId: body.courseId ?? null,
+      classId: body.classId ?? null,
+      academicYearId: body.academicYearId ?? null,
     });
     if (relationErr) {
       res.status(relationErr.status).json({ error: relationErr.error });
@@ -694,10 +696,10 @@ router.post(
         name: body.name.trim(),
         timing: body.timing.trim(),
         capacity: body.capacity,
-        courseId: body.courseId,
-        classId: body.classId,
+        courseId: body.courseId ?? null,
+        classId: body.classId ?? null,
         branchId,
-        academicYearId: body.academicYearId,
+        academicYearId: body.academicYearId ?? null,
         startDate: body.startDate ? new Date(body.startDate) : null,
         endDate: body.endDate ? new Date(body.endDate) : null,
         defaultFee: body.defaultFee ?? null,
@@ -753,9 +755,9 @@ router.put(
       req.user!.roleType === RoleType.BRANCH_ADMIN ? existing.branchId : body.branchId ?? existing.branchId;
     const relationErr = await validateBatchRelations({
       branchId: nextBranchId,
-      courseId: body.courseId ?? existing.courseId,
-      classId: body.classId ?? existing.classId,
-      academicYearId: body.academicYearId ?? existing.academicYearId,
+      courseId: body.courseId !== undefined ? body.courseId : existing.courseId,
+      classId: body.classId !== undefined ? body.classId : existing.classId,
+      academicYearId: body.academicYearId !== undefined ? body.academicYearId : existing.academicYearId,
     });
     if (relationErr) {
       res.status(relationErr.status).json({ error: relationErr.error });

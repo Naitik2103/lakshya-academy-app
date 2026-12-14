@@ -151,14 +151,14 @@ const createStudentSchema = z
     email: z.string().email().optional().or(z.literal('')),
     avatarUrl: z.string().optional().nullable(),
     address: z.string({ required_error: 'Address is required' }),
-    branchId: z.string().min(1),
-    courseId: z.string().min(1),
-    classId: z.string().min(1),
+    branchId: z.string().min(1).optional(),
+    courseId: z.string().min(1).optional().nullable(),
+    classId: z.string().min(1).optional().nullable(),
     batchId: z.string().min(1),
     studentType: z.nativeEnum(StudentType, {
       errorMap: () => ({ message: 'Student type (Hosteller or Travelling) is required' }),
     }),
-    academicYearId: z.string().optional(),
+    academicYearId: z.string().optional().nullable(),
     admissionDate: z.string().optional(),
     totalCourseFees: z.coerce.number().min(0),
     discount: z.coerce.number().min(0).default(0),
@@ -982,16 +982,15 @@ router.post(
         ? req.user!.branchId!
         : body.branchId || (await prisma.branch.findFirst({ where: { isActive: true } }))?.id;
 
-    if (!defaultYear || !scopedBranchId) {
-      res.status(400).json({ error: 'Active Branch and Academic Year are required before importing' });
+    if (!scopedBranchId) {
+      res.status(400).json({ error: 'Active Branch is required before importing' });
       return;
     }
 
-    const [courses, batches, defaultBatch, studentRole] = await Promise.all([
+    const [courses, batches, defaultBatch] = await Promise.all([
       prisma.course.findMany(),
       prisma.batch.findMany({ where: { branchId: scopedBranchId } }),
       prisma.batch.findFirst({ where: { branchId: scopedBranchId, isArchived: false } }),
-      prisma.role.findUniqueOrThrow({ where: { name: RoleType.STUDENT } }),
     ]);
 
     if (!defaultBatch) {
@@ -1020,10 +1019,13 @@ router.post(
                 c.code.toLowerCase() === row.courseCodeOrName!.toLowerCase() ||
                 c.name.toLowerCase() === row.courseCodeOrName!.toLowerCase()
             )
-          : courses.find((c) => c.id === matchedBatch.courseId);
+          : matchedBatch.courseId
+            ? courses.find((c) => c.id === matchedBatch.courseId)
+            : undefined;
 
-        const courseId = matchedCourse?.id ?? matchedBatch.courseId;
-        const classId = matchedBatch.classId;
+        const courseId = matchedCourse?.id ?? matchedBatch.courseId ?? null;
+        const classId = matchedBatch.classId ?? null;
+        const academicYearId = matchedBatch.academicYearId ?? defaultYear?.id ?? null;
         const defaultCourseFee = Number(matchedBatch.defaultFee ?? matchedCourse?.defaultFee ?? 0);
 
         const existingStudent = await prisma.student.findFirst({
@@ -1090,7 +1092,7 @@ router.post(
               classId,
               batchId: matchedBatch.id,
               studentType: row.studentType ?? null,
-              academicYearId: defaultYear.id,
+              academicYearId,
               admissionDate: new Date(),
               totalCourseFees: defaultCourseFee,
               discount: 0,
@@ -1112,8 +1114,8 @@ router.post(
           await tx.studentFeeAssignment.create({
             data: {
               studentId: st.id,
-              academicYearId: defaultYear.id,
-              title: `${matchedCourse?.name ?? 'Course'} (${defaultYear.name})`,
+              academicYearId,
+              title: matchedBatch.name,
               feeType: FeeType.COURSE,
               frequency: FeeFrequency.QUARTERLY,
               baseAmount: defaultCourseFee,
@@ -1228,8 +1230,6 @@ router.get(
         Email: s.email || '',
         Address: s.address || '',
         Branch: s.branch.name,
-        Course: s.course.name,
-        Class: s.academicClass.name,
         Batch: s.batch.name,
         'Course Fee (INR)': Number(s.totalCourseFees),
         'Discount (INR)': discount,
@@ -1285,12 +1285,11 @@ router.post(
       where: defaultBranchId ? { branchId: defaultBranchId } : {},
     });
 
-    if (!defaultYear || !defaultBranchId || !defaultBatch) {
-      res.status(400).json({ error: 'Branch, Academic Year, and Batch must exist before importing students' });
+    if (!defaultBranchId || !defaultBatch) {
+      res.status(400).json({ error: 'Branch and Batch must exist before importing students' });
       return;
     }
 
-    const studentRole = await prisma.role.findUniqueOrThrow({ where: { name: RoleType.STUDENT } });
     let importedCount = 0;
     const errors: string[] = [];
 
@@ -1325,6 +1324,7 @@ router.post(
           const studentCode = await nextStudentCode(tx, { branchId: defaultBranchId });
           const rawImportEmail = String(r['Email'] || r['email'] || '').trim();
           const normalizedImportEmail = rawImportEmail ? normalizeEmailAddress(rawImportEmail) : null;
+          const academicYearId = defaultBatch.academicYearId ?? defaultYear?.id ?? null;
 
           const st = await tx.student.create({
             data: {
@@ -1337,10 +1337,10 @@ router.post(
               email: normalizedImportEmail,
               address: String(r['Address'] || ''),
               branchId: defaultBranchId,
-              courseId: defaultBatch.courseId,
-              classId: defaultBatch.classId,
+              courseId: defaultBatch.courseId ?? null,
+              classId: defaultBatch.classId ?? null,
               batchId: defaultBatch.id,
-              academicYearId: defaultYear.id,
+              academicYearId,
               totalCourseFees: totalFee,
               discount,
               feeFrequency: FeeFrequency.QUARTERLY,
@@ -1359,8 +1359,8 @@ router.post(
           await tx.studentFeeAssignment.create({
             data: {
               studentId: st.id,
-              academicYearId: defaultYear.id,
-              title: 'Course Fee Assignment',
+              academicYearId,
+              title: defaultBatch.name,
               feeType: FeeType.COURSE,
               frequency: FeeFrequency.QUARTERLY,
               baseAmount: totalFee,
@@ -1613,10 +1613,25 @@ router.post(
   validateBody(createStudentSchema),
   async (req, res) => {
     const body = req.body as z.infer<typeof createStudentSchema>;
+    const batch = await prisma.batch.findUniqueOrThrow({
+      where: { id: body.batchId },
+      include: {
+        academicYear: { select: { id: true, name: true } },
+      },
+    });
+
+    if (
+      (req.user!.roleType === RoleType.BRANCH_ADMIN || (req.user!.roleType === RoleType.STAFF && req.user!.branchId)) &&
+      batch.branchId !== req.user!.branchId
+    ) {
+      res.status(403).json({ error: 'Cannot admit student into a batch from another branch' });
+      return;
+    }
+
     const branchId =
       req.user!.roleType === RoleType.BRANCH_ADMIN || (req.user!.roleType === RoleType.STAFF && req.user!.branchId)
         ? req.user!.branchId!
-        : body.branchId;
+        : batch.branchId;
 
     const resolvedFullName = resolveStudentFullName({
       firstName: body.firstName,
@@ -1683,14 +1698,14 @@ router.post(
 
     const parentMobile = normalizePhone(body.parentMobile || normalizedMobile);
 
-    const academicYear = body.academicYearId
-      ? await prisma.academicYear.findUniqueOrThrow({ where: { id: body.academicYearId } })
-      : await prisma.academicYear.findFirstOrThrow({ where: { isCurrent: true } });
+    const academicYearId = body.academicYearId ?? batch.academicYearId ?? null;
+    const resolvedAcademicYear = academicYearId
+      ? await prisma.academicYear.findUnique({ where: { id: academicYearId }, select: { id: true, name: true } })
+      : null;
 
     const duplicateRoll = await prisma.student.findFirst({
       where: {
         branchId,
-        academicYearId: academicYear.id,
         batchId: body.batchId,
         rollNumber: { equals: normalizedRollNumber, mode: 'insensitive' },
       },
@@ -1704,11 +1719,9 @@ router.post(
       return;
     }
 
-    const [studentRole, parentRole, course, batch] = await Promise.all([
+    const [studentRole, parentRole] = await Promise.all([
       prisma.role.findUniqueOrThrow({ where: { name: RoleType.STUDENT } }),
       prisma.role.findUniqueOrThrow({ where: { name: RoleType.PARENT } }),
-      prisma.course.findUniqueOrThrow({ where: { id: body.courseId } }),
-      prisma.batch.findUniqueOrThrow({ where: { id: body.batchId } }),
     ]);
     const branchRecord =
       typeof prisma.branch?.findUnique === 'function'
@@ -1780,11 +1793,11 @@ router.post(
             avatarUrl: body.avatarUrl ?? null,
             address: normalizedAddress,
             branchId,
-            courseId: body.courseId,
-            classId: body.classId,
+            courseId: body.courseId ?? batch.courseId ?? null,
+            classId: body.classId ?? batch.classId ?? null,
             batchId: body.batchId,
             studentType: body.studentType,
-            academicYearId: academicYear.id,
+            academicYearId,
             admissionDate: parsedAdmissionDate,
             totalCourseFees: body.totalCourseFees,
             discount: body.discount,
@@ -1850,8 +1863,10 @@ router.post(
       const feeAssignment = await tx.studentFeeAssignment.create({
         data: {
           studentId: student.id,
-          academicYearId: academicYear.id,
-          title: `${course.name} (${academicYear.name})`,
+          academicYearId,
+          title: resolvedAcademicYear?.name
+            ? `${batch.name} (${resolvedAcademicYear.name})`
+            : batch.name,
           feeType: FeeType.COURSE,
           frequency: body.feeFrequency,
           baseAmount: body.totalCourseFees,
@@ -1890,7 +1905,7 @@ router.post(
         const updatedLedger = await recalculateAssignmentTx(tx, feeAssignment.id);
         const receiptNumber = await nextReceiptNumber(tx, {
           branchId,
-          academicYearId: body.academicYearId,
+          academicYearId,
           paymentDate,
         });
         initialReceipt = await tx.receipt.create({
@@ -1901,8 +1916,8 @@ router.post(
             branchId,
             studentName: student.fullName,
             studentCode: student.studentCode,
-            className: (await tx.academicClass.findUniqueOrThrow({ where: { id: body.classId } })).name,
-            courseName: course.name,
+            className: '',
+            courseName: '',
             batchName: batch.name,
             totalCourseFees: ledger.totalPayable,
             previouslyPaid: 0,
@@ -1923,7 +1938,7 @@ router.post(
           studentId: student.id,
           type: NotificationType.ADMISSION_CONFIRMED,
           title: `Admission Confirmed — ${student.fullName}`,
-          message: `${student.fullName} (${student.studentCode}) admitted to ${course.name} • ${batch.name}.`,
+          message: `${student.fullName} (${student.studentCode}) admitted to ${batch.name}.`,
           includeAdmins: true,
         },
         tx
@@ -2229,7 +2244,6 @@ router.put(
           where: {
             id: { not: id },
             branchId: existing.branchId,
-            academicYearId: existing.academicYearId,
             batchId: nextBatchId,
             rollNumber: { equals: nextRoll, mode: 'insensitive' },
           },

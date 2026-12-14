@@ -353,8 +353,8 @@ export default function StudentProfileScreen() {
           <InfoRow label="Father's Name" value={s.fatherName || s.parents[0]?.parent.fullName || '—'} />
           {s.surname ? <InfoRow label="Surname" value={s.surname} /> : null}
           {s.motherName ? <InfoRow label="Mother's Name" value={s.motherName} /> : null}
-          <InfoRow label="Course" value={s.course.name} />
-          <InfoRow label="Batch / Class" value={`${s.batch.name} (${s.academicClass.name})`} />
+          <InfoRow label="Branch" value={s.branch.name} />
+          <InfoRow label="Batch" value={s.batch.name} />
           <InfoRow label="Student Type" value={formatStudentType(s.studentType)} />
           <InfoRow label="Date of Birth" value={s.dob ? formatDate(s.dob) : '—'} />
           <InfoRow label="Gender" value={s.gender || '—'} />

@@ -101,7 +101,7 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
             <Text style={styles.metaChip}>
               {getStudentDisplayReference(student)} • {student.batch.name}
             </Text>
-            <Text style={styles.metaYear}>{student.academicYear?.name || '2026-27'}</Text>
+            <Text style={styles.metaYear}>{student.branch.name}</Text>
           </View>
         </View>
       ) : null}
@@ -143,7 +143,7 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
                 Ref: {getStudentDisplayReference(student)} • {student.batch.name}
               </Text>
               <Text style={styles.studentMeta}>
-                {student.course.name} • AY {student.academicYear?.name || '2026-27'}
+                {student.branch.name}
               </Text>
             </View>
             <StatusBadge label={pendingFees <= 0 ? 'PAID' : pendingAssignment?.status || 'PENDING'} />

@@ -45,10 +45,10 @@ interface MemBatch {
   name: string;
   timing: string;
   capacity: number;
-  courseId: string;
-  classId: string;
+  courseId: string | null;
+  classId: string | null;
   branchId: string;
-  academicYearId: string;
+  academicYearId: string | null;
   startDate: Date | null;
   endDate: Date | null;
   defaultFee: number | null;
@@ -525,5 +525,60 @@ describe('Academic Setup Master Data CRUD & Validation (Mocked Prisma)', () => {
       .set('Authorization', `Bearer ${superToken}`);
     expect(c1Toggle.status).toBe(200);
     expect(c1Toggle.body.isActive).toBe(false);
+  });
+
+  it('creates and updates a simplified Batch directly under a Branch without Course, Class, or Academic Year', async () => {
+    const branchRes = await request(app)
+      .post('/api/branches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        code: 'VNS',
+        name: 'Vansda Branch',
+        address: 'College Road',
+        city: 'Vansda',
+        state: 'Gujarat',
+        pincode: '396580',
+        phone: '9876500001',
+        email: 'vansda@lakshya.edu.in',
+      });
+    expect(branchRes.status).toBe(201);
+    const branchId = branchRes.body.id as string;
+
+    const createBatchRes = await request(app)
+      .post('/api/academics/batches')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        code: 'neet-27-b1',
+        name: 'NEET Rankers Batch',
+        timing: '08:00 AM - 11:00 AM',
+        capacity: 50,
+        branchId,
+        defaultFee: 45000,
+      });
+
+    expect(createBatchRes.status).toBe(201);
+    expect(createBatchRes.body.code).toBe('NEET-27-B1');
+    expect(createBatchRes.body.branchId).toBe(branchId);
+    expect(createBatchRes.body.courseId).toBeNull();
+    expect(createBatchRes.body.classId).toBeNull();
+    expect(createBatchRes.body.academicYearId).toBeNull();
+
+    const batchId = createBatchRes.body.id as string;
+    const updateBatchRes = await request(app)
+      .put(`/api/academics/batches/${batchId}`)
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'NEET Rankers Morning',
+        timing: '07:30 AM - 10:30 AM',
+        capacity: 60,
+        defaultFee: 48000,
+      });
+
+    expect(updateBatchRes.status).toBe(200);
+    expect(updateBatchRes.body.name).toBe('NEET Rankers Morning');
+    expect(updateBatchRes.body.capacity).toBe(60);
+    expect(updateBatchRes.body.courseId).toBeNull();
+    expect(updateBatchRes.body.classId).toBeNull();
+    expect(updateBatchRes.body.academicYearId).toBeNull();
   });
 });

@@ -108,7 +108,7 @@ export default function BatchDetailScreen() {
     <View style={styles.screen}>
       <ScreenHeader
         title={b.name}
-        subtitle={`${b.code} • ${b.course.name}`}
+        subtitle={`${b.code} • ${b.branch.name}`}
         showBack
         rightSlot={
           hasPermission('canManageBatches') ? (
@@ -137,7 +137,7 @@ export default function BatchDetailScreen() {
         <EditorialCard accent="primary" style={styles.card}>
           <View style={styles.topRow}>
             <StatusBadge label={b.isArchived ? 'ARCHIVED' : 'ACTIVE'} />
-            <Text style={styles.yearText}>{b.academicYear.name} • {b.branch.name}</Text>
+            <Text style={styles.yearText}>{b.branch.name}</Text>
           </View>
 
           <View style={styles.finGrid}>

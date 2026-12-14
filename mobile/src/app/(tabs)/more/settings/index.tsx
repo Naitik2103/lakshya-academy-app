@@ -136,11 +136,6 @@ function SettingsForm({
             status={s?.defaultCurrency || 'INR'}
             tone="primary"
           />
-          <StatusRow
-            label="Active Academic Year"
-            status={data.academicYears.find((y) => y.isCurrent)?.name || '—'}
-            tone="primary"
-          />
         </View>
       </EditorialCard>
 

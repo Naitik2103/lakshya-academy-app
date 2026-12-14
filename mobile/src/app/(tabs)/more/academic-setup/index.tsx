@@ -15,8 +15,6 @@ import {
 import { ApiError, apiRequest } from '@/api/client';
 import {
   BranchFormModal,
-  ClassFormModal,
-  CourseFormModal,
   invalidateAcademicQueries,
 } from '@/components/academics/AcademicSetupModals';
 import { Button } from '@/components/ui/Button';
@@ -26,15 +24,13 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/ui/StateViews
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing } from '@/theme/tokens';
-import type { BatchItem, BranchItem, ClassItem, CourseItem } from '@/types/api';
+import type { BatchItem, BranchItem } from '@/types/api';
 import { formatINR } from '@/utils/format';
 
-type SetupTab = 'branches' | 'courses' | 'classes' | 'batches';
+type SetupTab = 'branches' | 'batches';
 
 const TABS: { key: SetupTab; label: string }[] = [
   { key: 'branches', label: 'Branches' },
-  { key: 'courses', label: 'Courses' },
-  { key: 'classes', label: 'Classes' },
   { key: 'batches', label: 'Batches' },
 ];
 
@@ -50,27 +46,9 @@ export default function AcademicSetupScreen() {
   const [branchModalOpen, setBranchModalOpen] = useState(false);
   const [editingBranch, setEditingBranch] = useState<BranchItem | null>(null);
 
-  const [courseModalOpen, setCourseModalOpen] = useState(false);
-  const [editingCourse, setEditingCourse] = useState<CourseItem | null>(null);
-
-  const [classModalOpen, setClassModalOpen] = useState(false);
-  const [editingClass, setEditingClass] = useState<ClassItem | null>(null);
-
   const branchesQuery = useQuery({
     queryKey: ['branches', 'setup'],
     queryFn: () => apiRequest<BranchItem[]>('/api/branches'),
-    enabled: adminAllowed,
-  });
-
-  const coursesQuery = useQuery({
-    queryKey: ['courses', 'setup'],
-    queryFn: () => apiRequest<CourseItem[]>('/api/academics/courses'),
-    enabled: adminAllowed,
-  });
-
-  const classesQuery = useQuery({
-    queryKey: ['classes', 'setup'],
-    queryFn: () => apiRequest<ClassItem[]>('/api/academics/classes'),
     enabled: adminAllowed,
   });
 
@@ -88,24 +66,6 @@ export default function AcademicSetupScreen() {
     },
   });
 
-  const toggleCourseMutation = useMutation({
-    mutationFn: (id: string) =>
-      apiRequest(`/api/academics/courses/${id}/toggle-status`, { method: 'PATCH' }),
-    onSuccess: () => invalidateAcademicQueries(queryClient),
-    onError: (err) => {
-      Alert.alert('Action Failed', err instanceof ApiError ? err.message : 'Unable to update course status');
-    },
-  });
-
-  const toggleClassMutation = useMutation({
-    mutationFn: (id: string) =>
-      apiRequest(`/api/academics/classes/${id}/toggle-status`, { method: 'PATCH' }),
-    onSuccess: () => invalidateAcademicQueries(queryClient),
-    onError: (err) => {
-      Alert.alert('Action Failed', err instanceof ApiError ? err.message : 'Unable to update class status');
-    },
-  });
-
   const toggleBatchMutation = useMutation({
     mutationFn: (id: string) =>
       apiRequest(`/api/academics/batches/${id}/toggle-status`, { method: 'PATCH' }),
@@ -116,8 +76,6 @@ export default function AcademicSetupScreen() {
   });
 
   const branches = useMemo(() => branchesQuery.data ?? [], [branchesQuery.data]);
-  const courses = useMemo(() => coursesQuery.data ?? [], [coursesQuery.data]);
-  const classes = useMemo(() => classesQuery.data ?? [], [classesQuery.data]);
   const batches = useMemo(() => batchesQuery.data ?? [], [batchesQuery.data]);
 
   const queryTerm = search.trim().toLowerCase();
@@ -135,29 +93,6 @@ export default function AcademicSetupScreen() {
     [branches, queryTerm]
   );
 
-  const filteredCourses = useMemo(
-    () =>
-      !queryTerm
-        ? courses
-        : courses.filter(
-            (c) => c.name.toLowerCase().includes(queryTerm) || c.code.toLowerCase().includes(queryTerm)
-          ),
-    [courses, queryTerm]
-  );
-
-  const filteredClasses = useMemo(
-    () =>
-      !queryTerm
-        ? classes
-        : classes.filter(
-            (cl) =>
-              cl.name.toLowerCase().includes(queryTerm) ||
-              (cl.level || '').toLowerCase().includes(queryTerm) ||
-              (cl.course?.name || '').toLowerCase().includes(queryTerm)
-          ),
-    [classes, queryTerm]
-  );
-
   const filteredBatches = useMemo(
     () =>
       !queryTerm
@@ -166,7 +101,7 @@ export default function AcademicSetupScreen() {
             (b) =>
               b.name.toLowerCase().includes(queryTerm) ||
               b.code.toLowerCase().includes(queryTerm) ||
-              b.course.name.toLowerCase().includes(queryTerm)
+              b.branch.name.toLowerCase().includes(queryTerm)
           ),
     [batches, queryTerm]
   );
@@ -178,7 +113,7 @@ export default function AcademicSetupScreen() {
         <EmptyState
           icon="lock-closed-outline"
           title="Administrator Access Required"
-          description="Only Super Admin or Branch Admin can configure branches, courses, classes, and batches."
+          description="Only Super Admin or Branch Admin can configure branches and batches."
         />
       </View>
     );
@@ -187,36 +122,17 @@ export default function AcademicSetupScreen() {
   const canCreateCurrentTab =
     tab === 'branches'
       ? isSuperAdmin
-      : tab === 'batches'
-      ? hasPermission('canManageBatches')
-      : adminAllowed;
+      : hasPermission('canManageBatches');
 
   const openAddForCurrentTab = () => {
     if (tab === 'branches') {
       setEditingBranch(null);
       setBranchModalOpen(true);
-    } else if (tab === 'courses') {
-      setEditingCourse(null);
-      setCourseModalOpen(true);
-    } else if (tab === 'classes') {
-      if (branches.filter((b) => b.isActive).length === 0 || courses.filter((c) => c.isActive).length === 0) {
-        Alert.alert(
-          'Prerequisites Needed',
-          'Create at least one active Branch and Course before adding a Class / Level.'
-        );
-        return;
-      }
-      setEditingClass(null);
-      setClassModalOpen(true);
     } else {
-      if (
-        branches.filter((b) => b.isActive).length === 0 ||
-        courses.filter((c) => c.isActive).length === 0 ||
-        classes.filter((cl) => cl.isActive).length === 0
-      ) {
+      if (branches.filter((b) => b.isActive).length === 0) {
         Alert.alert(
           'Prerequisites Needed',
-          'Create at least one active Branch, Course, and Class before creating a Batch.'
+          'Create at least one active Branch before creating a Batch.'
         );
         return;
       }
@@ -251,18 +167,10 @@ export default function AcademicSetupScreen() {
   };
 
   const activeQuery =
-    tab === 'branches'
-      ? branchesQuery
-      : tab === 'courses'
-      ? coursesQuery
-      : tab === 'classes'
-      ? classesQuery
-      : batchesQuery;
+    tab === 'branches' ? branchesQuery : batchesQuery;
 
   const activeCounts = {
     branches: branches.filter((b) => b.isActive).length,
-    courses: courses.filter((c) => c.isActive).length,
-    classes: classes.filter((cl) => cl.isActive).length,
     batches: batches.filter((b) => b.isActive && !b.isArchived).length,
   };
 
@@ -270,7 +178,7 @@ export default function AcademicSetupScreen() {
     <View style={styles.screen}>
       <ScreenHeader
         title="Academic Setup"
-        subtitle="Branches, courses, classes & batches"
+        subtitle="Manage Branches → Batches"
         showBack
         rightSlot={
           canCreateCurrentTab ? (
@@ -287,7 +195,7 @@ export default function AcademicSetupScreen() {
       {/* Setup Progression Summary */}
       <View style={styles.progressBar}>
         <Text style={styles.progressText}>
-          Active: {activeCounts.branches} Branches → {activeCounts.courses} Courses → {activeCounts.classes} Classes → {activeCounts.batches} Batches
+          Active: {activeCounts.branches} Branches → {activeCounts.batches} Batches
         </Text>
       </View>
 
@@ -411,143 +319,12 @@ export default function AcademicSetupScreen() {
             )
           ) : null}
 
-          {tab === 'courses' ? (
-            filteredCourses.length === 0 ? (
-              <EmptyState
-                icon="book-outline"
-                title="No courses configured"
-                description="Add courses such as Foundation, Board, or JEE/NEET tracks with default fees."
-                actionLabel="Create Course"
-                onAction={openAddForCurrentTab}
-              />
-            ) : (
-              filteredCourses.map((c) => {
-                const canEditCourse = isSuperAdmin || (user?.branch?.id && c.branchId === user.branch.id);
-                const linkedCount = (c._count?.classes ?? 0) + (c._count?.batches ?? 0) + (c._count?.students ?? 0);
-                return (
-                  <EditorialCard key={c.id} accent={c.isActive ? 'primary' : 'none'} style={styles.card}>
-                    <View style={styles.rowTop}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.code}>{c.code}</Text>
-                        <Text style={styles.title}>{c.name}</Text>
-                        <Text style={styles.sub}>
-                          {c.branch ? c.branch.name : 'All Branches'} • {c.durationMonths} months • Default Fee {formatINR(c.defaultFee)}
-                        </Text>
-                        <Text style={styles.metaLine}>
-                          Classes: {c._count?.classes ?? 0} • Batches: {c._count?.batches ?? 0} • Students: {c._count?.students ?? 0}
-                        </Text>
-                      </View>
-                      <StatusBadge label={c.isActive ? 'ACTIVE' : 'INACTIVE'} />
-                    </View>
-                    {canEditCourse ? (
-                      <View style={styles.actions}>
-                        <Button
-                          title="Edit"
-                          variant="secondary"
-                          compact
-                          onPress={() => {
-                            setEditingCourse(c);
-                            setCourseModalOpen(true);
-                          }}
-                          style={{ flex: 1 }}
-                        />
-                        <Button
-                          title={c.isActive ? 'Deactivate' : 'Activate'}
-                          variant={c.isActive ? 'danger' : 'primary'}
-                          compact
-                          loading={toggleCourseMutation.isPending}
-                          onPress={() =>
-                            confirmToggle({
-                              entityLabel: 'Course',
-                              name: c.name,
-                              isActive: c.isActive,
-                              linkedHint:
-                                linkedCount > 0
-                                  ? `Linked records: ${c._count?.classes ?? 0} classes, ${c._count?.batches ?? 0} batches, ${c._count?.students ?? 0} students.`
-                                  : undefined,
-                              onConfirm: () => toggleCourseMutation.mutate(c.id),
-                            })
-                          }
-                          style={{ flex: 1 }}
-                        />
-                      </View>
-                    ) : null}
-                  </EditorialCard>
-                );
-              })
-            )
-          ) : null}
-
-          {tab === 'classes' ? (
-            filteredClasses.length === 0 ? (
-              <EmptyState
-                icon="school-outline"
-                title="No classes / levels configured"
-                description="Create classes or grade levels (e.g., Std 10, Std 12 Science) linked to a branch and course."
-                actionLabel="Create Class / Level"
-                onAction={openAddForCurrentTab}
-              />
-            ) : (
-              filteredClasses.map((cl) => {
-                const linkedCount = (cl._count?.batches ?? 0) + (cl._count?.students ?? 0);
-                return (
-                  <EditorialCard key={cl.id} accent={cl.isActive ? 'primary' : 'none'} style={styles.card}>
-                    <View style={styles.rowTop}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.title}>{cl.name}</Text>
-                        <Text style={styles.sub}>
-                          {cl.course?.name || 'Course'} • {cl.branch?.name || 'Branch'}
-                          {cl.level ? ` • ${cl.level}` : ''}
-                        </Text>
-                        <Text style={styles.metaLine}>
-                          Batches: {cl._count?.batches ?? 0} • Students: {cl._count?.students ?? 0}
-                        </Text>
-                      </View>
-                      <StatusBadge label={cl.isActive ? 'ACTIVE' : 'INACTIVE'} />
-                    </View>
-                    <View style={styles.actions}>
-                      <Button
-                        title="Edit"
-                        variant="secondary"
-                        compact
-                        onPress={() => {
-                          setEditingClass(cl);
-                          setClassModalOpen(true);
-                        }}
-                        style={{ flex: 1 }}
-                      />
-                      <Button
-                        title={cl.isActive ? 'Deactivate' : 'Activate'}
-                        variant={cl.isActive ? 'danger' : 'primary'}
-                        compact
-                        loading={toggleClassMutation.isPending}
-                        onPress={() =>
-                          confirmToggle({
-                            entityLabel: 'Class / Level',
-                            name: cl.name,
-                            isActive: cl.isActive,
-                            linkedHint:
-                              linkedCount > 0
-                                ? `Linked records: ${cl._count?.batches ?? 0} batches, ${cl._count?.students ?? 0} students.`
-                                : undefined,
-                            onConfirm: () => toggleClassMutation.mutate(cl.id),
-                          })
-                        }
-                        style={{ flex: 1 }}
-                      />
-                    </View>
-                  </EditorialCard>
-                );
-              })
-            )
-          ) : null}
-
           {tab === 'batches' ? (
             filteredBatches.length === 0 ? (
               <EmptyState
                 icon="layers-outline"
                 title="No batches configured"
-                description="Create a batch linked to an active Branch, Course, Class, and Academic Year."
+                description="Create a batch linked directly to an active Branch."
                 actionLabel={hasPermission('canManageBatches') ? 'Create Batch' : undefined}
                 onAction={hasPermission('canManageBatches') ? openAddForCurrentTab : undefined}
               />
@@ -560,13 +337,9 @@ export default function AcademicSetupScreen() {
                     <Pressable onPress={() => router.push(`/(tabs)/batches/${b.id}`)}>
                       <View style={styles.rowTop}>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.code}>
-                            {b.code} • {b.academicYear.name}
-                          </Text>
+                          <Text style={styles.code}>{b.code}</Text>
                           <Text style={styles.title}>{b.name}</Text>
-                          <Text style={styles.sub}>
-                            {b.branch.name} • {b.course.name} • {b.academicClass.name}
-                          </Text>
+                          <Text style={styles.sub}>{b.branch.name}</Text>
                           <Text style={styles.metaLine}>
                             {b.timing} • Students: {studentCount}/{b.capacity} • Fee {formatINR(b.defaultFee)}
                           </Text>
@@ -620,31 +393,6 @@ export default function AcademicSetupScreen() {
           visible
           editing={editingBranch}
           onClose={() => setBranchModalOpen(false)}
-        />
-      ) : null}
-
-      {courseModalOpen ? (
-        <CourseFormModal
-          key={`course-${editingCourse?.id ?? 'new'}`}
-          visible
-          editing={editingCourse}
-          branches={branches}
-          isSuperAdmin={isSuperAdmin}
-          userBranchId={user?.branch?.id || ''}
-          onClose={() => setCourseModalOpen(false)}
-        />
-      ) : null}
-
-      {classModalOpen ? (
-        <ClassFormModal
-          key={`class-${editingClass?.id ?? 'new'}`}
-          visible
-          editing={editingClass}
-          branches={branches}
-          courses={courses}
-          isSuperAdmin={isSuperAdmin}
-          userBranchId={user?.branch?.id || ''}
-          onClose={() => setClassModalOpen(false)}
         />
       ) : null}
     </View>

@@ -100,10 +100,6 @@ export default function ReceiptDetailScreen() {
   );
   const amountPaidNum = Number(receipt.amountPaid);
   const remainingBalance = Number(receipt.remainingBalance);
-  const academicYear =
-    receipt.feePayment?.feeAssignment?.academicYear?.name ||
-    receipt.student?.academicYear?.name ||
-    null;
   const statusInfo = resolveReceiptStatusLabel(receipt);
 
   const handlePrint = async () => {
@@ -124,9 +120,6 @@ export default function ReceiptDetailScreen() {
         : '';
       const batchCell = receipt.batchName
         ? `<tr><td style="padding:6px 0; color:#737D83;">Batch</td><td style="font-weight:700;">${escapeHtml(receipt.batchName)}</td></tr>`
-        : '';
-      const ayCell = academicYear
-        ? `<tr><td style="padding:6px 0; color:#737D83;">Academic Year</td><td style="font-weight:700;">${escapeHtml(academicYear)}</td></tr>`
         : '';
       const rawSigRef =
         typeof FOUNDER_SIGNATURE === 'string'
@@ -213,11 +206,8 @@ export default function ReceiptDetailScreen() {
               <table style="width:100%; font-size:13px; border-collapse:collapse;">
                 ${receipt.student?.rollNumber ? `<tr><td style="padding:6px 0; color:#737D83; width:34%;">Roll Number</td><td style="font-weight:700;">${escapeHtml(receipt.student.rollNumber)}</td></tr>` : ''}
                 ${branchCell}
-                <tr><td style="padding:6px 0; color:#737D83; width:34%;">Class</td><td style="font-weight:700;">${escapeHtml(receipt.className)}</td></tr>
-                <tr><td style="padding:6px 0; color:#737D83;">Course</td><td style="font-weight:700;">${escapeHtml(receipt.courseName)}</td></tr>
                 ${batchCell}
                 ${receipt.student?.studentType ? `<tr><td style="padding:6px 0; color:#737D83;">Student Type</td><td style="font-weight:700;">${escapeHtml(formatStudentType(receipt.student.studentType))}</td></tr>` : ''}
-                ${ayCell}
               </table>
             </div>
             <table style="width:100%; margin-top:18px; border-collapse:collapse; font-size:13px;">
@@ -363,13 +353,10 @@ export default function ReceiptDetailScreen() {
               {receipt.branch?.name ? (
                 <MetaRow label="Branch" value={receipt.branch.name} />
               ) : null}
-              {receipt.className ? <MetaRow label="Class" value={receipt.className} /> : null}
-              {receipt.courseName ? <MetaRow label="Course" value={receipt.courseName} /> : null}
               {receipt.batchName ? <MetaRow label="Batch" value={receipt.batchName} /> : null}
               {receipt.student?.studentType ? (
                 <MetaRow label="Student Type" value={formatStudentType(receipt.student.studentType)} />
               ) : null}
-              {academicYear ? <MetaRow label="Academic Year" value={academicYear} /> : null}
             </View>
           </View>
 

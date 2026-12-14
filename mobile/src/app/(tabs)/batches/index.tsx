@@ -43,7 +43,7 @@ export default function BatchesScreen() {
       (b) =>
         b.name.toLowerCase().includes(q) ||
         b.code.toLowerCase().includes(q) ||
-        b.course.name.toLowerCase().includes(q)
+        b.branch.name.toLowerCase().includes(q)
     );
   }, [batchesQuery.data, search]);
 
@@ -70,7 +70,7 @@ export default function BatchesScreen() {
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Search batch name, code, or course…"
+            placeholder="Search batch name, code, or branch…"
             placeholderTextColor={colors.slateLight}
             style={styles.searchInput}
           />
@@ -109,12 +109,10 @@ export default function BatchesScreen() {
               <EditorialCard accent={item.isArchived ? 'accent' : 'primary'}>
                 <View style={styles.cardHeader}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.code}>
-                      {item.code} • {item.academicYear.name}
-                    </Text>
+                    <Text style={styles.code}>{item.code}</Text>
                     <Text style={styles.name}>{item.name}</Text>
                     <Text style={styles.sub}>
-                      {item.course.name} • {item.timing}
+                      {item.branch.name} • {item.timing}
                     </Text>
                   </View>
                   <StatusBadge label={item.isArchived ? 'ARCHIVED' : 'ACTIVE'} />

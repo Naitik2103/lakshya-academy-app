@@ -65,7 +65,7 @@ export default function ExcelManagementScreen() {
           <EditorialCard accent="primary" style={styles.card}>
             <Text style={typography.h2}>1. Batch-Wise Bulk Student Import</Text>
             <Text style={styles.sub}>
-              Bulk student admissions now use the unified 11-column Excel / CSV workflow inside Batch Details so Branch, Course, Class, Academic Year, and Batch are automatically locked and Roll Numbers are checked per batch.
+              Bulk student admissions use the unified 11-column Excel / CSV workflow inside Batch Details so Branch and Batch are automatically locked and Roll Numbers are checked per batch.
             </Text>
 
             <View style={styles.noticeBox}>
@@ -82,7 +82,7 @@ export default function ExcelManagementScreen() {
                 onSelect={setSelectedImportBatchId}
                 options={activeBatches.map((b) => ({
                   label: `${b.name} (${b.code})`,
-                  subtitle: `${b.branch.name} • ${b.course.name}`,
+                  subtitle: `${b.branch.name} • ${b.timing}`,
                   value: b.id,
                 }))}
                 emptyMessage="No active batches available. Create an active batch first."

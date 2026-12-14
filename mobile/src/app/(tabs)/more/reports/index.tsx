@@ -12,10 +12,8 @@ import { ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type {
-  AcademicYearItem,
   BatchItem,
   BranchItem,
-  ClassItem,
   PaymentItem,
 } from '@/types/api';
 import { downloadAndShareBackendFile } from '@/utils/files';
@@ -156,8 +154,6 @@ export default function ReportsScreen() {
   const [pdfReportType, setPdfReportType] = useState<PdfReportType>('financial');
   const [filtersOpen, setFiltersOpen] = useState(true);
   const [branchId, setBranchId] = useState(lockedBranchId || 'ALL');
-  const [academicYearId, setAcademicYearId] = useState('ALL');
-  const [classId, setClassId] = useState('ALL');
   const [batchId, setBatchId] = useState('ALL');
   const [studentType, setStudentType] = useState<'ALL' | 'HOSTELLER' | 'TRAVELLING'>('ALL');
   const [paymentMethod, setPaymentMethod] = useState<'ALL' | 'CASH' | 'ONLINE'>('ALL');
@@ -170,16 +166,6 @@ export default function ReportsScreen() {
     queryFn: () => apiRequest<BranchItem[]>('/api/branches'),
   });
 
-  const academicYearsQuery = useQuery({
-    queryKey: ['academic-years', 'reports'],
-    queryFn: () => apiRequest<AcademicYearItem[]>('/api/academics/academic-years'),
-  });
-
-  const classesQuery = useQuery({
-    queryKey: ['classes', 'reports'],
-    queryFn: () => apiRequest<ClassItem[]>('/api/academics/classes'),
-  });
-
   const batchesQuery = useQuery({
     queryKey: ['batches', 'reports'],
     queryFn: () => apiRequest<BatchItem[]>('/api/academics/batches'),
@@ -187,33 +173,23 @@ export default function ReportsScreen() {
 
   const effectiveBranchId = lockedBranchId || branchId;
 
-  const filteredClasses = useMemo(() => {
-    const all = classesQuery.data ?? [];
-    if (effectiveBranchId === 'ALL') return all;
-    return all.filter((c) => !c.branchId || c.branchId === effectiveBranchId);
-  }, [classesQuery.data, effectiveBranchId]);
-
   const filteredBatches = useMemo(() => {
     return (batchesQuery.data ?? []).filter((b) => {
       if (effectiveBranchId !== 'ALL' && b.branchId !== effectiveBranchId) return false;
-      if (academicYearId !== 'ALL' && b.academicYearId !== academicYearId) return false;
-      if (classId !== 'ALL' && b.classId !== classId) return false;
       return true;
     });
-  }, [batchesQuery.data, effectiveBranchId, academicYearId, classId]);
+  }, [batchesQuery.data, effectiveBranchId]);
 
   const queryParams = useMemo(
     () => ({
       branchId: effectiveBranchId !== 'ALL' ? effectiveBranchId : undefined,
-      academicYearId: academicYearId !== 'ALL' ? academicYearId : undefined,
-      classId: classId !== 'ALL' ? classId : undefined,
       batchId: batchId !== 'ALL' ? batchId : undefined,
       studentType: studentType !== 'ALL' ? studentType : undefined,
       paymentMethod: paymentMethod !== 'ALL' ? paymentMethod : undefined,
       fromDate: fromDate.trim() || undefined,
       toDate: toDate.trim() || undefined,
     }),
-    [effectiveBranchId, academicYearId, classId, batchId, studentType, paymentMethod, fromDate, toDate]
+    [effectiveBranchId, batchId, studentType, paymentMethod, fromDate, toDate]
   );
 
   const reportQuery = useQuery({
@@ -226,8 +202,6 @@ export default function ReportsScreen() {
 
   const clearFilters = () => {
     setBranchId(lockedBranchId || 'ALL');
-    setAcademicYearId('ALL');
-    setClassId('ALL');
     setBatchId('ALL');
     setStudentType('ALL');
     setPaymentMethod('ALL');
@@ -341,7 +315,6 @@ export default function ReportsScreen() {
                 disabled={Boolean(lockedBranchId)}
                 onSelect={(next) => {
                   setBranchId(next);
-                  setClassId('ALL');
                   setBatchId('ALL');
                 }}
                 options={[
@@ -349,38 +322,6 @@ export default function ReportsScreen() {
                   ...(branchesQuery.data ?? []).map((b) => ({
                     label: `${b.name} (${b.code})`,
                     value: b.id,
-                  })),
-                ]}
-              />
-
-              <OptionPicker
-                label="Academic Year"
-                value={academicYearId}
-                onSelect={(next) => {
-                  setAcademicYearId(next);
-                  setBatchId('ALL');
-                }}
-                options={[
-                  { label: 'All Academic Years', value: 'ALL' },
-                  ...(academicYearsQuery.data ?? []).map((ay) => ({
-                    label: ay.isCurrent ? `${ay.name} (Current)` : ay.name,
-                    value: ay.id,
-                  })),
-                ]}
-              />
-
-              <OptionPicker
-                label="Class / Standard"
-                value={classId}
-                onSelect={(next) => {
-                  setClassId(next);
-                  setBatchId('ALL');
-                }}
-                options={[
-                  { label: 'All Classes / Standards', value: 'ALL' },
-                  ...filteredClasses.map((cl) => ({
-                    label: cl.level ? `${cl.name} (${cl.level})` : cl.name,
-                    value: cl.id,
                   })),
                 ]}
               />
@@ -667,7 +608,7 @@ export default function ReportsScreen() {
                               {b.batchName} ({b.code})
                             </Text>
                             <Text style={styles.rowSub}>
-                              {b.courseName} • {b.studentCount} students
+                              {b.studentCount} student(s)
                             </Text>
                           </View>
                           <View style={styles.rateBadge}>
