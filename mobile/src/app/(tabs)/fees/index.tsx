@@ -59,7 +59,6 @@ export default function FeesScreen() {
     }, [queryClient, user, isStudentOrParent])
   );
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
   const lockedBranchId =
     user && user.roleType !== 'SUPER_ADMIN' && user.branch?.id ? user.branch.id : null;
   const [filters, setFilters] = useState<FeesFilterState>({
@@ -93,9 +92,6 @@ export default function FeesScreen() {
     enabled: !isStudentOrParent && hasPermission('canViewStudents'),
   });
 
-  const effectiveStatusFilter =
-    filters.status !== 'ALL' ? filters.status : statusFilter;
-
   const activeFilterCount = useMemo(
     () => countActiveFeesFilters(filters),
     [filters]
@@ -113,12 +109,12 @@ export default function FeesScreen() {
   );
 
   const assignmentsQuery = useQuery({
-    queryKey: ['fee-assignments', { search, effectiveStatusFilter, sharedFilterParams }],
+    queryKey: ['fee-assignments', { search, status: filters.status, sharedFilterParams }],
     queryFn: () =>
       apiRequest<FeeAssignmentItem[]>('/api/fees/assignments', {
         params: {
           search: search.trim() || undefined,
-          status: effectiveStatusFilter,
+          status: filters.status,
           ...sharedFilterParams,
         },
       }),
@@ -327,7 +323,6 @@ export default function FeesScreen() {
             <Pressable
               onPress={() => {
                 setFilters({ ...EMPTY_FEES_FILTERS, branchId: lockedBranchId || 'ALL' });
-                setStatusFilter('ALL');
               }}
               style={styles.clearAllChip}
             >
@@ -342,36 +337,6 @@ export default function FeesScreen() {
           <StudentFeePortal showBrandingHeader={false} />
         ) : (
         <View style={{ flex: 1 }}>
-          <View>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipsRow}
-            >
-              {['ALL', 'OVERDUE', 'PARTIAL', 'PENDING', 'PAID', 'REFUNDED'].map((st) => {
-                const active = st === effectiveStatusFilter;
-                return (
-                  <Pressable
-                    key={st}
-                    onPress={() => {
-                      setStatusFilter(st);
-                      setFilters((prev) => ({
-                        ...prev,
-                        status:
-                          st === 'PAID' || st === 'PARTIAL' || st === 'PENDING' || st === 'OVERDUE'
-                            ? st
-                            : 'ALL',
-                      }));
-                    }}
-                    style={[styles.chip, active && styles.chipActive]}
-                  >
-                    <Text style={[styles.chipText, active && styles.chipTextActive]}>{st}</Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
-
           {!hasPermission('canCollectFees') ? (
             <EmptyState
               icon="lock-closed-outline"
@@ -643,12 +608,10 @@ export default function FeesScreen() {
         value={filters}
         onApply={(next) => {
           setFilters(next);
-          setStatusFilter(next.status);
           setFilterModalOpen(false);
         }}
         onClear={() => {
           setFilters({ ...EMPTY_FEES_FILTERS, branchId: lockedBranchId || 'ALL' });
-          setStatusFilter('ALL');
           setFilterModalOpen(false);
         }}
         branches={branchesQuery.data ?? []}
@@ -737,18 +700,6 @@ const styles = StyleSheet.create({
     borderColor: colors.overdueBorder,
   },
   clearAllText: { fontSize: 11.5, fontWeight: '700', color: colors.overdue },
-  chipsRow: { paddingHorizontal: spacing.base, paddingVertical: 10, gap: 8 },
-  chip: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: radius.sm,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  chipText: { fontSize: 11.5, fontWeight: '600', color: colors.slate },
-  chipTextActive: { color: colors.white },
   list: { padding: spacing.base, gap: 10, flexGrow: 1 },
   itemCard: { padding: 14 },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
