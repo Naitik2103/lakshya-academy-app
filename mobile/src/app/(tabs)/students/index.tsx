@@ -131,7 +131,7 @@ export default function StudentsListScreen() {
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Search by name, LA-2026 ID, or mobile…"
+            placeholder="Search name, Roll No, ID, or mobile…"
             placeholderTextColor={colors.slateLight}
             style={styles.searchInput}
           />
@@ -251,6 +251,7 @@ export default function StudentsListScreen() {
                 <View style={styles.cardTop}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.code}>
+                      {item.rollNumber ? `Roll ${item.rollNumber} • ` : ''}
                       {item.studentCode} • {formatStudentType(item.studentType)}
                     </Text>
                     <Text style={styles.name}>{item.fullName}</Text>
@@ -264,13 +265,18 @@ export default function StudentsListScreen() {
                 <View style={styles.cardDivider} />
 
                 <View style={styles.cardStats}>
-                  <View>
+                  <View style={{ flex: 1 }}>
                     <Text style={styles.statLabel}>Mobile</Text>
-                    <Text style={styles.statVal}>{item.mobile}</Text>
+                    <Text style={styles.statVal}>
+                      {item.mobile}
+                      {item.alternateMobile ? ` / ${item.alternateMobile}` : ''}
+                    </Text>
                   </View>
-                  <View>
-                    <Text style={styles.statLabel}>Admitted</Text>
-                    <Text style={styles.statVal}>{formatDate(item.admissionDate)}</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.statLabel}>DOB / Gender</Text>
+                    <Text style={styles.statVal}>
+                      {item.dob ? formatDate(item.dob) : '—'} • {item.gender}
+                    </Text>
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
                     <Text style={styles.statLabel}>Remaining Due</Text>

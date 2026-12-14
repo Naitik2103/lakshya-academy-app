@@ -46,7 +46,10 @@ export default function StudentProfileScreen() {
     firstName: '',
     lastName: '',
     fatherName: '',
-    motherName: '',
+    rollNumber: '',
+    dob: '',
+    gender: 'MALE',
+    address: '',
     mobile: '',
     alternateMobile: '',
     studentType: null,
@@ -55,7 +58,10 @@ export default function StudentProfileScreen() {
   const [editFirstName, setEditFirstName] = useState('');
   const [editLastName, setEditLastName] = useState('');
   const [editFatherName, setEditFatherName] = useState('');
-  const [editMotherName, setEditMotherName] = useState('');
+  const [editRollNumber, setEditRollNumber] = useState('');
+  const [editDob, setEditDob] = useState('');
+  const [editGender, setEditGender] = useState<'MALE' | 'FEMALE' | 'OTHER'>('MALE');
+  const [editAddress, setEditAddress] = useState('');
   const [editMobile, setEditMobile] = useState('');
   const [editAlternateMobile, setEditAlternateMobile] = useState('');
   const [editStudentType, setEditStudentType] = useState<StudentType | null>(null);
@@ -81,7 +87,10 @@ export default function StudentProfileScreen() {
       firstName: editFirstName,
       lastName: editLastName,
       fatherName: editFatherName,
-      motherName: editMotherName,
+      rollNumber: editRollNumber,
+      dob: editDob,
+      gender: editGender,
+      address: editAddress,
       mobile: editMobile,
       alternateMobile: editAlternateMobile,
       studentType: editStudentType,
@@ -197,18 +206,21 @@ export default function StudentProfileScreen() {
     <View style={styles.screen}>
       <ScreenHeader
         title={s.fullName}
-        subtitle={`${s.studentCode} • ${s.batch.name}`}
+        subtitle={`${s.rollNumber ? `Roll ${s.rollNumber} • ` : ''}${s.studentCode} • ${s.batch.name}`}
         showBack
         rightSlot={
           hasPermission('canEditStudents') ? (
             <Pressable
               onPress={() => {
-                const { firstName, lastName } = splitStudentFullName(s.fullName);
+                const split = splitStudentFullName(s.fullName);
                 const snapshot: EditStudentFormState = {
-                  firstName,
-                  lastName,
+                  firstName: s.firstName || split.firstName,
+                  lastName: s.surname || split.lastName,
                   fatherName: s.fatherName || s.parents[0]?.parent.fullName || '',
-                  motherName: s.motherName || '',
+                  rollNumber: s.rollNumber || '',
+                  dob: s.dob ? String(s.dob).slice(0, 10) : '',
+                  gender: s.gender || 'MALE',
+                  address: s.address || '',
                   mobile: s.mobile || '',
                   alternateMobile: s.alternateMobile || '',
                   studentType: s.studentType ?? null,
@@ -218,7 +230,10 @@ export default function StudentProfileScreen() {
                 setEditFirstName(snapshot.firstName);
                 setEditLastName(snapshot.lastName);
                 setEditFatherName(snapshot.fatherName);
-                setEditMotherName(snapshot.motherName);
+                setEditRollNumber(snapshot.rollNumber ?? '');
+                setEditDob(snapshot.dob ?? '');
+                setEditGender(snapshot.gender ?? 'MALE');
+                setEditAddress(snapshot.address ?? '');
                 setEditMobile(snapshot.mobile);
                 setEditAlternateMobile(snapshot.alternateMobile);
                 setEditStudentType(snapshot.studentType ?? null);
@@ -329,13 +344,20 @@ export default function StudentProfileScreen() {
         {/* Personal & Academic Info */}
         <EditorialCard style={styles.card}>
           <Text style={styles.sectionTitle}>Student & Guardian Details</Text>
+          <InfoRow label="Student ID" value={s.studentCode} />
+          <InfoRow label="Roll Number" value={s.rollNumber || 'Not Assigned'} />
+          <InfoRow label="Full Display Name" value={s.fullName} />
+          {s.firstName ? <InfoRow label="Student Name" value={s.firstName} /> : null}
+          <InfoRow label="Father's Name" value={s.fatherName || s.parents[0]?.parent.fullName || '—'} />
+          {s.surname ? <InfoRow label="Surname" value={s.surname} /> : null}
+          {s.motherName ? <InfoRow label="Mother's Name" value={s.motherName} /> : null}
           <InfoRow label="Course" value={s.course.name} />
           <InfoRow label="Batch / Class" value={`${s.batch.name} (${s.academicClass.name})`} />
           <InfoRow label="Student Type" value={formatStudentType(s.studentType)} />
-          <InfoRow label="Father's Name" value={s.fatherName || s.parents[0]?.parent.fullName || '—'} />
-          {s.motherName ? <InfoRow label="Mother's Name" value={s.motherName} /> : null}
-          <InfoRow label="Mobile" value={s.mobile} />
-          {s.alternateMobile ? <InfoRow label="Alternate Mobile" value={s.alternateMobile} /> : null}
+          <InfoRow label="Date of Birth" value={s.dob ? formatDate(s.dob) : '—'} />
+          <InfoRow label="Gender" value={s.gender || '—'} />
+          <InfoRow label="Mobile Number" value={s.mobile} />
+          <InfoRow label="Alternate Mobile" value={s.alternateMobile || '—'} />
           <InfoRow label="Email" value={s.email || '—'} />
           <InfoRow label="Admission Date" value={formatDate(s.admissionDate)} />
           <InfoRow label="Address" value={s.address || '—'} />
@@ -533,7 +555,7 @@ export default function StudentProfileScreen() {
             ) : null}
             <ScrollView style={{ marginTop: 12 }} keyboardShouldPersistTaps="handled">
               <FormField
-                label="First Name"
+                label="Student Name"
                 required
                 keyboardType="default"
                 autoCapitalize="words"
@@ -543,20 +565,6 @@ export default function StudentProfileScreen() {
                 error={
                   editSubmitted || editTouched.firstName
                     ? (editValidationErrors.firstName ?? undefined)
-                    : undefined
-                }
-              />
-              <FormField
-                label="Last Name"
-                required
-                keyboardType="default"
-                autoCapitalize="words"
-                value={editLastName}
-                onChangeText={setEditLastName}
-                onBlur={() => setEditTouched((prev) => ({ ...prev, lastName: true }))}
-                error={
-                  editSubmitted || editTouched.lastName
-                    ? (editValidationErrors.lastName ?? undefined)
                     : undefined
                 }
               />
@@ -575,15 +583,30 @@ export default function StudentProfileScreen() {
                 }
               />
               <FormField
-                label="Mother's Name (Optional)"
+                label="Surname"
+                required
                 keyboardType="default"
                 autoCapitalize="words"
-                value={editMotherName}
-                onChangeText={setEditMotherName}
-                onBlur={() => setEditTouched((prev) => ({ ...prev, motherName: true }))}
+                value={editLastName}
+                onChangeText={setEditLastName}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, lastName: true }))}
                 error={
-                  editSubmitted || editTouched.motherName
-                    ? (editValidationErrors.motherName ?? undefined)
+                  editSubmitted || editTouched.lastName
+                    ? (editValidationErrors.lastName ?? undefined)
+                    : undefined
+                }
+              />
+              <FormField
+                label="Roll Number"
+                keyboardType="default"
+                autoCapitalize="characters"
+                placeholder="e.g. 01 or A-12"
+                value={editRollNumber}
+                onChangeText={setEditRollNumber}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, rollNumber: true }))}
+                error={
+                  editSubmitted || editTouched.rollNumber
+                    ? (editValidationErrors.rollNumber ?? undefined)
                     : undefined
                 }
               />
@@ -611,6 +634,40 @@ export default function StudentProfileScreen() {
                 error={
                   editSubmitted || editTouched.alternateMobile
                     ? (editValidationErrors.alternateMobile ?? undefined)
+                    : undefined
+                }
+              />
+              <FormField
+                label="Date of Birth (YYYY-MM-DD)"
+                placeholder="2009-05-14"
+                value={editDob}
+                onChangeText={setEditDob}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, dob: true }))}
+                error={
+                  editSubmitted || editTouched.dob
+                    ? (editValidationErrors.dob ?? undefined)
+                    : undefined
+                }
+              />
+              <OptionPicker
+                label="Gender"
+                value={editGender}
+                onSelect={(v) => setEditGender(v as 'MALE' | 'FEMALE' | 'OTHER')}
+                options={[
+                  { label: 'Male', value: 'MALE' },
+                  { label: 'Female', value: 'FEMALE' },
+                  { label: 'Other', value: 'OTHER' },
+                ]}
+              />
+              <FormField
+                label="Address"
+                multiline
+                value={editAddress}
+                onChangeText={setEditAddress}
+                onBlur={() => setEditTouched((prev) => ({ ...prev, address: true }))}
+                error={
+                  editSubmitted || editTouched.address
+                    ? (editValidationErrors.address ?? undefined)
                     : undefined
                 }
               />

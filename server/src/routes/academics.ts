@@ -525,7 +525,7 @@ router.get('/batches/:id', authenticate, async (req, res) => {
         },
       },
       students: {
-        orderBy: { fullName: 'asc' },
+        orderBy: [{ rollNumber: 'asc' }, { fullName: 'asc' }],
         include: {
           feeAssignments: {
             select: {
@@ -577,8 +577,17 @@ router.get('/batches/:id', authenticate, async (req, res) => {
     return {
       id: s.id,
       studentCode: s.studentCode,
+      rollNumber: s.rollNumber,
+      firstName: s.firstName,
+      fatherName: s.fatherName,
+      surname: s.surname,
       fullName: s.fullName,
       mobile: s.mobile,
+      alternateMobile: s.alternateMobile,
+      dob: s.dob,
+      gender: s.gender,
+      address: s.address,
+      studentType: s.studentType,
       status: s.status,
       isActive: s.isActive,
       admissionDate: s.admissionDate,

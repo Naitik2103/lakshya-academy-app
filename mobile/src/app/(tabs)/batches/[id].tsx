@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { router, useLocalSearchParams } from 'expo-router';
+import { type Href, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ApiError, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
@@ -11,15 +11,17 @@ import { ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, spacing, typography } from '@/theme/tokens';
-import type { BatchItem, FeeStatus } from '@/types/api';
-import { formatDate, formatINR } from '@/utils/format';
+import type { BatchItem, FeeStatus, StudentType } from '@/types/api';
+import { formatDate, formatINR, formatStudentType } from '@/utils/format';
 
 interface BatchDetailResponse extends BatchItem {
   students: {
     id: string;
     studentCode: string;
+    rollNumber?: string | null;
     fullName: string;
     mobile: string;
+    studentType?: StudentType | null;
     status: string;
     feeSummary: {
       totalPayable: number;
@@ -40,6 +42,14 @@ export default function BatchDetailScreen() {
     queryFn: () => apiRequest<BatchDetailResponse>(`/api/academics/batches/${id}`),
     enabled: Boolean(id),
   });
+
+  useFocusEffect(
+    useCallback(() => {
+      if (id) {
+        void queryClient.invalidateQueries({ queryKey: ['batch', id] });
+      }
+    }, [id, queryClient])
+  );
 
   const archiveMutation = useMutation({
     mutationFn: () =>
@@ -161,16 +171,29 @@ export default function BatchDetailScreen() {
             ) : null}
           </View>
 
-          {hasPermission('canManageBatches') ? (
-            <Button
-              title={b.isArchived ? 'Restore Batch' : 'Archive Batch Safely'}
-              variant="secondary"
-              compact
-              loading={archiveMutation.isPending}
-              onPress={confirmArchive}
-              style={{ marginTop: 12 }}
-            />
-          ) : null}
+          <View style={styles.actionsStack}>
+            {hasPermission('canImportExcel') && !b.isArchived ? (
+              <Button
+                title="Import Students from Excel / CSV"
+                icon={<Ionicons name="cloud-upload-outline" size={18} color={colors.white} />}
+                onPress={() =>
+                  router.push({
+                    pathname: '/(tabs)/batches/import',
+                    params: { batchId: b.id },
+                  } as unknown as Href)
+                }
+              />
+            ) : null}
+            {hasPermission('canManageBatches') ? (
+              <Button
+                title={b.isArchived ? 'Restore Batch' : 'Archive Batch Safely'}
+                variant="secondary"
+                compact
+                loading={archiveMutation.isPending}
+                onPress={confirmArchive}
+              />
+            ) : null}
+          </View>
         </EditorialCard>
 
         {/* Assigned Staff */}
@@ -201,6 +224,10 @@ export default function BatchDetailScreen() {
                 style={styles.row}
               >
                 <View style={{ flex: 1 }}>
+                  <Text style={styles.rollCode}>
+                    {st.rollNumber ? `Roll No: ${st.rollNumber} • ` : ''}
+                    {formatStudentType(st.studentType)}
+                  </Text>
                   <Text style={styles.rowTitle}>{st.fullName}</Text>
                   <Text style={styles.rowSub}>
                     {st.studentCode} • {st.mobile}
@@ -249,6 +276,7 @@ const styles = StyleSheet.create({
   finVal: { fontSize: 15.5, fontWeight: '700', color: colors.ink, marginTop: 2 },
   infoList: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.surfaceAlt, gap: 4 },
   infoLine: { fontSize: 12.5, color: colors.slate },
+  actionsStack: { marginTop: 14, gap: 10 },
   sectionTitle: { fontSize: 15, fontWeight: '700', color: colors.primary, marginBottom: 8 },
   muted: { fontSize: 13, color: colors.slateMuted },
   row: {
@@ -260,6 +288,7 @@ const styles = StyleSheet.create({
     borderTopColor: colors.surfaceAlt,
     gap: 10,
   },
+  rollCode: { fontSize: 11.5, fontWeight: '700', color: colors.accentDark, marginBottom: 2 },
   rowTitle: { fontSize: 14, fontWeight: '600', color: colors.ink },
   rowSub: { fontSize: 12, color: colors.slateMuted, marginTop: 2 },
   dueAmt: { fontSize: 13.5, fontWeight: '700' },

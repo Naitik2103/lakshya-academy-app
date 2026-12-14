@@ -187,9 +187,12 @@ vi.mock('../config/prisma.js', () => {
         const student = {
           id: `student_${state.students.length + 1}`,
           studentCode: String(data.studentCode),
+          rollNumber: (data.rollNumber as string | null) ?? null,
           userId: (data.userId as string | null) ?? null,
+          firstName: (data.firstName as string | null) ?? null,
           fullName: String(data.fullName),
           fatherName: (data.fatherName as string | null) ?? null,
+          surname: (data.surname as string | null) ?? null,
           motherName: (data.motherName as string | null) ?? null,
           mobile: String(data.mobile),
           alternateMobile: (data.alternateMobile as string | null) ?? null,
@@ -392,6 +395,9 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
       lastName: 'Patel',
       fatherName: 'Ramesh Patel',
       motherName: 'Geeta Patel',
+      rollNumber: '01',
+      dob: '2009-05-14',
+      gender: 'MALE',
       mobile: '9876543210',
       address: 'Main Road Unai',
       branchId: 'branch_1',
@@ -439,6 +445,9 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
         lastName: '  Patel  ',
         fatherName: '  Kiran Patel  ',
         motherName: '  Rekha Patel  ',
+        rollNumber: 'a-01',
+        dob: '2009-05-14',
+        gender: 'MALE',
         mobile: '9876543210',
         address: 'Station Road, Unai',
         branchId: 'branch_1',
@@ -451,6 +460,7 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
 
     expect(createRes.status).toBe(201);
     expect(createRes.body.fullName).toBe('Mahesh Patel');
+    expect(createRes.body.rollNumber).toBe('A-01');
     expect(createRes.body.fatherName).toBe('Kiran Patel');
     expect(createRes.body.motherName).toBe('Rekha Patel');
     expect(createRes.body.mobile).toBe('9876543210');
@@ -498,19 +508,16 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
         "Father's Name": 'Suresh Patel',
         "Mother's Name": 'Kavita Patel',
         Mobile: '9876543210',
-        'Total Fees': 25000,
       },
       {
         'Full Name': 'Raju123',
         "Father's Name": 'Suresh@1',
         Mobile: '+919876543210',
-        'Total Fees': 25000,
       },
       {
         'Full Name': 'Ramesh Patel',
         "Father's Name": 'Mohan Patel',
         Mobile: '98765 43210',
-        'Total Fees': 25000,
       },
     ]);
     XLSX.utils.book_append_sheet(wb, ws, 'Students');
@@ -538,7 +545,6 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
             fullName: 'Mahesh#Patel',
             fatherName: 'Suresh',
             mobile: '98765 43210',
-            totalCourseFees: 25000,
           },
         ],
       });
@@ -695,9 +701,24 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
     expect(scen10.hasErrors).toBe(false);
     expect(scen10.payload).toEqual({
       firstName: 'Kiran',
-      lastName: 'Desai Patel',
+      surname: 'Desai Patel',
       fullName: 'Kiran Desai Patel',
     });
+
+    // 11. Legacy single-word "Raju" -> change only firstName -> omits empty surname and PUT succeeds
+    const scen11 = evaluateEditStudentForm({ ...rajuInit, firstName: 'Rajesh' }, rajuInit);
+    expect(scen11.hasErrors).toBe(false);
+    expect(scen11.payload).toEqual({
+      firstName: 'Rajesh',
+      fullName: 'Rajesh',
+    });
+    expect('surname' in scen11.payload).toBe(false);
+    const res11 = await request(app)
+      .put(`/api/students/${raju.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send(scen11.payload);
+    expect(res11.status).toBe(200);
+    expect(res11.body.fullName).toBe('Rajesh');
     const res10 = await request(app)
       .put(`/api/students/${mahesh.id}`)
       .set('Authorization', `Bearer ${adminToken}`)

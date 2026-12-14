@@ -63,3 +63,37 @@ export async function downloadAndShareBackendFile(params: {
 
   return localUri;
 }
+
+export async function saveTextAndShareFile(params: {
+  content: string;
+  filename: string;
+  mimeType: string;
+  dialogTitle?: string;
+}): Promise<string> {
+  if (Platform.OS === 'web') {
+    const blob = new Blob([params.content], { type: params.mimeType });
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = params.filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    return params.filename;
+  }
+
+  const destFile = new File(Paths.cache, params.filename);
+  if (!destFile.exists) {
+    destFile.create({ intermediates: true, overwrite: true });
+  }
+  await destFile.write(params.content);
+  const canShare = await Sharing.isAvailableAsync();
+  if (canShare) {
+    await Sharing.shareAsync(destFile.uri, {
+      mimeType: params.mimeType,
+      dialogTitle: params.dialogTitle ?? params.filename,
+    });
+  }
+  return destFile.uri;
+}

@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import type { NextFunction, Request, Response } from 'express';
 import {
   FeeFrequency,
   FeeType,
@@ -6,6 +7,7 @@ import {
   NotificationType,
   PaymentMethod,
   PaymentRecordStatus,
+  Prisma,
   RoleType,
   StudentStatus,
   StudentType,
@@ -32,16 +34,36 @@ import {
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import { buildStudentProfilePdfBuffer } from '../services/reportPdf.js';
 import { nextReceiptNumber, nextStudentCode } from '../services/sequenceService.js';
+import {
+  type BatchImportPreviewRow,
+  buildBatchImportTemplateFile,
+  buildValidationErrorReportCsv,
+  commitBatchStudentImport,
+  findDisallowedFinancialHeaders,
+  type LockedBatchContext,
+  previewBatchStudentImport,
+  SpreadsheetValidationError,
+} from '../services/studentImportService.js';
 import { createRouter } from '../utils/createRouter.js';
-import { manualPaymentMethodSchema, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
+import {
+  formatStudentTypeLabel,
+  manualPaymentMethodSchema,
+  normalizeStudentTypeFilter,
+} from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
 import { generateTemporaryPassword } from '../utils/password.js';
 import {
+  normalizeRollNumber,
   resolveStudentFullName,
   validateOptionalMobile,
   validateOptionalName,
+  validateOptionalRollNumber,
+  validateRequiredAddress,
+  validateRequiredAdmissionDate,
+  validateRequiredDob,
   validateRequiredMobile,
   validateRequiredName,
+  validateRequiredRollNumber,
 } from '../utils/studentValidation.js';
 
 const router = createRouter();
@@ -52,7 +74,11 @@ const upload = multer({
     const allowed = [
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'application/vnd.ms-excel',
+      'application/msexcel',
+      'application/x-msexcel',
       'text/csv',
+      'application/csv',
+      'text/plain',
       'application/octet-stream',
     ];
     const extOk = /\.(xlsx|xls|csv)$/i.test(file.originalname);
@@ -64,20 +90,63 @@ const upload = multer({
   },
 });
 
+function handleSpreadsheetUpload(req: Request, res: Response, next: NextFunction) {
+  upload.single('file')(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      res.status(400).json({ error: 'Uploaded file exceeds the 10 MB size limit.' });
+      return;
+    }
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Invalid spreadsheet upload.',
+    });
+  });
+}
+
+async function resolveLockedBatchForImport(req: Request, batchId: string): Promise<LockedBatchContext | null> {
+  const batch = await prisma.batch.findUnique({
+    where: { id: batchId },
+    include: {
+      branch: { select: { id: true, code: true, name: true } },
+      course: { select: { id: true, code: true, name: true, defaultFee: true } },
+      academicClass: { select: { id: true, name: true, level: true } },
+      academicYear: { select: { id: true, name: true } },
+    },
+  });
+  if (!batch) {
+    return null;
+  }
+  if (
+    req.user!.roleType !== RoleType.SUPER_ADMIN &&
+    req.user!.branchId &&
+    batch.branchId !== req.user!.branchId
+  ) {
+    throw new SpreadsheetValidationError('Access denied to import students into this batch.', 403);
+  }
+  return batch;
+}
+
 const createStudentSchema = z
   .object({
     firstName: z.string().optional(),
+    surname: z.string().optional(),
     lastName: z.string().optional(),
     fullName: z.string().optional(),
     fatherName: z.string().optional(),
     motherName: z.string().optional().nullable(),
-    dob: z.string().optional().nullable(),
-    gender: z.nativeEnum(Gender).default(Gender.OTHER),
+    rollNumber: z.string({ required_error: 'Roll Number is required' }),
+    dob: z.string({ required_error: 'Date of Birth (DOB) is required' }),
+    gender: z.nativeEnum(Gender, {
+      errorMap: () => ({ message: 'Gender is required (MALE, FEMALE, or OTHER)' }),
+    }),
     mobile: z.string({ required_error: 'Mobile number is required' }),
     alternateMobile: z.string().optional().nullable(),
     email: z.string().email().optional().or(z.literal('')),
     avatarUrl: z.string().optional().nullable(),
-    address: z.string().optional(),
+    address: z.string({ required_error: 'Address is required' }),
     branchId: z.string().min(1),
     courseId: z.string().min(1),
     classId: z.string().min(1),
@@ -106,27 +175,38 @@ const createStudentSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
-    const hasSplitNames = data.firstName !== undefined || data.lastName !== undefined;
-    if (hasSplitNames) {
-      const fnErr = validateRequiredName(data.firstName, 'First name');
-      if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
-      const lnErr = validateRequiredName(data.lastName, 'Last name');
-      if (lnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lastName'], message: lnErr });
-    }
-    if (!hasSplitNames || data.fullName !== undefined) {
-      const fullErr = validateRequiredName(data.fullName, 'Full name');
-      if (fullErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fullName'], message: fullErr });
-    }
+    const surnameVal = data.surname ?? data.lastName;
+    const surnamePath = data.surname === undefined && data.lastName !== undefined ? 'lastName' : 'surname';
+    const fnErr = validateRequiredName(data.firstName, 'Student Name');
+    if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
+    const snErr = validateRequiredName(surnameVal, 'Surname');
+    if (snErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [surnamePath], message: snErr });
 
     if (data.fatherName !== undefined) {
-      const fatherErr = validateRequiredName(data.fatherName, "Father's name");
+      const fatherErr = validateRequiredName(data.fatherName, "Father's Name");
       if (fatherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: fatherErr });
     } else if (!data.parentName?.trim()) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: "Father's name is required" });
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: "Father's Name is required" });
     }
 
     const motherErr = validateOptionalName(data.motherName, "Mother's name");
     if (motherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['motherName'], message: motherErr });
+
+    const rollErr = validateRequiredRollNumber(data.rollNumber, 'Roll Number');
+    if (rollErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rollNumber'], message: rollErr });
+
+    const dobRes = validateRequiredDob(data.dob);
+    if (dobRes.error) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['dob'], message: dobRes.error });
+
+    if (data.admissionDate !== undefined) {
+      const admRes = validateRequiredAdmissionDate(data.admissionDate);
+      if (admRes.error) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['admissionDate'], message: admRes.error });
+      }
+    }
+
+    const addrErr = validateRequiredAddress(data.address, 'Address');
+    if (addrErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['address'], message: addrErr });
 
     const mobileErr = validateRequiredMobile(data.mobile, 'Mobile number');
     if (mobileErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mobile'], message: mobileErr });
@@ -140,10 +220,12 @@ const createStudentSchema = z
 const updateStudentSchema = z
   .object({
     firstName: z.string().optional(),
-    lastName: z.string().optional(),
+    surname: z.string().optional().nullable(),
+    lastName: z.string().optional().nullable(),
     fullName: z.string().optional(),
     fatherName: z.string().optional(),
     motherName: z.string().optional().nullable(),
+    rollNumber: z.string().optional().nullable(),
     dob: z.string().optional().nullable(),
     gender: z.nativeEnum(Gender).optional(),
     mobile: z.string().optional(),
@@ -158,24 +240,38 @@ const updateStudentSchema = z
     isActive: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
-    const hasSplitNames = data.firstName !== undefined || data.lastName !== undefined;
-    if (hasSplitNames) {
-      const fnErr = validateRequiredName(data.firstName, 'First name');
+    const surnameVal = data.surname ?? data.lastName;
+    if (data.firstName !== undefined) {
+      const fnErr = validateRequiredName(data.firstName, 'Student Name');
       if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
-      const lnErr = validateRequiredName(data.lastName, 'Last name');
-      if (lnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lastName'], message: lnErr });
+    }
+    if (surnameVal !== undefined && surnameVal !== null && surnameVal.trim() !== '') {
+      const snErr = validateRequiredName(surnameVal, 'Surname');
+      if (snErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['surname'], message: snErr });
     }
     if (data.fullName !== undefined) {
       const fullErr = validateRequiredName(data.fullName, 'Full name');
       if (fullErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fullName'], message: fullErr });
     }
     if (data.fatherName !== undefined) {
-      const fatherErr = validateRequiredName(data.fatherName, "Father's name");
+      const fatherErr = validateRequiredName(data.fatherName, "Father's Name");
       if (fatherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: fatherErr });
     }
     if (data.motherName !== undefined) {
       const motherErr = validateOptionalName(data.motherName, "Mother's name");
       if (motherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['motherName'], message: motherErr });
+    }
+    if (data.rollNumber !== undefined && data.rollNumber !== null) {
+      const rollErr = validateOptionalRollNumber(data.rollNumber, 'Roll Number');
+      if (rollErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rollNumber'], message: rollErr });
+    }
+    if (data.dob !== undefined && data.dob !== null && data.dob !== '') {
+      const dobRes = validateRequiredDob(data.dob);
+      if (dobRes.error) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['dob'], message: dobRes.error });
+    }
+    if (data.address !== undefined && data.address !== null) {
+      const addrErr = validateRequiredAddress(data.address, 'Address');
+      if (addrErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['address'], message: addrErr });
     }
     if (data.mobile !== undefined) {
       const mobileErr = validateRequiredMobile(data.mobile, 'Mobile number');
@@ -187,9 +283,36 @@ const updateStudentSchema = z
     }
   });
 
+const batchCommitSchema = z.object({
+  importIdempotencyKey: z.string().min(4).max(120).optional(),
+  rows: z
+    .array(
+      z.object({
+        rowNumber: z.number().int().positive(),
+        firstName: z.string().min(1),
+        fatherName: z.string().min(1),
+        surname: z.string().min(1),
+        rollNumber: z.string().min(1),
+        mobile: z.string().min(10),
+        alternateMobile: z.string().optional(),
+        dob: z.string().min(1),
+        gender: z.nativeEnum(Gender),
+        address: z.string().min(1),
+        studentType: z.nativeEnum(StudentType),
+        email: z.string().optional(),
+        branchName: z.string().optional(),
+        courseName: z.string().optional(),
+        className: z.string().optional(),
+        batchName: z.string().optional(),
+      })
+    )
+    .min(1),
+});
+
 const commitImportSchema = z.object({
   overwriteExisting: z.boolean().default(false),
   branchId: z.string().optional(),
+  batchId: z.string().optional(),
   rows: z
     .array(
       z
@@ -197,10 +320,14 @@ const commitImportSchema = z.object({
           rowNumber: z.number().int(),
           studentCode: z.string().optional(),
           firstName: z.string().optional(),
-          lastName: z.string().optional(),
+          surname: z.string().optional().nullable(),
+          lastName: z.string().optional().nullable(),
           fullName: z.string().optional(),
           fatherName: z.string().optional(),
           motherName: z.string().optional(),
+          rollNumber: z.string().optional(),
+          dob: z.string().optional(),
+          studentType: z.nativeEnum(StudentType).optional(),
           mobile: z.string({ required_error: 'Mobile number is required' }),
           alternateMobile: z.string().optional(),
           email: z.string().optional(),
@@ -208,17 +335,20 @@ const commitImportSchema = z.object({
           address: z.string().optional(),
           courseCodeOrName: z.string().optional(),
           batchCodeOrName: z.string().optional(),
-          totalCourseFees: z.coerce.number().min(0),
-          discount: z.coerce.number().min(0).default(0),
           status: z.nativeEnum(StudentStatus).default(StudentStatus.ACTIVE),
         })
         .superRefine((row, ctx) => {
-          const hasSplitNames = row.firstName !== undefined || row.lastName !== undefined;
+          const surnameVal = row.surname ?? row.lastName;
+          const hasSplitNames = row.firstName !== undefined || (surnameVal !== undefined && surnameVal !== null && surnameVal.trim() !== '');
           if (hasSplitNames) {
-            const fnErr = validateRequiredName(row.firstName, 'First name');
-            if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
-            const lnErr = validateRequiredName(row.lastName, 'Last name');
-            if (lnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lastName'], message: lnErr });
+            if (row.firstName !== undefined) {
+              const fnErr = validateRequiredName(row.firstName, 'Student Name');
+              if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
+            }
+            if (surnameVal !== undefined && surnameVal !== null && surnameVal.trim() !== '') {
+              const snErr = validateRequiredName(surnameVal, 'Surname');
+              if (snErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['surname'], message: snErr });
+            }
           }
           if (!hasSplitNames || row.fullName !== undefined) {
             const fullErr = validateRequiredName(row.fullName, 'Full name');
@@ -228,6 +358,10 @@ const commitImportSchema = z.object({
           if (fatherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: fatherErr });
           const motherErr = validateOptionalName(row.motherName, "Mother's name");
           if (motherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['motherName'], message: motherErr });
+          if (row.rollNumber !== undefined) {
+            const rnErr = validateOptionalRollNumber(row.rollNumber, 'Roll Number');
+            if (rnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rollNumber'], message: rnErr });
+          }
           const mobileErr = validateRequiredMobile(row.mobile, 'Mobile number');
           if (mobileErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mobile'], message: mobileErr });
           const altErr = validateOptionalMobile(row.alternateMobile, 'Alternate mobile number');
@@ -240,9 +374,14 @@ const commitImportSchema = z.object({
 interface ParsedImportRow {
   rowNumber: number;
   studentCode?: string;
+  firstName?: string;
+  surname?: string;
   fullName: string;
   fatherName: string;
   motherName?: string;
+  rollNumber?: string;
+  dob?: string;
+  studentType?: StudentType;
   mobile: string;
   alternateMobile?: string;
   email?: string;
@@ -250,8 +389,6 @@ interface ParsedImportRow {
   address?: string;
   courseCodeOrName?: string;
   batchCodeOrName?: string;
-  totalCourseFees: number;
-  discount: number;
   status: StudentStatus;
   isValid: boolean;
   isDuplicate: boolean;
@@ -327,7 +464,10 @@ router.get(
     if (search) {
       where.OR = [
         { fullName: { contains: search, mode: 'insensitive' } },
+        { firstName: { contains: search, mode: 'insensitive' } },
         { fatherName: { contains: search, mode: 'insensitive' } },
+        { surname: { contains: search, mode: 'insensitive' } },
+        { rollNumber: { contains: search, mode: 'insensitive' } },
         { studentCode: { contains: search, mode: 'insensitive' } },
         { mobile: { contains: search } },
         { email: { contains: search, mode: 'insensitive' } },
@@ -420,37 +560,184 @@ router.get(
 );
 
 router.get(
+  '/batches/:batchId/import/template',
+  authenticate,
+  requirePermission('canImportExcel'),
+  async (req, res) => {
+    try {
+      const batchId = String(req.params.batchId);
+      const batch = await resolveLockedBatchForImport(req, batchId);
+      if (!batch) {
+        res.status(404).json({ error: 'Selected batch not found' });
+        return;
+      }
+
+      const rawFormat = String(req.query.format || 'xlsx').trim().toLowerCase();
+      const format =
+        rawFormat === 'csv'
+          ? 'csv'
+          : rawFormat === 'csv-instructions'
+          ? 'csv-instructions'
+          : 'xlsx';
+
+      const file = buildBatchImportTemplateFile({ batch, format });
+      res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+      res.setHeader('Content-Type', file.contentType);
+      res.send(file.buffer);
+    } catch (err) {
+      if (err instanceof SpreadsheetValidationError) {
+        res.status(err.statusCode).json({ error: err.message, ...err.details });
+        return;
+      }
+      throw err;
+    }
+  }
+);
+
+router.post(
+  '/batches/:batchId/import/preview',
+  authenticate,
+  requirePermission('canImportExcel'),
+  handleSpreadsheetUpload,
+  async (req, res) => {
+    if (!req.file) {
+      res.status(400).json({ error: 'Please select a .xlsx, .xls, or .csv spreadsheet file' });
+      return;
+    }
+
+    try {
+      const batchId = String(req.params.batchId);
+      const batch = await resolveLockedBatchForImport(req, batchId);
+      if (!batch) {
+        res.status(404).json({ error: 'Selected batch not found' });
+        return;
+      }
+
+      const preview = await previewBatchStudentImport({
+        prisma,
+        batch,
+        file: {
+          buffer: req.file.buffer,
+          originalname: req.file.originalname,
+          mimetype: req.file.mimetype,
+        },
+      });
+      res.json(preview);
+    } catch (err) {
+      if (err instanceof SpreadsheetValidationError) {
+        res.status(err.statusCode).json({ error: err.message, ...err.details });
+        return;
+      }
+      throw err;
+    }
+  }
+);
+
+router.post(
+  '/batches/:batchId/import/errors-report',
+  authenticate,
+  requirePermission('canImportExcel'),
+  async (req, res) => {
+    try {
+      const batchId = String(req.params.batchId);
+      const batch = await resolveLockedBatchForImport(req, batchId);
+      if (!batch) {
+        res.status(404).json({ error: 'Selected batch not found' });
+        return;
+      }
+
+      const rows = Array.isArray(req.body?.rows) ? (req.body.rows as BatchImportPreviewRow[]) : [];
+      const report = buildValidationErrorReportCsv({
+        batchName: batch.name,
+        batchCode: batch.code,
+        rows,
+      });
+      res.setHeader('Content-Disposition', `attachment; filename="${report.filename}"`);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.send(report.buffer);
+    } catch (err) {
+      if (err instanceof SpreadsheetValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  }
+);
+
+router.post(
+  '/batches/:batchId/import/commit',
+  authenticate,
+  requirePermission('canImportExcel'),
+  validateBody(batchCommitSchema),
+  async (req, res) => {
+    try {
+      const batchId = String(req.params.batchId);
+      const batch = await resolveLockedBatchForImport(req, batchId);
+      if (!batch) {
+        res.status(404).json({ error: 'Selected batch not found' });
+        return;
+      }
+
+      const body = req.body as z.infer<typeof batchCommitSchema>;
+      const result = await commitBatchStudentImport({
+        prisma,
+        batch,
+        rows: body.rows,
+        importIdempotencyKey: body.importIdempotencyKey,
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          ipAddress: req.ip,
+        },
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof SpreadsheetValidationError) {
+        res.status(err.statusCode).json({ error: err.message, ...err.details });
+        return;
+      }
+      throw err;
+    }
+  }
+);
+
+router.get(
   '/import/template',
   authenticate,
   requirePermission('canImportExcel'),
-  async (_req, res) => {
-    const sampleRows = [
-      {
-        'Student ID': '',
-        'Full Name': 'Rohan Deshmukh',
-        "Father's Name": 'Suresh Deshmukh',
-        "Mother's Name": 'Sunita Deshmukh',
-        Mobile: '9822001122',
-        'Alternate Mobile': '9822001123',
-        Email: 'rohan.deshmukh@example.com',
-        Gender: 'MALE',
-        Address: 'Kothrud, Pune 411038',
-        Course: 'JEE Advanced Foundation',
-        Batch: 'JEE-MORNING-A',
-        'Total Fees': 75000,
-        Discount: 5000,
-        Status: 'ACTIVE',
-      },
-    ];
+  async (req, res) => {
+    const requestedBatchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;
+    const rawFormat = String(req.query.format || 'xlsx').trim().toLowerCase();
+    const format =
+      rawFormat === 'csv'
+        ? 'csv'
+        : rawFormat === 'csv-instructions'
+        ? 'csv-instructions'
+        : 'xlsx';
 
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(sampleRows);
-    XLSX.utils.book_append_sheet(wb, ws, 'Students Template');
-    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const scopedBranchId = resolveBranchFilter(req.user!, undefined);
+    const batch = requestedBatchId
+      ? await resolveLockedBatchForImport(req, requestedBatchId)
+      : await prisma.batch.findFirst({
+          where: {
+            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+            isActive: true,
+            isArchived: false,
+          },
+          include: {
+            branch: { select: { id: true, code: true, name: true } },
+            course: { select: { id: true, code: true, name: true, defaultFee: true } },
+            academicClass: { select: { id: true, name: true, level: true } },
+            academicYear: { select: { id: true, name: true } },
+          },
+        });
 
-    res.setHeader('Content-Disposition', 'attachment; filename="lakshya-students-import-template.xlsx"');
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.send(buf);
+    const file = buildBatchImportTemplateFile({ batch, format });
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    res.setHeader('Content-Type', file.contentType);
+    res.send(file.buffer);
   }
 );
 
@@ -458,7 +745,7 @@ router.post(
   '/import/preview',
   authenticate,
   requirePermission('canImportExcel'),
-  upload.single('file'),
+  handleSpreadsheetUpload,
   async (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: 'Please upload a .xlsx, .xls, or .csv spreadsheet file' });
@@ -466,7 +753,22 @@ router.post(
     }
 
     const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
-    const firstSheet = wb.Sheets[wb.SheetNames[0]];
+    const dataSheetName =
+      wb.SheetNames.find((n) => /^students?\s*(data|template)?$/i.test(n.trim())) ||
+      wb.SheetNames.find((n) => n.trim().toLowerCase() !== 'instructions') ||
+      wb.SheetNames[0];
+    const firstSheet = wb.Sheets[dataSheetName];
+    const headerMatrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, { header: 1, defval: '' });
+    const firstHeaderRow = (headerMatrix.find((r) => Array.isArray(r) && r.some((c) => String(c ?? '').trim() !== '')) || [])
+      .map((h) => String(h ?? '').trim());
+    const disallowedFinancialHeaders = findDisallowedFinancialHeaders(firstHeaderRow);
+    if (disallowedFinancialHeaders.length > 0) {
+      res.status(400).json({
+        error: `Unsupported financial column(s) found (${disallowedFinancialHeaders.join(', ')}). Bulk student import uses the 11-column admission template without fee or payment fields; open Batch Details → Import Students from Excel / CSV, and configure fees later in Fees Management.`,
+      });
+      return;
+    }
+
     const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
 
     if (!rawRows.length) {
@@ -496,39 +798,48 @@ router.post(
       const rowNumber = idx + 2;
       const errors: string[] = [];
       const studentCode = String(r['Student ID'] || r['studentCode'] || '').trim().toUpperCase() || undefined;
-      const rawFirstName = r['First Name'] ?? r['firstName'];
-      const rawLastName = r['Last Name'] ?? r['lastName'];
+      const rawFirstName = r['Student Name'] ?? r['First Name'] ?? r['firstName'];
+      const rawSurname = r['Surname'] ?? r['surname'] ?? r['Last Name'] ?? r['lastName'];
       const rawFullName = String(r['Full Name'] || r['fullName'] || r['Name'] || '').trim();
       const firstNameStr = rawFirstName !== undefined ? String(rawFirstName).trim() : '';
-      const lastNameStr = rawLastName !== undefined ? String(rawLastName).trim() : '';
+      const surnameStr = rawSurname !== undefined ? String(rawSurname).trim() : '';
       const fullName =
-        firstNameStr || lastNameStr
-          ? [firstNameStr, lastNameStr].filter(Boolean).join(' ')
+        firstNameStr || surnameStr
+          ? [firstNameStr, surnameStr].filter(Boolean).join(' ')
           : rawFullName;
       const rawFather = String(r["Father's Name"] || r['Father Name'] || r['fatherName'] || '');
       const fatherName = rawFather.trim();
       const rawMother = String(r["Mother's Name"] || r['Mother Name'] || r['motherName'] || '');
       const motherName = rawMother.trim() || undefined;
-      const rawMobileVal = r['Mobile'] ?? r['mobile'];
+      const rawRoll = r['Roll Number'] ?? r['Roll No'] ?? r['rollNumber'];
+      const rollNumber = normalizeRollNumber(rawRoll) || undefined;
+      const rawDob = r['Date of Birth (DOB)'] ?? r['Date of Birth'] ?? r['DOB'] ?? r['dob'];
+      const dobCheck = rawDob !== undefined && String(rawDob).trim() !== '' ? validateRequiredDob(rawDob) : null;
+      const rawType = String(r['Student Type'] ?? r['studentType'] ?? '').trim().toUpperCase();
+      const studentType =
+        rawType === StudentType.HOSTELLER
+          ? StudentType.HOSTELLER
+          : rawType === StudentType.TRAVELLING
+          ? StudentType.TRAVELLING
+          : undefined;
+
+      const rawMobileVal = r['Mobile Number'] ?? r['Mobile'] ?? r['mobile'];
       const mobile = rawMobileVal === undefined || rawMobileVal === null ? '' : String(rawMobileVal);
-      const rawAltVal = r['Alternate Mobile'] ?? r['alternateMobile'];
+      const rawAltVal = r['Alternate Mobile Number'] ?? r['Alternate Mobile'] ?? r['alternateMobile'];
       const alternateMobile =
         rawAltVal === undefined || rawAltVal === null || rawAltVal === '' ? undefined : String(rawAltVal);
       const email = String(r['Email'] || r['email'] || '').trim() || undefined;
       const address = String(r['Address'] || r['address'] || '').trim() || undefined;
       const courseCodeOrName = String(r['Course'] || r['course'] || '').trim() || undefined;
       const batchCodeOrName = String(r['Batch'] || r['batch'] || '').trim() || undefined;
-      const rawTotal = r['Total Fees'] ?? r['Total Course Fees'] ?? r['totalCourseFees'];
-      const totalCourseFees = rawTotal === '' || rawTotal === undefined ? 0 : Number(rawTotal);
-      const discount = Number(r['Discount'] || r['discount'] || 0);
 
       if (rawFirstName !== undefined && firstNameStr) {
-        const fnErr = validateRequiredName(firstNameStr, 'First name');
+        const fnErr = validateRequiredName(firstNameStr, 'Student Name');
         if (fnErr) errors.push(fnErr);
       }
-      if (rawLastName !== undefined && lastNameStr) {
-        const lnErr = validateRequiredName(lastNameStr, 'Last name');
-        if (lnErr) errors.push(lnErr);
+      if (rawSurname !== undefined && surnameStr) {
+        const snErr = validateRequiredName(surnameStr, 'Surname');
+        if (snErr) errors.push(snErr);
       }
       const fullNameErr = validateRequiredName(fullName, 'Full name');
       if (fullNameErr) errors.push(fullNameErr);
@@ -540,15 +851,20 @@ router.post(
         const motherErr = validateOptionalName(rawMother, "Mother's name");
         if (motherErr) errors.push(motherErr);
       }
+      if (rawRoll !== undefined && String(rawRoll).trim() !== '') {
+        const rollErr = validateOptionalRollNumber(rawRoll, 'Roll Number');
+        if (rollErr) errors.push(rollErr);
+      }
+      if (dobCheck?.error) errors.push(dobCheck.error);
+      if (rawType && !studentType) {
+        errors.push(`Invalid Student Type "${rawType}" (allowed: HOSTELLER, TRAVELLING)`);
+      }
+
       const mobileErr = validateRequiredMobile(mobile, 'Mobile number');
       if (mobileErr) errors.push(mobileErr);
       const altErr = validateOptionalMobile(alternateMobile, 'Alternate mobile number');
       if (altErr) errors.push(altErr);
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.push('Invalid email format');
-      if (Number.isNaN(totalCourseFees) || totalCourseFees < 0) errors.push('Total Fees must be a valid non-negative number');
-      if (Number.isNaN(discount) || discount < 0 || discount > totalCourseFees) {
-        errors.push('Discount must be between 0 and Total Fees');
-      }
 
       if (courseCodeOrName) {
         const matchedCourse = courses.find(
@@ -595,9 +911,14 @@ router.post(
       return {
         rowNumber,
         studentCode,
+        firstName: firstNameStr || undefined,
+        surname: surnameStr || undefined,
         fullName,
         fatherName,
         motherName,
+        rollNumber,
+        dob: dobCheck?.isoDate,
+        studentType,
         mobile,
         alternateMobile,
         email,
@@ -605,8 +926,6 @@ router.post(
         address,
         courseCodeOrName,
         batchCodeOrName,
-        totalCourseFees: Number.isNaN(totalCourseFees) ? 0 : totalCourseFees,
-        discount: Number.isNaN(discount) ? 0 : discount,
         status: parseStudentStatus(r['Status'] || r['status']),
         isValid: errors.length === 0,
         isDuplicate,
@@ -633,6 +952,20 @@ router.post(
   '/import/commit',
   authenticate,
   requirePermission('canImportExcel'),
+  (req, res, next) => {
+    const rawRows = Array.isArray(req.body?.rows) ? (req.body.rows as Record<string, unknown>[]) : [];
+    const legacyFinancialKeys = ['totalCourseFees', 'approvedDiscount', 'discount', 'initialPaymentReceived', 'paymentMode'];
+    const hasFinancialFields = rawRows.some((r) =>
+      r && typeof r === 'object' && legacyFinancialKeys.some((k) => k in r && r[k] !== undefined && r[k] !== '' && r[k] !== null)
+    );
+    if (hasFinancialFields) {
+      res.status(400).json({
+        error: 'Financial and payment fields are not supported in bulk student imports. Use Batch Details → Import Students from Excel / CSV with the 11-column template, and configure fees later in Fees Management.',
+      });
+      return;
+    }
+    next();
+  },
   validateBody(commitImportSchema),
   async (req, res) => {
     const body = req.body as z.infer<typeof commitImportSchema>;
@@ -684,6 +1017,7 @@ router.post(
 
         const courseId = matchedCourse?.id ?? matchedBatch.courseId;
         const classId = matchedBatch.classId;
+        const defaultCourseFee = Number(matchedBatch.defaultFee ?? matchedCourse?.defaultFee ?? 0);
 
         const existingStudent = await prisma.student.findFirst({
           where: {
@@ -731,10 +1065,14 @@ router.post(
           const st = await tx.student.create({
             data: {
               studentCode,
+              rollNumber: row.rollNumber ? normalizeRollNumber(row.rollNumber) : null,
               userId: null,
+              firstName: row.firstName?.trim() || null,
               fullName: resolvedRowName,
               fatherName: row.fatherName?.trim() || null,
+              surname: (row.surname ?? row.lastName)?.trim() || null,
               motherName: row.motherName?.trim() || null,
+              dob: row.dob ? validateRequiredDob(row.dob).date ?? null : null,
               mobile: row.mobile,
               alternateMobile: row.alternateMobile || null,
               email: normalizedRowEmail,
@@ -744,9 +1082,11 @@ router.post(
               courseId,
               classId,
               batchId: matchedBatch.id,
+              studentType: row.studentType ?? null,
               academicYearId: defaultYear.id,
-              totalCourseFees: row.totalCourseFees,
-              discount: row.discount,
+              admissionDate: new Date(),
+              totalCourseFees: defaultCourseFee,
+              discount: 0,
               feeFrequency: FeeFrequency.QUARTERLY,
               status: row.status,
               isActive: row.status === StudentStatus.ACTIVE,
@@ -755,9 +1095,9 @@ router.post(
 
           const due = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
           const ledger = computeFeeLedger({
-            baseAmount: row.totalCourseFees,
+            baseAmount: defaultCourseFee,
             additionalCharges: 0,
-            discountAmount: row.discount,
+            discountAmount: 0,
             verifiedPaymentsTotal: 0,
             dueDate: due,
           });
@@ -769,8 +1109,8 @@ router.post(
               title: `${matchedCourse?.name ?? 'Course'} (${defaultYear.name})`,
               feeType: FeeType.COURSE,
               frequency: FeeFrequency.QUARTERLY,
-              baseAmount: row.totalCourseFees,
-              discountAmount: row.discount,
+              baseAmount: defaultCourseFee,
+              discountAmount: 0,
               totalPayable: ledger.totalPayable,
               paidAmount: 0,
               remainingAmount: ledger.remainingAmount,
@@ -864,10 +1204,18 @@ router.get(
       const remaining = s.feeAssignments.reduce((a, f) => a + Number(f.remainingAmount), 0);
       return {
         'Student ID': s.studentCode,
-        'Full Name': s.fullName,
+        'Roll Number': s.rollNumber || '',
+        'Student Name': s.firstName || '',
         "Father's Name": s.fatherName || s.parents[0]?.parent.fullName || '',
+        Surname: s.surname || '',
+        'Full Name': s.fullName,
+        'Date of Birth': s.dob ? s.dob.toISOString().slice(0, 10) : '',
+        Gender: s.gender,
+        'Student Type': formatStudentTypeLabel(s.studentType),
         Mobile: s.mobile,
+        'Alternate Mobile': s.alternateMobile || '',
         Email: s.email || '',
+        Address: s.address || '',
         Branch: s.branch.name,
         Course: s.course.name,
         Class: s.academicClass.name,
@@ -1256,6 +1604,14 @@ router.post(
         : body.branchId;
 
     const resolvedFullName = resolveStudentFullName(body)!;
+    const normalizedFirstName = body.firstName?.trim() || null;
+    const normalizedSurname = (body.surname ?? body.lastName)?.trim() || null;
+    const normalizedRollNumber = normalizeRollNumber(body.rollNumber)!;
+    const parsedDob = validateRequiredDob(body.dob).date!;
+    const parsedAdmissionDate = body.admissionDate
+      ? (validateRequiredAdmissionDate(body.admissionDate).date ?? new Date())
+      : new Date();
+    const normalizedAddress = body.address.trim();
     const normalizedMobile = body.mobile;
     const rawEmail = body.email?.trim() || '';
     const normalizedEmail = rawEmail ? normalizeEmailAddress(rawEmail) : null;
@@ -1311,6 +1667,23 @@ router.post(
       ? await prisma.academicYear.findUniqueOrThrow({ where: { id: body.academicYearId } })
       : await prisma.academicYear.findFirstOrThrow({ where: { isCurrent: true } });
 
+    const duplicateRoll = await prisma.student.findFirst({
+      where: {
+        branchId,
+        academicYearId: academicYear.id,
+        batchId: body.batchId,
+        rollNumber: { equals: normalizedRollNumber, mode: 'insensitive' },
+      },
+      select: { id: true, studentCode: true, fullName: true, rollNumber: true },
+    });
+
+    if (duplicateRoll) {
+      res.status(409).json({
+        error: `Roll Number ${normalizedRollNumber} is already assigned in this batch (${duplicateRoll.fullName} • ${duplicateRoll.studentCode}).`,
+      });
+      return;
+    }
+
     const [studentRole, parentRole, course, batch] = await Promise.all([
       prisma.role.findUniqueOrThrow({ where: { name: RoleType.STUDENT } }),
       prisma.role.findUniqueOrThrow({ where: { name: RoleType.PARENT } }),
@@ -1329,70 +1702,73 @@ router.post(
       : null;
     const dueDate = body.dueDate ? new Date(body.dueDate) : new Date(Date.now() + 15 * 24 * 60 * 60 * 1000);
 
-    const admissionYear = body.admissionDate
-      ? new Date(body.admissionDate).getFullYear()
-      : new Date().getFullYear();
+    const admissionYear = parsedAdmissionDate.getUTCFullYear();
 
-    const created = await prisma.$transaction(async (tx) => {
-      const studentCode = await nextStudentCode(tx, {
-        branchId,
-        year: Number.isFinite(admissionYear) ? admissionYear : new Date().getFullYear(),
-      });
+    let created;
+    try {
+      created = await prisma.$transaction(async (tx) => {
+        const studentCode = await nextStudentCode(tx, {
+          branchId,
+          year: Number.isFinite(admissionYear) ? admissionYear : new Date().getFullYear(),
+        });
 
-      let pendingStudentUserId: string | null = null;
-      if (shouldProvisionEmailPortal && normalizedEmail && studentPasswordHash) {
-        const studentUser = await tx.user.create({
-          data: {
-            email: normalizedEmail,
-            mobile: normalizedMobile,
-            fullName: resolvedFullName,
-            avatarUrl: body.avatarUrl ?? null,
-            passwordHash: studentPasswordHash,
-            roleId: studentRole.id,
+        let pendingStudentUserId: string | null = null;
+        if (shouldProvisionEmailPortal && normalizedEmail && studentPasswordHash) {
+          const studentUser = await tx.user.create({
+            data: {
+              email: normalizedEmail,
+              mobile: normalizedMobile,
+              fullName: resolvedFullName,
+              avatarUrl: body.avatarUrl ?? null,
+              passwordHash: studentPasswordHash,
+              roleId: studentRole.id,
+              roleType: RoleType.STUDENT,
+              branchId,
+              // Kept disabled until welcome email delivery is confirmed by provider
+              isActive: false,
+            },
+          });
+          pendingStudentUserId = studentUser.id;
+          await markTemporaryPasswordRequiredTx(tx, {
+            userId: studentUser.id,
+            fullName: studentUser.fullName,
             roleType: RoleType.STUDENT,
             branchId,
-            // Kept disabled until welcome email delivery is confirmed by provider
-            isActive: false,
+            ipAddress: req.ip ?? null,
+          });
+        }
+
+        const student = await tx.student.create({
+          data: {
+            studentCode,
+            rollNumber: normalizedRollNumber,
+            userId: pendingStudentUserId,
+            firstName: normalizedFirstName,
+            fullName: resolvedFullName,
+            fatherName,
+            surname: normalizedSurname,
+            motherName: body.motherName?.trim() || null,
+            dob: parsedDob,
+            gender: body.gender,
+            mobile: normalizedMobile,
+            alternateMobile: body.alternateMobile || null,
+            email: normalizedEmail,
+            avatarUrl: body.avatarUrl ?? null,
+            address: normalizedAddress,
+            branchId,
+            courseId: body.courseId,
+            classId: body.classId,
+            batchId: body.batchId,
+            studentType: body.studentType,
+            academicYearId: academicYear.id,
+            admissionDate: parsedAdmissionDate,
+            totalCourseFees: body.totalCourseFees,
+            discount: body.discount,
+            feeFrequency: body.feeFrequency,
+            status: body.status,
+            isActive: body.status === StudentStatus.ACTIVE,
           },
         });
-        pendingStudentUserId = studentUser.id;
-        await markTemporaryPasswordRequiredTx(tx, {
-          userId: studentUser.id,
-          fullName: studentUser.fullName,
-          roleType: RoleType.STUDENT,
-          branchId,
-          ipAddress: req.ip ?? null,
-        });
-      }
-
-      const student = await tx.student.create({
-        data: {
-          studentCode,
-          userId: pendingStudentUserId,
-          fullName: resolvedFullName,
-          fatherName,
-          motherName: body.motherName?.trim() || null,
-          dob: body.dob ? new Date(body.dob) : null,
-          gender: body.gender,
-          mobile: normalizedMobile,
-          alternateMobile: body.alternateMobile || null,
-          email: normalizedEmail,
-          avatarUrl: body.avatarUrl ?? null,
-          address: body.address ?? null,
-          branchId,
-          courseId: body.courseId,
-          classId: body.classId,
-          batchId: body.batchId,
-          studentType: body.studentType,
-          academicYearId: academicYear.id,
-          admissionDate: body.admissionDate ? new Date(body.admissionDate) : new Date(),
-          totalCourseFees: body.totalCourseFees,
-          discount: body.discount,
-          feeFrequency: body.feeFrequency,
-          status: body.status,
-          isActive: body.status === StudentStatus.ACTIVE,
-        },
-      });
 
       let parent = await tx.parent.findUnique({ where: { mobile: parentMobile } });
       if (!parent) {
@@ -1531,6 +1907,15 @@ router.post(
 
       return { student, initialReceipt, pendingStudentUserId };
     });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        res.status(409).json({
+          error: `Roll Number ${normalizedRollNumber} or Student ID is already assigned in this batch.`,
+        });
+        return;
+      }
+      throw err;
+    }
 
     await recordAuditLog({
       userId: req.user!.id,
@@ -1721,36 +2106,120 @@ router.put(
     }
 
     const body = req.body as z.infer<typeof updateStudentSchema>;
-    const resolvedFullName =
-      body.firstName !== undefined || body.lastName !== undefined || body.fullName !== undefined
-        ? resolveStudentFullName(body) ?? undefined
-        : undefined;
+    const existing = await prisma.student.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        branchId: true,
+        academicYearId: true,
+        batchId: true,
+        rollNumber: true,
+        firstName: true,
+        surname: true,
+        fullName: true,
+      },
+    });
+    if (!existing) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+
+    const surnameVal = body.surname ?? body.lastName;
+    const isNameFieldUpdated = body.firstName !== undefined || surnameVal !== undefined;
+    const existingFullTokens = existing.fullName.trim().split(/\s+/).filter(Boolean);
+    const baseFirstName = existing.firstName?.trim() || existingFullTokens[0] || '';
+    const baseSurname =
+      existing.surname?.trim() ||
+      (existing.firstName === null && existing.surname === null && existingFullTokens.length > 1
+        ? existingFullTokens.slice(1).join(' ')
+        : '');
+
+    let nextFirstName: string | undefined = undefined;
+    let nextSurname: string | null | undefined = undefined;
+    let resolvedFullName: string | undefined = undefined;
+
+    if (isNameFieldUpdated) {
+      const mergedFirst = body.firstName !== undefined ? body.firstName.trim() : baseFirstName;
+      const incomingSurname = surnameVal !== undefined && surnameVal !== null ? surnameVal.trim() : '';
+      const mergedSurname = incomingSurname !== '' ? incomingSurname : baseSurname;
+      if (body.firstName !== undefined) {
+        nextFirstName = mergedFirst;
+      } else if (existing.firstName) {
+        nextFirstName = existing.firstName;
+      }
+      if (incomingSurname !== '') {
+        nextSurname = incomingSurname;
+      }
+      resolvedFullName = [mergedFirst, mergedSurname].filter(Boolean).join(' ') || undefined;
+    } else if (body.fullName !== undefined) {
+      resolvedFullName = resolveStudentFullName({ fullName: body.fullName }) ?? undefined;
+    }
+
+    let normalizedRoll: string | null | undefined = undefined;
+    if (body.rollNumber !== undefined || body.batchId !== undefined) {
+      const nextRoll =
+        body.rollNumber !== undefined ? normalizeRollNumber(body.rollNumber) : existing.rollNumber;
+      const nextBatchId = body.batchId ?? existing.batchId;
+      if (body.rollNumber !== undefined) {
+        normalizedRoll = nextRoll;
+      }
+      if (nextRoll) {
+        const duplicateRoll = await prisma.student.findFirst({
+          where: {
+            id: { not: id },
+            branchId: existing.branchId,
+            academicYearId: existing.academicYearId,
+            batchId: nextBatchId,
+            rollNumber: { equals: nextRoll, mode: 'insensitive' },
+          },
+          select: { studentCode: true, fullName: true },
+        });
+        if (duplicateRoll) {
+          res.status(409).json({
+            error: `Roll Number ${nextRoll} is already assigned in this batch (${duplicateRoll.fullName} • ${duplicateRoll.studentCode}).`,
+          });
+          return;
+        }
+      }
+    }
 
     const nextStatus =
       body.status ?? (body.isActive !== undefined ? (body.isActive ? StudentStatus.ACTIVE : StudentStatus.INACTIVE) : undefined);
 
-    const updated = await prisma.student.update({
-      where: { id },
-      data: {
-        fullName: resolvedFullName,
-        fatherName: body.fatherName !== undefined ? body.fatherName.trim() : undefined,
-        motherName:
-          body.motherName !== undefined ? (body.motherName?.trim() || null) : undefined,
-        dob: body.dob ? new Date(body.dob) : undefined,
-        gender: body.gender,
-        mobile: body.mobile,
-        alternateMobile:
-          body.alternateMobile !== undefined ? (body.alternateMobile || null) : undefined,
-        email: body.email || undefined,
-        address: body.address,
-        courseId: body.courseId,
-        classId: body.classId,
-        batchId: body.batchId,
-        studentType: body.studentType !== undefined ? body.studentType : undefined,
-        status: nextStatus,
-        isActive: nextStatus ? nextStatus === StudentStatus.ACTIVE : body.isActive,
-      },
-    });
+    let updated;
+    try {
+      updated = await prisma.student.update({
+        where: { id },
+        data: {
+          firstName: nextFirstName,
+          surname: nextSurname,
+          fullName: resolvedFullName,
+          fatherName: body.fatherName !== undefined ? body.fatherName.trim() : undefined,
+          motherName:
+            body.motherName !== undefined ? (body.motherName?.trim() || null) : undefined,
+          rollNumber: normalizedRoll,
+          dob: body.dob ? validateRequiredDob(body.dob).date ?? new Date(body.dob) : undefined,
+          gender: body.gender,
+          mobile: body.mobile,
+          alternateMobile:
+            body.alternateMobile !== undefined ? (body.alternateMobile || null) : undefined,
+          email: body.email || undefined,
+          address: body.address !== undefined ? (body.address?.trim() || null) : undefined,
+          courseId: body.courseId,
+          classId: body.classId,
+          batchId: body.batchId,
+          studentType: body.studentType !== undefined ? body.studentType : undefined,
+          status: nextStatus,
+          isActive: nextStatus ? nextStatus === StudentStatus.ACTIVE : body.isActive,
+        },
+      });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        res.status(409).json({ error: 'Duplicate Roll Number already exists in this batch.' });
+        return;
+      }
+      throw err;
+    }
 
     await recordAuditLog({
       userId: req.user!.id,

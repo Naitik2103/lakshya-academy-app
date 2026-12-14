@@ -1,5 +1,6 @@
 export const STUDENT_NAME_REGEX = /^\p{L}[\p{L}\p{M}]*(?: +\p{L}[\p{L}\p{M}]*)*$/u;
 export const MOBILE_TEN_DIGIT_REGEX = /^\d{10}$/;
+export const ROLL_NUMBER_REGEX = /^[A-Z0-9](?:[A-Z0-9\-/_. ]*[A-Z0-9])?$/;
 
 export function validateRequiredName(rawValue: string | undefined | null, label: string): string | null {
   if (typeof rawValue !== 'string') {
@@ -55,6 +56,77 @@ export function validateOptionalMobile(
   return null;
 }
 
+export function normalizeRollNumber(rawValue: string | undefined | null): string {
+  return String(rawValue ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
+export function validateRequiredRollNumber(
+  rawValue: string | undefined | null,
+  label = 'Roll Number'
+): string | null {
+  const normalized = normalizeRollNumber(rawValue);
+  if (!normalized) {
+    return `${label} is required`;
+  }
+  if (normalized.length > 40) {
+    return `${label} must be at most 40 characters`;
+  }
+  if (!ROLL_NUMBER_REGEX.test(normalized)) {
+    return `${label} may contain letters, digits, hyphens, slashes, dots, or spaces only`;
+  }
+  return null;
+}
+
+export function validateRequiredAddress(
+  rawValue: string | undefined | null,
+  label = 'Address'
+): string | null {
+  if (typeof rawValue !== 'string' || !rawValue.trim()) {
+    return `${label} is required`;
+  }
+  if (rawValue.trim().length < 3) {
+    return `${label} must be at least 3 characters`;
+  }
+  return null;
+}
+
+export function validateRequiredIsoDate(
+  rawValue: string | undefined | null,
+  label: string,
+  options?: { disallowFuture?: boolean; minYear?: number }
+): string | null {
+  const str = String(rawValue ?? '').trim();
+  if (!str) {
+    return `${label} is required`;
+  }
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) {
+    return `${label} must be in YYYY-MM-DD format`;
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() !== month - 1 ||
+    d.getUTCDate() !== day
+  ) {
+    return `${label} is not a valid calendar date`;
+  }
+  if (options?.minYear && year < options.minYear) {
+    return `${label} year must be ${options.minYear} or later`;
+  }
+  if (options?.disallowFuture) {
+    const today = new Date();
+    const todayEnd = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), 23, 59, 59);
+    if (d.getTime() > todayEnd) {
+      return `${label} cannot be in the future`;
+    }
+  }
+  return null;
+}
+
 export function splitStudentFullName(fullName: string | undefined | null): {
   firstName: string;
   lastName: string;
@@ -72,7 +144,11 @@ export interface EditStudentFormState {
   firstName: string;
   lastName: string;
   fatherName: string;
-  motherName: string;
+  motherName?: string;
+  rollNumber?: string;
+  dob?: string;
+  gender?: 'MALE' | 'FEMALE' | 'OTHER';
+  address?: string;
   mobile: string;
   alternateMobile: string;
   studentType?: 'HOSTELLER' | 'TRAVELLING' | null;
@@ -84,6 +160,9 @@ export interface EditStudentValidationErrors {
   lastName: string | null;
   fatherName: string | null;
   motherName: string | null;
+  rollNumber: string | null;
+  dob: string | null;
+  address: string | null;
   mobile: string | null;
   alternateMobile: string | null;
 }
@@ -111,10 +190,10 @@ export function evaluateEditStudentForm(
   let lastNameError: string | null = null;
 
   if (nameChanged) {
-    firstNameError = validateRequiredName(current.firstName, 'First name');
-    // Single-word existing names (initial lastName === '') stay valid when only First Name is edited
+    firstNameError = validateRequiredName(current.firstName, 'Student Name');
+    // Single-word legacy names (initial lastName === '') stay valid when only Student Name is edited
     if (curLast !== '' || initLast !== '' || current.lastName !== initial.lastName) {
-      lastNameError = validateRequiredName(current.lastName, 'Last name');
+      lastNameError = validateRequiredName(current.lastName, 'Surname');
     }
   }
 
@@ -123,16 +202,36 @@ export function evaluateEditStudentForm(
   const fatherChanged =
     curFather !== initFather || (initFather === '' && current.fatherName !== initial.fatherName);
   const fatherNameError = fatherChanged
-    ? validateRequiredName(current.fatherName, "Father's name")
+    ? validateRequiredName(current.fatherName, "Father's Name")
     : null;
 
-  const curMother = current.motherName.trim();
-  const initMother = initial.motherName.trim();
+  const curMotherRaw = current.motherName ?? '';
+  const initMotherRaw = initial.motherName ?? '';
+  const curMother = curMotherRaw.trim();
+  const initMother = initMotherRaw.trim();
   const motherChanged =
-    curMother !== initMother || (initMother === '' && current.motherName !== initial.motherName);
+    curMother !== initMother || (initMother === '' && curMotherRaw !== initMotherRaw);
   const motherNameError = motherChanged
-    ? validateOptionalName(current.motherName, "Mother's name")
+    ? validateOptionalName(curMotherRaw, "Mother's name")
     : null;
+
+  const curRoll = normalizeRollNumber(current.rollNumber ?? '');
+  const initRoll = normalizeRollNumber(initial.rollNumber ?? '');
+  const rollChanged = curRoll !== initRoll;
+  const rollNumberError = rollChanged ? validateRequiredRollNumber(current.rollNumber) : null;
+
+  const curDob = (current.dob ?? '').trim();
+  const initDob = (initial.dob ?? '').trim();
+  const dobChanged = curDob !== initDob;
+  const dobError =
+    dobChanged && curDob
+      ? validateRequiredIsoDate(curDob, 'Date of Birth (DOB)', { disallowFuture: true, minYear: 1950 })
+      : null;
+
+  const curAddress = (current.address ?? '').trim();
+  const initAddress = (initial.address ?? '').trim();
+  const addressChanged = curAddress !== initAddress;
+  const addressError = addressChanged ? validateRequiredAddress(current.address, 'Address') : null;
 
   const mobileChanged = current.mobile !== initial.mobile;
   const mobileError = mobileChanged
@@ -149,6 +248,9 @@ export function evaluateEditStudentForm(
     lastName: lastNameError,
     fatherName: fatherNameError,
     motherName: motherNameError,
+    rollNumber: rollNumberError,
+    dob: dobError,
+    address: addressError,
     mobile: mobileError,
     alternateMobile: alternateMobileError,
   };
@@ -158,12 +260,11 @@ export function evaluateEditStudentForm(
 
   if (!hasErrors) {
     if (nameChanged) {
-      const combinedFullName = [curFirst, curLast].filter(Boolean).join(' ');
+      payload.firstName = curFirst;
       if (curLast !== '') {
-        payload.firstName = curFirst;
-        payload.lastName = curLast;
+        payload.surname = curLast;
       }
-      payload.fullName = combinedFullName;
+      payload.fullName = curLast ? `${curFirst} ${curLast}` : curFirst;
     }
     if (fatherChanged) {
       payload.fatherName = curFather;
@@ -171,17 +272,29 @@ export function evaluateEditStudentForm(
     if (motherChanged) {
       payload.motherName = curMother || null;
     }
+    if (rollChanged) {
+      payload.rollNumber = curRoll || null;
+    }
+    if (dobChanged && curDob) {
+      payload.dob = curDob;
+    }
+    if (current.gender !== undefined && current.gender !== initial.gender) {
+      payload.gender = current.gender;
+    }
+    if (addressChanged) {
+      payload.address = curAddress;
+    }
     if (mobileChanged) {
       payload.mobile = current.mobile;
     }
     if (altMobileChanged) {
       payload.alternateMobile = current.alternateMobile || null;
     }
+    if (current.studentType && current.studentType !== initial.studentType) {
+      payload.studentType = current.studentType;
+    }
     if (current.status !== initial.status) {
       payload.status = current.status;
-    }
-    if (current.studentType !== undefined && current.studentType !== initial.studentType) {
-      payload.studentType = current.studentType;
     }
   }
 

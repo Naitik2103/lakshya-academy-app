@@ -101,6 +101,7 @@ async function queryReportData(params: {
       select: {
         id: true,
         studentCode: true,
+        rollNumber: true,
         fullName: true,
         mobile: true,
         studentType: true,
@@ -135,6 +136,7 @@ async function queryReportData(params: {
           select: {
             id: true,
             studentCode: true,
+            rollNumber: true,
             fullName: true,
             mobile: true,
             studentType: true,
@@ -447,6 +449,7 @@ router.get(
       sheetName = reportType === 'overdue' ? 'Overdue Fees' : 'Pending Fees';
       rows = filtered.map((a) => ({
         'Student ID': a.student.studentCode,
+        'Roll Number': a.student.rollNumber || '',
         'Student Name': a.student.fullName,
         Mobile: a.student.mobile,
         Course: a.student.course.name,
@@ -513,6 +516,7 @@ router.get(
         .filter((a) => Number(a.discountAmount) + Number(a.scholarshipAmount) > 0)
         .map((a) => ({
           'Student ID': a.student.studentCode,
+          'Roll Number': a.student.rollNumber || '',
           'Student Name': a.student.fullName,
           Batch: a.student.batch.name,
           'Base Fee (INR)': Number(a.baseAmount),
@@ -527,6 +531,7 @@ router.get(
         .map((p) => ({
           Date: p.paymentDate.toISOString().slice(0, 10),
           'Student ID': p.student.studentCode,
+          'Roll Number': p.student.rollNumber || '',
           'Student Name': p.student.fullName,
           Method: formatPaymentMethodLabel(p.paymentMethod),
           Reference: p.referenceNumber || '-',
@@ -539,6 +544,7 @@ router.get(
         Date: p.paymentDate.toISOString().slice(0, 10),
         'Receipt Number': p.receipt?.receiptNumber || '-',
         'Student ID': p.student.studentCode,
+        'Roll Number': p.student.rollNumber || '',
         'Student Name': p.student.fullName,
         Course: p.student.course.name,
         Batch: p.student.batch.name,

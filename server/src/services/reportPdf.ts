@@ -165,9 +165,14 @@ export interface StaffReportRecord {
 export interface StudentProfilePdfInput {
   student: {
     studentCode: string;
+    rollNumber?: string | null;
+    firstName?: string | null;
     fullName: string;
     fatherName: string | null;
+    surname?: string | null;
     motherName: string | null;
+    dob?: Date | null;
+    gender?: string | null;
     mobile: string;
     alternateMobile: string | null;
     email: string | null;
@@ -908,13 +913,19 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
   const profileItems: PdfMetaItem[] = [
     { label: 'Full Name', value: student.fullName },
     { label: 'Student ID', value: student.studentCode },
+    { label: 'Roll Number', value: student.rollNumber || '—' },
+    ...(student.firstName ? [{ label: 'Student Name', value: student.firstName }] : []),
+    ...(guardian ? [{ label: "Father's Name", value: guardian }] : []),
+    ...(student.surname ? [{ label: 'Surname', value: student.surname }] : []),
     { label: 'Mobile Number', value: student.mobile },
+    ...(student.alternateMobile ? [{ label: 'Alternate Mobile', value: student.alternateMobile }] : []),
+    ...(student.dob ? [{ label: 'Date of Birth', value: formatPdfDate(student.dob) }] : []),
+    ...(student.gender ? [{ label: 'Gender', value: student.gender }] : []),
     { label: 'Class & Course', value: `${student.academicClass.name} • ${student.course.name}` },
     { label: 'Batch & Timing', value: `${student.batch.name} (${student.batch.timing})` },
     { label: 'Student Type', value: formatStudentTypeLabel(student.studentType) },
     { label: 'Admission Date', value: formatPdfDate(student.admissionDate) },
   ];
-  if (guardian) profileItems.push({ label: 'Parent / Guardian', value: guardian });
   if (parentPhone && parentPhone !== student.mobile) profileItems.push({ label: 'Guardian Mobile', value: parentPhone });
   if (student.motherName) profileItems.push({ label: "Mother's Name", value: student.motherName });
   if (student.email) profileItems.push({ label: 'Email', value: student.email });

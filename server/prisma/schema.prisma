@@ -247,7 +247,9 @@ model TeacherBatch {
 model Student {
   id              String                 @id @default(cuid())
   studentCode     String                 @unique
+  rollNumber      String?
   userId          String?                @unique
+  firstName       String?
   fullName        String
   dob             DateTime?
   gender          Gender                 @default(OTHER)
@@ -269,6 +271,7 @@ model Student {
   updatedAt       DateTime               @updatedAt
   alternateMobile String?
   fatherName      String?
+  surname         String?
   motherName      String?
   status          StudentStatus          @default(ACTIVE)
   studentType     StudentType?
@@ -286,10 +289,12 @@ model Student {
   course          Course                 @relation(fields: [courseId], references: [id])
   user            User?                  @relation(fields: [userId], references: [id])
 
+  @@unique([branchId, academicYearId, batchId, rollNumber])
   @@index([branchId])
   @@index([courseId])
   @@index([batchId])
   @@index([fullName])
+  @@index([rollNumber])
   @@index([studentType])
   @@map("students")
 }

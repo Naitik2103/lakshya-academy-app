@@ -614,8 +614,11 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
       .post('/api/students')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        fullName: 'Aarav Patel',
+        firstName: 'Aarav',
         fatherName: 'Ramesh Patel',
+        surname: 'Patel',
+        rollNumber: '01',
+        dob: '2009-05-14',
         mobile: '9876501111',
         email: 'Aarav.Patel@Example.COM',
         gender: Gender.MALE,
@@ -721,8 +724,11 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
       .post('/api/students')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        fullName: 'Meera Patel',
+        firstName: 'Meera',
         fatherName: 'Harish Patel',
+        surname: 'Patel',
+        rollNumber: '02',
+        dob: '2009-06-14',
         mobile: '9876501122',
         email: 'meera.patel@example.com',
         gender: Gender.FEMALE,
@@ -801,8 +807,11 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
       .post('/api/students')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        fullName: 'Diya Shah',
+        firstName: 'Diya',
         fatherName: 'Manoj Shah',
+        surname: 'Shah',
+        rollNumber: '03',
+        dob: '2009-07-14',
         mobile: '9876502222',
         email: 'diya.shah@example.com',
         gender: Gender.FEMALE,
@@ -854,8 +863,11 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
       .post('/api/students')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        fullName: 'Karan Desai',
+        firstName: 'Karan',
         fatherName: 'Suresh Desai',
+        surname: 'Desai',
+        rollNumber: '04',
+        dob: '2009-08-14',
         mobile: '9876503333',
         email: '',
         gender: Gender.MALE,
@@ -888,8 +900,11 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
       .post('/api/students')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        fullName: 'Riya Joshi',
+        firstName: 'Riya',
         fatherName: 'Kishore Joshi',
+        surname: 'Joshi',
+        rollNumber: '05',
+        dob: '2009-09-14',
         mobile: '9876504444',
         email: 'riya.joshi@example.com',
         gender: Gender.FEMALE,
@@ -953,8 +968,6 @@ describe('Student Onboarding Temporary Password & Forced Change Workflow', () =>
             fullName: 'Bulk Student One',
             mobile: '9876505555',
             email: '',
-            totalCourseFees: 12000,
-            discount: 0,
           },
         ],
       });

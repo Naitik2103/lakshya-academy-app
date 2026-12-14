@@ -247,8 +247,11 @@ export interface PaymentItem {
 export interface StudentListItem {
   id: string;
   studentCode: string;
+  rollNumber?: string | null;
+  firstName?: string | null;
   fullName: string;
   fatherName: string | null;
+  surname?: string | null;
   motherName: string | null;
   mobile: string;
   alternateMobile: string | null;
@@ -272,6 +275,82 @@ export interface StudentListItem {
     pendingFees: number;
     status: FeeStatus;
   };
+}
+
+export interface BatchImportPreviewRow {
+  rowNumber: number;
+  firstName: string;
+  fatherName: string;
+  surname: string;
+  fullName: string;
+  rollNumber: string;
+  mobile: string;
+  alternateMobile?: string;
+  dob: string;
+  gender: 'MALE' | 'FEMALE' | 'OTHER' | '';
+  address: string;
+  studentType: StudentType | '';
+  email?: string;
+  branchName?: string;
+  courseName?: string;
+  className?: string;
+  batchName?: string;
+  isValid: boolean;
+  isDuplicate: boolean;
+  duplicateReason?: string;
+  errors: string[];
+}
+
+export interface BatchImportPreviewResponse {
+  fileName: string;
+  detectedFormat: 'XLSX' | 'XLS' | 'CSV';
+  batch: {
+    id: string;
+    code: string;
+    name: string;
+    branchId: string;
+    branchName: string;
+    courseName: string;
+    className: string;
+    academicYearName: string;
+    capacity: number;
+    enrolledCount: number;
+    remainingCapacity: number;
+  };
+  totalRows: number;
+  validCount: number;
+  invalidCount: number;
+  duplicateCount: number;
+  importableCount: number;
+  capacityExceeded: boolean;
+  capacityMessage?: string;
+  rows: BatchImportPreviewRow[];
+}
+
+export interface BatchImportCommitResponse {
+  importedCount: number;
+  failedCount: number;
+  failedRows: { rowNumber: number; fullName: string; reason: string }[];
+  batch: {
+    id: string;
+    code: string;
+    name: string;
+    branchName: string;
+    courseName: string;
+    className: string;
+    academicYearName: string;
+    capacity: number;
+    previousEnrolledCount: number;
+    updatedEnrolledCount: number;
+  };
+  importedStudents: {
+    id: string;
+    studentCode: string;
+    rollNumber: string;
+    fullName: string;
+    mobile: string;
+    studentType: StudentType;
+  }[];
 }
 
 export interface StudentDetailResponse extends Omit<StudentListItem, 'feeSummary'> {

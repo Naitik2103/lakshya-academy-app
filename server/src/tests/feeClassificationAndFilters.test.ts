@@ -767,8 +767,12 @@ describe('IST Reporting Windows, Payment Mode Classification & StudentType Filte
       .set('Authorization', `Bearer ${token}`)
       .send({
         firstName: 'Kavita',
-        lastName: 'Rao',
         fatherName: 'Mohan Rao',
+        surname: 'Rao',
+        rollNumber: '01',
+        dob: '2009-06-15',
+        gender: 'FEMALE',
+        address: 'Main Road, Unai',
         mobile: '9876543210',
         branchId: 'br_unai',
         courseId: 'course_jee',

@@ -3,7 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, router, useFocusEffect } from 'expo-router';
-import { Controller, useForm } from 'react-hook-form';
+import { Controller, useForm, useWatch } from 'react-hook-form';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -26,25 +26,28 @@ import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { BatchItem, BranchItem, ClassItem, CourseItem } from '@/types/api';
 import { formatINR } from '@/utils/format';
 import {
+  normalizeRollNumber,
   validateOptionalMobile,
-  validateOptionalName,
+  validateRequiredAddress,
+  validateRequiredIsoDate,
   validateRequiredMobile,
   validateRequiredName,
+  validateRequiredRollNumber,
 } from '@/utils/studentValidation';
 
 const schema = z
   .object({
     firstName: z.string(),
-    lastName: z.string(),
     fatherName: z.string(),
-    motherName: z.string().optional(),
+    surname: z.string(),
+    rollNumber: z.string(),
     mobile: z.string(),
     alternateMobile: z.string().optional(),
     email: z.string().email('Enter a valid email').optional().or(z.literal('')),
-    dob: z.string().optional(),
+    dob: z.string(),
     gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
-    address: z.string().min(4, 'Address is required'),
-    admissionDate: z.string().min(8, 'Admission date (YYYY-MM-DD) is required'),
+    address: z.string(),
+    admissionDate: z.string(),
     branchId: z.string().min(1, 'Branch is required'),
     courseId: z.string().min(1, 'Course is required'),
     classId: z.string().min(1, 'Class is required'),
@@ -57,23 +60,35 @@ const schema = z
     status: z.enum(['ACTIVE', 'INACTIVE', 'COMPLETED', 'LEFT']),
   })
   .superRefine((data, ctx) => {
-    const fnErr = validateRequiredName(data.firstName, 'First name');
+    const fnErr = validateRequiredName(data.firstName, 'Student Name');
     if (fnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstName'], message: fnErr });
 
-    const lnErr = validateRequiredName(data.lastName, 'Last name');
-    if (lnErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lastName'], message: lnErr });
-
-    const fatherErr = validateRequiredName(data.fatherName, "Father's name");
+    const fatherErr = validateRequiredName(data.fatherName, "Father's Name");
     if (fatherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['fatherName'], message: fatherErr });
 
-    const motherErr = validateOptionalName(data.motherName, "Mother's name");
-    if (motherErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['motherName'], message: motherErr });
+    const snErr = validateRequiredName(data.surname, 'Surname');
+    if (snErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['surname'], message: snErr });
+
+    const rollErr = validateRequiredRollNumber(data.rollNumber, 'Roll Number');
+    if (rollErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rollNumber'], message: rollErr });
 
     const mobileErr = validateRequiredMobile(data.mobile, 'Mobile number');
     if (mobileErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mobile'], message: mobileErr });
 
     const altErr = validateOptionalMobile(data.alternateMobile, 'Alternate mobile number');
     if (altErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['alternateMobile'], message: altErr });
+
+    const dobErr = validateRequiredIsoDate(data.dob, 'Date of Birth (DOB)', {
+      disallowFuture: true,
+      minYear: 1950,
+    });
+    if (dobErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['dob'], message: dobErr });
+
+    const addrErr = validateRequiredAddress(data.address, 'Address');
+    if (addrErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['address'], message: addrErr });
+
+    const admErr = validateRequiredIsoDate(data.admissionDate, 'Admission Date', { minYear: 1990 });
+    if (admErr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['admissionDate'], message: admErr });
 
     if (data.studentType !== 'HOSTELLER' && data.studentType !== 'TRAVELLING') {
       ctx.addIssue({
@@ -130,9 +145,9 @@ export default function NewStudentScreen() {
     mode: 'onTouched',
     defaultValues: {
       firstName: '',
-      lastName: '',
       fatherName: '',
-      motherName: '',
+      surname: '',
+      rollNumber: '',
       mobile: '',
       alternateMobile: '',
       email: '',
@@ -153,6 +168,11 @@ export default function NewStudentScreen() {
     },
   });
 
+  const [watchedFirstName = '', watchedSurname = ''] = useWatch({
+    control,
+    name: ['firstName', 'surname'],
+  });
+  const displayNamePreview = [watchedFirstName.trim(), watchedSurname.trim()].filter(Boolean).join(' ');
   const selectedBranchId = watch('branchId');
   const selectedCourseId = watch('courseId');
   const selectedClassId = watch('classId');
@@ -188,11 +208,14 @@ export default function NewStudentScreen() {
     mutationFn: (values: FormValues) => {
       const initialAmt = Number(values.initialPaymentAmount || 0);
       const firstName = values.firstName.trim();
-      const lastName = values.lastName.trim();
-      const fullName = `${firstName} ${lastName}`.trim();
+      const surname = values.surname.trim();
+      const fatherName = values.fatherName.trim();
+      const fullName = `${firstName} ${surname}`.trim();
+      const rollNumber = normalizeRollNumber(values.rollNumber);
       return apiRequest<{
         id: string;
         studentCode: string;
+        rollNumber?: string | null;
         initialReceipt?: {
           id: string;
           receiptNumber: string;
@@ -208,17 +231,17 @@ export default function NewStudentScreen() {
         method: 'POST',
         body: JSON.stringify({
           firstName,
-          lastName,
+          fatherName,
+          surname,
           fullName,
-          fatherName: values.fatherName.trim(),
-          motherName: values.motherName?.trim() || undefined,
+          rollNumber,
           mobile: values.mobile,
           alternateMobile: values.alternateMobile || undefined,
           email: values.email?.trim() || '',
-          dob: values.dob?.trim() || undefined,
+          dob: values.dob.trim(),
           gender: values.gender,
           address: values.address.trim(),
-          admissionDate: values.admissionDate,
+          admissionDate: values.admissionDate.trim(),
           branchId: values.branchId,
           courseId: values.courseId,
           classId: values.classId,
@@ -227,7 +250,7 @@ export default function NewStudentScreen() {
           totalCourseFees: Number(values.totalCourseFees || 0),
           discount: Number(values.discount || 0),
           status: values.status,
-          parentName: values.fatherName.trim(),
+          parentName: fatherName,
           parentMobile: values.mobile,
           ...(initialAmt > 0
             ? {
@@ -345,7 +368,11 @@ export default function NewStudentScreen() {
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScreenHeader title="New Student Admission" subtitle="Auto-generates unique LA-2026 ID" showBack />
+      <ScreenHeader
+        title="New Student Admission"
+        subtitle="Enter Roll Number • Student ID auto-generated"
+        showBack
+      />
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         {serverError ? (
           <View style={styles.errBox}>
@@ -360,32 +387,15 @@ export default function NewStudentScreen() {
             name="firstName"
             render={({ field: { onChange, onBlur, value } }) => (
               <FormField
-                label="First Name"
+                label="Student Name"
                 required
                 keyboardType="default"
                 autoCapitalize="words"
-                placeholder="e.g. Mahesh"
+                placeholder="e.g. Urmi"
                 value={value}
                 onChangeText={onChange}
                 onBlur={onBlur}
                 error={errors.firstName?.message}
-              />
-            )}
-          />
-          <Controller
-            control={control}
-            name="lastName"
-            render={({ field: { onChange, onBlur, value } }) => (
-              <FormField
-                label="Last Name"
-                required
-                keyboardType="default"
-                autoCapitalize="words"
-                placeholder="e.g. Patel"
-                value={value}
-                onChangeText={onChange}
-                onBlur={onBlur}
-                error={errors.lastName?.message}
               />
             )}
           />
@@ -398,25 +408,53 @@ export default function NewStudentScreen() {
                 required
                 keyboardType="default"
                 autoCapitalize="words"
+                placeholder="e.g. Dilipbhai"
                 value={value}
                 onChangeText={onChange}
                 onBlur={onBlur}
+                hint="Stored separately and not added to display Full Name"
                 error={errors.fatherName?.message}
               />
             )}
           />
           <Controller
             control={control}
-            name="motherName"
+            name="surname"
             render={({ field: { onChange, onBlur, value } }) => (
               <FormField
-                label="Mother's Name (Optional)"
+                label="Surname"
+                required
                 keyboardType="default"
                 autoCapitalize="words"
-                value={value ?? ''}
+                placeholder="e.g. Patel"
+                value={value}
                 onChangeText={onChange}
                 onBlur={onBlur}
-                error={errors.motherName?.message}
+                error={errors.surname?.message}
+              />
+            )}
+          />
+          {displayNamePreview ? (
+            <View style={styles.previewBanner}>
+              <Text style={styles.previewBannerLabel}>Full Display Name</Text>
+              <Text style={styles.previewBannerVal}>{displayNamePreview}</Text>
+            </View>
+          ) : null}
+          <Controller
+            control={control}
+            name="rollNumber"
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField
+                label="Roll Number"
+                required
+                keyboardType="default"
+                autoCapitalize="characters"
+                placeholder="e.g. 01 or A-12"
+                value={value}
+                onChangeText={onChange}
+                onBlur={onBlur}
+                hint="Unique within selected Branch, Academic Year & Batch (system LA-YYYY ID auto-generates separately)"
+                error={errors.rollNumber?.message}
               />
             )}
           />
@@ -442,7 +480,7 @@ export default function NewStudentScreen() {
             name="alternateMobile"
             render={({ field: { onChange, onBlur, value } }) => (
               <FormField
-                label="Alternate Mobile (Optional)"
+                label="Alternate Mobile Number (Optional)"
                 keyboardType="number-pad"
                 maxLength={10}
                 placeholder="10-digit mobile number"
@@ -463,8 +501,16 @@ export default function NewStudentScreen() {
           <Controller
             control={control}
             name="dob"
-            render={({ field: { onChange, value } }) => (
-              <FormField label="Date of Birth (YYYY-MM-DD, Optional)" placeholder="2009-05-14" value={value ?? ''} onChangeText={onChange} />
+            render={({ field: { onChange, onBlur, value } }) => (
+              <FormField
+                label="Date of Birth (DOB, YYYY-MM-DD)"
+                required
+                placeholder="2009-05-14"
+                value={value}
+                onChangeText={onChange}
+                onBlur={onBlur}
+                error={errors.dob?.message}
+              />
             )}
           />
           <Controller
@@ -473,6 +519,7 @@ export default function NewStudentScreen() {
             render={({ field: { onChange, value } }) => (
               <OptionPicker
                 label="Gender"
+                required
                 value={value}
                 onSelect={onChange}
                 options={[
@@ -487,7 +534,16 @@ export default function NewStudentScreen() {
             control={control}
             name="address"
             render={({ field: { onChange, onBlur, value } }) => (
-              <FormField label="Address" required multiline value={value} onChangeText={onChange} onBlur={onBlur} error={errors.address?.message} />
+              <FormField
+                label="Address"
+                required
+                multiline
+                placeholder="Full residential address"
+                value={value}
+                onChangeText={onChange}
+                onBlur={onBlur}
+                error={errors.address?.message}
+              />
             )}
           />
         </EditorialCard>
@@ -857,6 +913,20 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   setupNoticeText: { color: colors.accentDark, fontSize: 12.5, fontWeight: '500' },
+  previewBanner: {
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    borderRadius: radius.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: spacing.md,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  previewBannerLabel: { fontSize: 12, fontWeight: '600', color: colors.primaryDark },
+  previewBannerVal: { fontSize: 13.5, fontWeight: '700', color: colors.ink },
   payableBanner: {
     backgroundColor: colors.primarySoft,
     borderRadius: radius.md,
