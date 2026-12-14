@@ -6,6 +6,7 @@ import {
   formatIndianCurrency,
   formatPdfDateTime,
   LakshyaPdfBuilder,
+  OFFICIAL_RECEIPT_EMAIL,
   PDF_COLORS,
   PDF_PAGE,
   resolveFounderSignaturePath,
@@ -63,13 +64,12 @@ export async function buildReceiptPdfBuffer(params: {
   const branchParts = [branch?.name, branch?.address || settings.address, branch?.city, branch?.pincode]
     .filter(Boolean)
     .join(', ');
-  const contactParts = [
-    branch?.phone || settings.phone ? `Phone: ${branch?.phone || settings.phone}` : null,
-    branch?.email || settings.email ? `Email: ${branch?.email || settings.email}` : null,
+  const phoneVal = (branch?.phone || settings.phone || '').trim();
+  const contactLines = [
+    phoneVal ? `Phone: ${phoneVal}` : null,
+    `Email: ${OFFICIAL_RECEIPT_EMAIL}`,
     formatGstinDisplay(settings.gstNumber),
-  ]
-    .filter(Boolean)
-    .join('  •  ');
+  ].filter((line): line is string => Boolean(line));
 
   const academicYear =
     enrichment?.feePayment?.feeAssignment?.academicYear?.name ||
@@ -93,7 +93,7 @@ export async function buildReceiptPdfBuffer(params: {
       academyName,
       tagline: settings.tagline || 'HERE WE CREATE AWAKENED MINDS',
       branchLine: branchParts || undefined,
-      contactLine: contactParts || undefined,
+      contactLines,
       documentTitle: 'OFFICIAL FEE RECEIPT',
       documentNumber: receipt.receiptNumber,
       statusBadge: statusInfo,
@@ -166,11 +166,6 @@ export async function buildReceiptPdfBuffer(params: {
       desc: 'Previously Paid',
       detail: 'Cumulative verified payments prior to this receipt',
       amount: inr(previouslyPaid),
-    },
-    {
-      desc: 'Balance Before Payment',
-      detail: 'Outstanding balance prior to transaction',
-      amount: inr(receipt.previousBalance),
     },
     {
       desc: statusInfo.label === 'REFUNDED' ? 'Refunded Amount' : 'Current Payment',

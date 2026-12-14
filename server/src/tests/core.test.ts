@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FeeStatus, RoleType, type AcademySettings, type Branch, type Prisma, type Receipt } from '@prisma/client';
 import { computeFeeLedger } from '../services/feeCalculator.js';
 import {
   formatGstinDisplay,
   INDIAN_GSTIN_REGEX,
+  LakshyaPdfBuilder,
+  OFFICIAL_RECEIPT_EMAIL,
   resolveFounderSignaturePath,
 } from '../services/pdfDesignSystem.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
@@ -310,6 +312,8 @@ describe('Receipt Helpers & Staff Permissions', () => {
     } as unknown as Receipt;
 
     expect(resolveFounderSignaturePath()).toBeTruthy();
+    const tableSpy = vi.spyOn(LakshyaPdfBuilder.prototype, 'drawTable');
+    const textSpy = vi.spyOn(LakshyaPdfBuilder.prototype, 'drawKeyValueCard');
     const pdf = await buildReceiptPdfBuffer({
       receipt,
       branch,
@@ -324,6 +328,17 @@ describe('Receipt Helpers & Staff Permissions', () => {
     const pdfLatin = pdf.toString('latin1');
     expect(pdfLatin).toContain('/Count 1');
     expect(pdfLatin).not.toContain('OFFICIAL RECEIPT VERIFICATION QR');
+    expect(OFFICIAL_RECEIPT_EMAIL).toBe('lakshyaacademyonline12@gmail.com');
+    const tableCall = tableSpy.mock.calls[0]?.[0];
+    expect(tableCall?.rows.some((r) => String(r.desc).includes('Balance Before Payment'))).toBe(false);
+    expect(tableCall?.rows.some((r) => String(r.desc).includes('Total Course Fees'))).toBe(true);
+    expect(tableCall?.rows.some((r) => String(r.desc).includes('Previously Paid'))).toBe(true);
+    expect(tableCall?.rows.some((r) => String(r.desc).includes('Current Payment'))).toBe(true);
+    expect(tableCall?.totalsRow?.desc).toBe('Remaining Balance');
+    const builderInstance = tableSpy.mock.instances[0];
+    expect(builderInstance.headerOptions.contactLines).toContain('Email: lakshyaacademyonline12@gmail.com');
+    tableSpy.mockRestore();
+    textSpy.mockRestore();
   });
 
   it('enforces granular staff permissions while keeping admin full access', () => {

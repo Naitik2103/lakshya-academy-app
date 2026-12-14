@@ -22,6 +22,7 @@ interface ReceiptDetailResponse {
 }
 
 const FOUNDER_SIGNATURE = require('../../../../../assets/branding/founder-signature.png');
+const OFFICIAL_RECEIPT_EMAIL = 'lakshyaacademyonline12@gmail.com';
 
 function escapeHtml(raw: string): string {
   return raw
@@ -89,18 +90,13 @@ export default function ReceiptDetailScreen() {
   const branchAddress = [receipt.branch?.address || settings?.address, receipt.branch?.city]
     .filter(Boolean)
     .join(', ');
-  const contactLine = [
-    receipt.branch?.phone || settings?.phone,
-    receipt.branch?.email || settings?.email,
-  ]
-    .filter(Boolean)
-    .join(' • ');
+  const phoneDisplay = (receipt.branch?.phone || settings?.phone || '').trim();
+  const emailDisplay = `Email: ${OFFICIAL_RECEIPT_EMAIL}`;
 
   const totalCourseFees = Number(receipt.totalCourseFees ?? receipt.previousBalance);
   const previouslyPaid = Number(
     receipt.previouslyPaid ?? Math.max(0, totalCourseFees - Number(receipt.previousBalance))
   );
-  const previousBalance = Number(receipt.previousBalance);
   const amountPaidNum = Number(receipt.amountPaid);
   const remainingBalance = Number(receipt.remainingBalance);
   const academicYear =
@@ -176,12 +172,13 @@ export default function ReceiptDetailScreen() {
         <html>
           <body style="font-family: Helvetica, Arial, sans-serif; padding: 28px; color: #202A32;">
             <div style="border-top: 6px solid #238C73; padding-top: 16px; display: flex; justify-content: space-between; gap: 16px;">
-              <div>
+              <div style="flex: 1; min-width: 220px;">
                 <div style="font-size:10px; font-weight:700; color:#1A6B57; letter-spacing:0.6px;">ACADEMY DETAILS</div>
                 <h1 style="margin:4px 0 0; color:#1A6B57; font-size:20px;">${escapeHtml(academyName)}</h1>
-                <p style="margin:3px 0; color:#B87400; font-size:10px; font-weight:700;">${escapeHtml(tagline)}</p>
-                ${branchAddress ? `<p style="margin:4px 0; color:#737D83; font-size:12px;">${escapeHtml(branchAddress)}</p>` : ''}
-                ${contactLine ? `<p style="margin:2px 0; color:#737D83; font-size:12px;">${escapeHtml(contactLine)}</p>` : ''}
+                <p style="margin:3px 0 6px; color:#B87400; font-size:10px; font-weight:700;">${escapeHtml(tagline)}</p>
+                ${branchAddress ? `<p style="margin:2px 0; color:#475258; font-size:12px;">${escapeHtml(branchAddress)}</p>` : ''}
+                ${phoneDisplay ? `<p style="margin:2px 0; color:#737D83; font-size:12px;">Phone: ${escapeHtml(phoneDisplay)}</p>` : ''}
+                <p style="margin:2px 0; color:#737D83; font-size:12px; white-space:nowrap;">${escapeHtml(emailDisplay)}</p>
                 <p style="margin:3px 0 0; color:#202A32; font-size:12px; font-weight:700;">${escapeHtml(gstDisplay)}</p>
               </div>
               <div style="background:#EAF7F3; border: 1px solid #BCE8DC; padding:12px 16px; border-radius:8px; text-align:right; min-width:190px;">
@@ -214,10 +211,9 @@ export default function ReceiptDetailScreen() {
             </div>
             <table style="width:100%; margin-top:18px; border-collapse:collapse; font-size:13px;">
               <tr style="background:#238C73; color:#fff;"><th style="text-align:left; padding:10px;">Payment Details</th><th style="text-align:right; padding:10px;">Amount</th></tr>
-              <tr><td style="padding:10px; border-bottom:1px solid #E3E6E2;">Total Course Fees</td><td style="text-align:right; padding:10px; border-bottom:1px solid #E3E6E2;">${escapeHtml(formatINR(totalCourseFees, true))}</td></tr>
+              <tr><td style="padding:10px; border-bottom:1px solid #E3E6E2;">Total Course Fees (Net Payable)</td><td style="text-align:right; padding:10px; border-bottom:1px solid #E3E6E2;">${escapeHtml(formatINR(totalCourseFees, true))}</td></tr>
               <tr><td style="padding:10px; border-bottom:1px solid #E3E6E2;">Previously Paid</td><td style="text-align:right; padding:10px; border-bottom:1px solid #E3E6E2;">${escapeHtml(formatINR(previouslyPaid, true))}</td></tr>
-              <tr><td style="padding:10px; border-bottom:1px solid #E3E6E2;">Balance Before Payment</td><td style="text-align:right; padding:10px; border-bottom:1px solid #E3E6E2;">${escapeHtml(formatINR(previousBalance, true))}</td></tr>
-              <tr><td style="padding:10px; border-bottom:1px solid #E3E6E2; font-weight:700; color:#1E8268;">Current Payment</td><td style="text-align:right; padding:10px; border-bottom:1px solid #E3E6E2; font-weight:700; color:#1E8268;">${escapeHtml(formatINR(amountPaidNum, true))}</td></tr>
+              <tr><td style="padding:10px; border-bottom:1px solid #E3E6E2; font-weight:700; color:#1E8268;">${statusInfo.label === 'REFUNDED' ? 'Refunded Amount' : 'Current Payment'}</td><td style="text-align:right; padding:10px; border-bottom:1px solid #E3E6E2; font-weight:700; color:#1E8268;">${escapeHtml(formatINR(Math.abs(amountPaidNum), true))}</td></tr>
               <tr style="background:#F7F8F6;"><td style="padding:10px; font-weight:700;">Remaining Balance</td><td style="text-align:right; padding:10px; font-weight:700;">${escapeHtml(formatINR(remainingBalance, true))}</td></tr>
             </table>
             ${receipt.amountInWords ? `<p style="margin-top:14px; background:#FFF8E6; border:1px solid #FDE09B; padding:10px 12px; font-size:12px;"><strong>Amount in Words:</strong> ${escapeHtml(receipt.amountInWords)}</p>` : ''}
@@ -278,14 +274,24 @@ export default function ReceiptDetailScreen() {
             <Text style={styles.sectionKicker}>ACADEMY DETAILS</Text>
             <View style={styles.brandHead}>
               <LakshyaLogo size={54} bordered borderRadius={8} padding={2} />
-              <View style={{ flex: 1 }}>
+              <View style={styles.brandTextCol}>
                 <Text style={styles.academyTitle}>{academyName.toUpperCase()}</Text>
                 <Text style={styles.tagline}>{tagline.toUpperCase()}</Text>
                 {receipt.branch?.name ? (
                   <Text style={styles.academyBranch}>{receipt.branch.name}</Text>
                 ) : null}
                 {branchAddress ? <Text style={styles.academySub}>{branchAddress}</Text> : null}
-                {contactLine ? <Text style={styles.academySub}>{contactLine}</Text> : null}
+                {phoneDisplay ? (
+                  <Text style={styles.academySub}>Phone: {phoneDisplay}</Text>
+                ) : null}
+                <Text
+                  style={styles.academyEmail}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                >
+                  {emailDisplay}
+                </Text>
                 <Text style={[styles.academySub, { fontWeight: '700', color: colors.ink }]}>{gstDisplay}</Text>
               </View>
             </View>
@@ -352,9 +358,8 @@ export default function ReceiptDetailScreen() {
           <View style={styles.sectionBlock}>
             <Text style={styles.sectionKicker}>PAYMENT DETAILS</Text>
             <View style={styles.table}>
-              <TableRow label="Total Course Fees" value={formatINR(totalCourseFees, true)} />
+              <TableRow label="Total Course Fees (Net Payable)" value={formatINR(totalCourseFees, true)} />
               <TableRow label="Previously Paid" value={formatINR(previouslyPaid, true)} />
-              <TableRow label="Balance Before Payment" value={formatINR(previousBalance, true)} />
               <TableRow
                 label={statusInfo.label === 'REFUNDED' ? 'Refunded Amount' : 'Current Payment'}
                 value={formatINR(Math.abs(amountPaidNum), true)}
@@ -503,11 +508,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.border,
     marginVertical: 14,
   },
-  brandHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  brandHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  brandTextCol: { flex: 1, minWidth: 0 },
   academyTitle: { fontSize: 15.5, fontWeight: '700', color: colors.ink },
   tagline: { fontSize: 9.5, fontWeight: '700', color: colors.accentDark, letterSpacing: 0.5, marginTop: 2 },
   academyBranch: { fontSize: 12, fontWeight: '600', color: colors.primaryDark, marginTop: 3 },
   academySub: { fontSize: 11.5, color: colors.slateMuted, marginTop: 2, lineHeight: 16 },
+  academyEmail: { fontSize: 11.5, color: colors.slateMuted, marginTop: 2, lineHeight: 16 },
   receiptBanner: {
     backgroundColor: colors.primarySoft,
     borderWidth: 1,

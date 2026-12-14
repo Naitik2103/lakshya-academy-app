@@ -7,6 +7,7 @@ import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
 
 export const INDIAN_GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+export const OFFICIAL_RECEIPT_EMAIL = 'lakshyaacademyonline12@gmail.com';
 
 export function formatGstinDisplay(gstNumber?: string | null): string {
   const normalized = (gstNumber || '').trim().toUpperCase();
@@ -101,6 +102,7 @@ export interface PdfHeaderOptions {
   tagline?: string | null;
   branchLine?: string | null;
   contactLine?: string | null;
+  contactLines?: string[] | null;
   documentTitle: string;
   documentSubtitle?: string | null;
   documentNumber?: string | null;
@@ -303,7 +305,7 @@ export class LakshyaPdfBuilder {
     }
 
     const identityX = logoPath ? x + logoBoxSize + 14 : x;
-    const rightBadgeWidth = 178;
+    const rightBadgeWidth = 166;
     const identityWidth = PDF_PAGE.width - PDF_PAGE.marginX - rightBadgeWidth - 12 - identityX;
 
     let infoY = headerTop + 2;
@@ -319,13 +321,25 @@ export class LakshyaPdfBuilder {
     infoY = doc.y + 3;
 
     if (headerOptions.branchLine) {
-      doc.fillColor(PDF_COLORS.slate).font(fonts.regular).fontSize(8.2).text(headerOptions.branchLine, identityX, infoY, {
+      doc.fillColor(PDF_COLORS.slate).font(fonts.regular).fontSize(8.1).text(headerOptions.branchLine, identityX, infoY, {
         width: identityWidth,
       });
-      infoY = doc.y + 1;
+      infoY = doc.y + 2;
     }
 
-    if (headerOptions.contactLine) {
+    if (headerOptions.contactLines && headerOptions.contactLines.length > 0) {
+      for (const line of headerOptions.contactLines) {
+        const isGstin = line.startsWith('GSTIN:');
+        doc
+          .fillColor(isGstin ? PDF_COLORS.charcoal : PDF_COLORS.muted)
+          .font(isGstin ? fonts.bold : fonts.regular)
+          .fontSize(7.8)
+          .text(line, identityX, infoY, {
+            width: identityWidth,
+          });
+        infoY = doc.y + 1.5;
+      }
+    } else if (headerOptions.contactLine) {
       doc.fillColor(PDF_COLORS.muted).font(fonts.regular).fontSize(8).text(headerOptions.contactLine, identityX, infoY, {
         width: identityWidth,
       });
