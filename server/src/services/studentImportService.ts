@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx';
 import { computeFeeLedger, roundMoney } from './feeCalculator.js';
 import { normalizeEmailAddress } from './emailOtpService.js';
 import { nextStudentCode } from './sequenceService.js';
+import { formatStudentReference } from '../utils/studentReference.js';
 import {
   normalizeRollNumber,
   resolveStudentFullName,
@@ -102,6 +103,7 @@ export interface BatchImportPreviewRow {
   courseName?: string;
   className?: string;
   batchName?: string;
+  studentReference: string;
   isValid: boolean;
   isDuplicate: boolean;
   duplicateReason?: string;
@@ -751,9 +753,9 @@ export function buildBatchImportTemplateFile(params: {
       'No financial or fee columns are used in bulk import; configure fees and collect payments later in Fees Management.',
       '',
       'TEMPLATE COLUMNS (11 FIELDS):',
-      '1. Student Name (Required): Letters and spaces only (e.g. Urmi). Combined with Surname to form Full Name ("Urmi Patel").',
-      "2. Father's Name (Required): Letters and spaces only (e.g. Dilipbhai). Stored separately and NOT included in Full Display Name.",
-      '3. Surname (Required): Letters and spaces only (e.g. Patel). Combined with Student Name as "<Student Name> <Surname>".',
+      '1. Student Name (Required): Letters and spaces only (e.g. Urmi). Combined with Father\'s Name and Surname to form Full Display Name ("Urmi Dilipbhai Patel").',
+      "2. Father's Name (Required): Letters and spaces only (e.g. Dilipbhai). Stored separately AND included as middle name in Full Display Name.",
+      '3. Surname (Required): Letters and spaces only (e.g. Patel). Combined as "<Student Name> <Father\'s Name> <Surname>".',
       '4. Roll Number (Required): Staff-assigned roll number unique within Branch + Academic Year + Batch (e.g. 01 or A-01). Case-insensitive, normalized uppercase.',
       '5. Mobile Number (Required): Exact 10-digit Indian mobile number (digits only).',
       '6. Alternate Mobile Number (Optional): Exact 10-digit Indian mobile number if entered.',
@@ -858,9 +860,9 @@ export function buildBatchImportTemplateFile(params: {
     ['Fee & Payments', 'No fee or payment columns in template; configure or collect fees later in Fees Management'],
     [],
     ['Column Name', 'Required?', 'Accepted Format / Values', 'Notes'],
-    ['Student Name', 'Yes', 'Alphabetic characters & spaces only', 'Combined with Surname as "<Student Name> <Surname>" (e.g. Urmi Patel)'],
-    ["Father's Name", 'Yes', 'Alphabetic characters & spaces only', 'Stored separately from Full Display Name'],
-    ['Surname', 'Yes', 'Alphabetic characters & spaces only', 'Combined with Student Name as "<Student Name> <Surname>"'],
+    ['Student Name', 'Yes', 'Alphabetic characters & spaces only', 'Combined as "<Student Name> <Father\'s Name> <Surname>" (e.g. Urmi Dilipbhai Patel)'],
+    ["Father's Name", 'Yes', 'Alphabetic characters & spaces only', 'Stored separately and included in Full Display Name'],
+    ['Surname', 'Yes', 'Alphabetic characters & spaces only', 'Combined as "<Student Name> <Father\'s Name> <Surname>"'],
     ['Roll Number', 'Yes', 'Letters, digits, hyphens, slashes (trimmed uppercase)', 'Must be unique within Branch + Academic Year + Batch'],
     ['Mobile Number', 'Yes', '10 digits only (0-9)', 'Unique student mobile identifier; no spaces or +91 prefix'],
     ['Alternate Mobile Number', 'No', '10 digits only (0-9)', 'Leave blank if unavailable'],
@@ -992,7 +994,9 @@ export async function previewBatchStudentImport(params: {
     const surnameErr = validateRequiredName(surname, 'Surname');
     if (surnameErr) errors.push(surnameErr);
     const fullName =
-      resolveStudentFullName({ firstName, surname }) || [firstName, surname].filter(Boolean).join(' ') || '';
+      resolveStudentFullName({ firstName, fatherName, surname }) ||
+      [firstName, fatherName, surname].filter(Boolean).join(' ') ||
+      '';
 
     const rollErr = validateRequiredRollNumber(rollRaw, 'Roll Number');
     if (rollErr) errors.push(rollErr);
@@ -1107,6 +1111,12 @@ export async function previewBatchStudentImport(params: {
       courseName: courseName || batch.course.name,
       className: className || batch.academicClass.name,
       batchName: batchName || batch.name,
+      studentReference: formatStudentReference({
+        batchCode: batch.code,
+        batchName: batch.name,
+        branchName: batch.branch.name,
+        rollNumber,
+      }),
       isValid: errors.length === 0,
       isDuplicate,
       duplicateReason: duplicateReasons.length ? duplicateReasons.join('; ') : undefined,
@@ -1249,7 +1259,7 @@ export async function commitBatchStudentImport(params: {
       firstName,
       fatherName,
       surname,
-      fullName: resolveStudentFullName({ firstName, surname })!,
+      fullName: resolveStudentFullName({ firstName, fatherName, surname })!,
       rollNumber,
       mobile,
       alternateMobile: alternateMobile || null,
@@ -1362,6 +1372,7 @@ export async function commitBatchStudentImport(params: {
         const importedStudents: Array<{
           id: string;
           studentCode: string;
+          studentReference: string;
           rollNumber: string;
           fullName: string;
           mobile: string;
@@ -1456,6 +1467,13 @@ export async function commitBatchStudentImport(params: {
           importedStudents.push({
             id: student.id,
             studentCode: student.studentCode,
+            studentReference: formatStudentReference({
+              batchCode: batch.code,
+              batchName: batch.name,
+              branchName: batch.branch.name,
+              rollNumber: r.rollNumber,
+              studentCode: student.studentCode,
+            }),
             rollNumber: r.rollNumber,
             fullName: student.fullName,
             mobile: student.mobile,

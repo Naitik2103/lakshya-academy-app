@@ -3,6 +3,85 @@ import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 import { buildApiUrl, getAuthHeaders } from '@/api/client';
 
+export const MAX_SPREADSHEET_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+export interface PickedSpreadsheetAsset {
+  uri: string;
+  name?: string | null;
+  mimeType?: string | null;
+  size?: number | null;
+  file?: Blob;
+}
+
+export function resolveSpreadsheetMimeType(filename: string, reportedMimeType?: string | null): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.xlsx')) {
+    return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  }
+  if (lower.endsWith('.xls')) {
+    return 'application/vnd.ms-excel';
+  }
+  if (lower.endsWith('.csv')) {
+    return 'text/csv';
+  }
+  return reportedMimeType?.trim() || 'application/octet-stream';
+}
+
+/**
+ * Builds a multipart/form-data payload compatible with both Expo SDK 58 Winter fetch
+ * (`convertFormDataAsync` expects `Blob` or `{ name, type, bytes() }`, not `{ uri }`)
+ * and Web `File`/`Blob`.
+ */
+export async function buildSpreadsheetUploadFormData(
+  asset: PickedSpreadsheetAsset,
+  platformOs: string = Platform.OS
+): Promise<{ formData: FormData; filename: string; mimeType: string }> {
+  const filename = (asset.name || 'students-import.xlsx').trim();
+  if (!/\.(xlsx|xls|csv)$/i.test(filename)) {
+    throw new Error('Only .xlsx, .xls, and .csv files are supported.');
+  }
+  if (typeof asset.size === 'number' && asset.size > MAX_SPREADSHEET_UPLOAD_BYTES) {
+    throw new Error('Selected file exceeds the 10 MB size limit.');
+  }
+
+  const mimeType = resolveSpreadsheetMimeType(filename, asset.mimeType);
+  const formData = new FormData();
+
+  if (platformOs === 'web' && asset.file) {
+    if (asset.file.size > MAX_SPREADSHEET_UPLOAD_BYTES) {
+      throw new Error('Selected file exceeds the 10 MB size limit.');
+    }
+    if (asset.file.size === 0) {
+      throw new Error('Selected file is empty.');
+    }
+    formData.append('file', asset.file, filename);
+    return { formData, filename, mimeType };
+  }
+
+  const localFile = new File(asset.uri);
+  if (typeof localFile.size === 'number' && localFile.size > MAX_SPREADSHEET_UPLOAD_BYTES) {
+    throw new Error('Selected file exceeds the 10 MB size limit.');
+  }
+
+  const fileBytes = await localFile.bytes();
+  if (!fileBytes || fileBytes.byteLength === 0) {
+    throw new Error('Selected file is empty.');
+  }
+  if (fileBytes.byteLength > MAX_SPREADSHEET_UPLOAD_BYTES) {
+    throw new Error('Selected file exceeds the 10 MB size limit.');
+  }
+
+  // Expo Winter fetch convertFormDataAsync reads `.name`, `.type`, and `await entry.bytes()`.
+  const expoFormPart = {
+    name: filename,
+    type: mimeType,
+    bytes: async () => fileBytes,
+  };
+  formData.append('file', expoFormPart as unknown as Blob);
+
+  return { formData, filename, mimeType };
+}
+
 export async function downloadBackendFileToCache(params: {
   path: string;
   queryParams?: Record<string, string | number | boolean | undefined>;

@@ -6,6 +6,7 @@ import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
 import { createRouter } from '../utils/createRouter.js';
 import { isOnlinePaymentMethod, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
+import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -79,6 +80,7 @@ router.get('/', authenticate, async (req, res) => {
       { receiptNumber: { contains: search, mode: 'insensitive' } },
       { studentName: { contains: search, mode: 'insensitive' } },
       { studentCode: { contains: search, mode: 'insensitive' } },
+      { student: { rollNumber: { contains: search, mode: 'insensitive' } } },
       { transactionRef: { contains: search, mode: 'insensitive' } },
       { batchName: { contains: search, mode: 'insensitive' } },
     ];
@@ -91,11 +93,14 @@ router.get('/', authenticate, async (req, res) => {
       student: {
         select: {
           id: true,
+          studentCode: true,
+          rollNumber: true,
           studentType: true,
           academicYearId: true,
           classId: true,
           batchId: true,
-          batch: { select: { id: true, name: true } },
+          branch: { select: { id: true, name: true } },
+          batch: { select: { id: true, code: true, name: true } },
           academicClass: { select: { id: true, name: true } },
         },
       },
@@ -109,7 +114,14 @@ router.get('/', authenticate, async (req, res) => {
     orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
   });
 
-  res.json(receipts);
+  res.json(
+    receipts.map((r) => ({
+      ...r,
+      studentReference: buildStudentReferenceFromRelations(
+        r.student ?? { studentCode: r.studentCode, branch: r.branch }
+      ),
+    }))
+  );
 });
 
 function receiptDetailInclude() {
@@ -133,9 +145,13 @@ function receiptDetailInclude() {
     },
     student: {
       select: {
+        studentCode: true,
+        rollNumber: true,
         mobile: true,
         fatherName: true,
         studentType: true,
+        branch: { select: { name: true } },
+        batch: { select: { code: true, name: true } },
         academicYear: { select: { name: true } },
         parents: {
           take: 1,
@@ -170,8 +186,14 @@ router.get('/:id', authenticate, async (req, res) => {
   }
 
   const settings = await getAcademySettingsOrDefault();
+  const studentReference = buildStudentReferenceFromRelations(
+    receipt.student ?? { studentCode: receipt.studentCode, branch: receipt.branch }
+  );
   res.json({
-    receipt,
+    receipt: {
+      ...receipt,
+      studentReference,
+    },
     settings,
   });
 });

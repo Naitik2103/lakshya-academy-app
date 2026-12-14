@@ -20,6 +20,7 @@ import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { AdminDashboardResponse } from '@/types/api';
 import { formatDate, formatINR, formatPaymentMethod, formatShortINR } from '@/utils/format';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 
 export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
@@ -280,7 +281,8 @@ export default function DashboardScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.rowTitle}>{item.student.fullName}</Text>
                     <Text style={styles.rowSub}>
-                      {item.student.studentCode} • {item.student.batch.name} • Due {formatDate(item.dueDate)}
+                      {getStudentDisplayReference(item.student)} • {item.student.batch.name} • Due{' '}
+                      {formatDate(item.dueDate)}
                     </Text>
                   </View>
                   <View style={{ alignItems: 'flex-end', gap: 4 }}>

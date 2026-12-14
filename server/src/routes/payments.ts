@@ -17,6 +17,7 @@ import {
   normalizeStudentTypeFilter,
 } from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
+import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -113,6 +114,7 @@ router.get('/', authenticate, async (req, res) => {
       { referenceNumber: { contains: search, mode: 'insensitive' } },
       { receipt: { receiptNumber: { contains: search, mode: 'insensitive' } } },
       { student: { fullName: { contains: search, mode: 'insensitive' } } },
+      { student: { rollNumber: { contains: search, mode: 'insensitive' } } },
       { student: { studentCode: { contains: search, mode: 'insensitive' } } },
       { student: { batch: { name: { contains: search, mode: 'insensitive' } } } },
     ];
@@ -126,13 +128,14 @@ router.get('/', authenticate, async (req, res) => {
         select: {
           id: true,
           studentCode: true,
+          rollNumber: true,
           fullName: true,
           studentType: true,
           academicYearId: true,
           classId: true,
           course: { select: { name: true } },
           academicClass: { select: { id: true, name: true } },
-          batch: { select: { id: true, name: true } },
+          batch: { select: { id: true, code: true, name: true } },
         },
       },
       branch: { select: { id: true, name: true, code: true } },
@@ -142,7 +145,15 @@ router.get('/', authenticate, async (req, res) => {
     },
   });
 
-  res.json(payments);
+  res.json(
+    payments.map((p) => ({
+      ...p,
+      student: {
+        ...p.student,
+        studentReference: buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
+      },
+    }))
+  );
 });
 
 router.post(

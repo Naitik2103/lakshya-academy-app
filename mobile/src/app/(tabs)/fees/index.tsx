@@ -41,6 +41,7 @@ import type {
   StudentListItem,
 } from '@/types/api';
 import { formatDate, formatINR, formatPaymentMethod, formatStudentType } from '@/utils/format';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 
 type FeeTab = 'dues' | 'payments' | 'receipts';
 
@@ -424,7 +425,7 @@ export default function FeesScreen() {
                   <View style={styles.rowTop}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.code}>
-                        {item.student?.studentCode}
+                        {item.student ? getStudentDisplayReference(item.student) : ''}
                         {item.student?.studentType
                           ? ` • ${formatStudentType(item.student.studentType)}`
                           : ''}
@@ -520,7 +521,10 @@ export default function FeesScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.name}>{item.student?.fullName || 'Student'}</Text>
                     <Text style={styles.sub}>
-                      {item.student?.studentCode} • {formatPaymentMethod(item.paymentMethod)}
+                      {item.student
+                        ? getStudentDisplayReference({ ...item.student, branch: item.branch })
+                        : ''}{' '}
+                      • {formatPaymentMethod(item.paymentMethod)}
                       {item.student?.studentType
                         ? ` • ${formatStudentType(item.student.studentType)}`
                         : ''}
@@ -602,7 +606,13 @@ export default function FeesScreen() {
                       <Text style={styles.code}>{item.receiptNumber}</Text>
                       <Text style={styles.name}>{item.studentName}</Text>
                       <Text style={styles.sub}>
-                        {item.studentCode} • {formatDate(item.paymentDate)} • {formatPaymentMethod(item.paymentMethod)}
+                        {item.studentReference ||
+                          getStudentDisplayReference(
+                            item.student
+                              ? { ...item.student, studentCode: item.studentCode, branch: item.branch }
+                              : { studentCode: item.studentCode, branch: item.branch }
+                          )}{' '}
+                        • {formatDate(item.paymentDate)} • {formatPaymentMethod(item.paymentMethod)}
                       </Text>
                     </View>
                     <View style={{ alignItems: 'flex-end', gap: 4 }}>

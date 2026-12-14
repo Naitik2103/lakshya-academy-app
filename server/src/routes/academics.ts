@@ -6,6 +6,7 @@ import { requirePermission, requireRoles, resolveBranchFilter } from '../middlew
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import { createRouter } from '../utils/createRouter.js';
+import { formatStudentReference } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -577,6 +578,13 @@ router.get('/batches/:id', authenticate, async (req, res) => {
     return {
       id: s.id,
       studentCode: s.studentCode,
+      studentReference: formatStudentReference({
+        batchCode: batch.code,
+        batchName: batch.name,
+        branchName: batch.branch.name,
+        rollNumber: s.rollNumber,
+        studentCode: s.studentCode,
+      }),
       rollNumber: s.rollNumber,
       firstName: s.firstName,
       fatherName: s.fatherName,

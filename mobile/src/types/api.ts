@@ -152,6 +152,8 @@ export interface FeeAssignmentItem {
   student?: {
     id: string;
     studentCode: string;
+    rollNumber?: string | null;
+    studentReference?: string;
     fullName: string;
     mobile: string;
     studentType?: StudentType | null;
@@ -160,7 +162,7 @@ export interface FeeAssignmentItem {
     branch?: { id: string; name: string };
     course?: { id?: string; name: string };
     academicClass?: { id?: string; name: string };
-    batch?: { id: string; name: string };
+    batch?: { id: string; code?: string; name: string };
   };
   academicYear?: { id?: string; name: string };
 }
@@ -173,6 +175,7 @@ export interface ReceiptItem {
   branchId: string;
   studentName: string;
   studentCode: string;
+  studentReference?: string;
   className: string;
   courseName: string;
   batchName: string | null;
@@ -189,14 +192,17 @@ export interface ReceiptItem {
   branch?: BranchItem;
   student?: {
     id?: string;
+    studentCode?: string;
+    rollNumber?: string | null;
     mobile?: string | null;
     fatherName?: string | null;
     studentType?: StudentType | null;
     academicYearId?: string;
     classId?: string;
     batchId?: string;
+    branch?: { id?: string; name: string } | null;
     academicClass?: { id?: string; name: string } | null;
-    batch?: { id?: string; name: string } | null;
+    batch?: { id?: string; code?: string; name: string } | null;
     academicYear?: { name: string } | null;
     parents?: { parent: { fullName: string; mobile: string } }[];
   } | null;
@@ -232,14 +238,17 @@ export interface PaymentItem {
   student?: {
     id: string;
     studentCode: string;
+    rollNumber?: string | null;
+    studentReference?: string;
     fullName: string;
     studentType?: StudentType | null;
     academicYearId?: string;
     classId?: string;
     course?: { name: string };
     academicClass?: { id?: string; name: string };
-    batch?: { id?: string; name: string };
+    batch?: { id?: string; code?: string; name: string };
   };
+  branch?: { id?: string; name: string; code?: string };
   feeAssignment?: { id: string; title: string; remainingAmount: number | string; status: FeeStatus };
   receipt?: ReceiptItem | null;
 }
@@ -247,6 +256,7 @@ export interface PaymentItem {
 export interface StudentListItem {
   id: string;
   studentCode: string;
+  studentReference?: string;
   rollNumber?: string | null;
   firstName?: string | null;
   fullName: string;
@@ -295,6 +305,7 @@ export interface BatchImportPreviewRow {
   courseName?: string;
   className?: string;
   batchName?: string;
+  studentReference?: string;
   isValid: boolean;
   isDuplicate: boolean;
   duplicateReason?: string;
@@ -346,6 +357,7 @@ export interface BatchImportCommitResponse {
   importedStudents: {
     id: string;
     studentCode: string;
+    studentReference?: string;
     rollNumber: string;
     fullName: string;
     mobile: string;
@@ -414,7 +426,16 @@ export interface AdminDashboardResponse {
       dueDate: string;
       remainingAmount: number;
       status: FeeStatus;
-      student: { id: string; studentCode: string; fullName: string; mobile: string; batch: { name: string } };
+      student: {
+        id: string;
+        studentCode: string;
+        studentReference?: string;
+        rollNumber?: string | null;
+        fullName: string;
+        mobile: string;
+        branch?: { name: string };
+        batch: { code?: string; name: string };
+      };
     }[];
     overdueStudents: {
       assignmentId: string;
@@ -422,7 +443,16 @@ export interface AdminDashboardResponse {
       dueDate: string;
       remainingAmount: number;
       status: FeeStatus;
-      student: { id: string; studentCode: string; fullName: string; mobile: string; batch: { name: string } };
+      student: {
+        id: string;
+        studentCode: string;
+        studentReference?: string;
+        rollNumber?: string | null;
+        fullName: string;
+        mobile: string;
+        branch?: { name: string };
+        batch: { code?: string; name: string };
+      };
     }[];
   };
 }
@@ -450,12 +480,15 @@ export interface TeacherDashboardResponse {
   students: {
     id: string;
     studentCode: string;
+    studentReference?: string;
+    rollNumber?: string | null;
     fullName: string;
     mobile: string;
     email: string | null;
+    branch?: { name: string };
     course: { name: string };
     academicClass: { name: string };
-    batch: { name: string; timing: string };
+    batch: { code?: string; name: string; timing: string };
   }[];
 }
 
@@ -494,13 +527,15 @@ export interface AcademySettingsData {
 export interface StudentPortalData {
   id: string;
   studentCode: string;
+  studentReference?: string;
+  rollNumber?: string | null;
   fullName: string;
   email: string | null;
   mobile: string;
   branch: { id: string; name: string; code: string };
   course: { id: string; name: string };
   academicClass: { id: string; name: string };
-  batch: { id: string; name: string; timing?: string };
+  batch: { id: string; code?: string; name: string; timing?: string };
   academicYear?: { id: string; name: string };
   feeAssignments: FeeAssignmentItem[];
   payments: PaymentItem[];
@@ -522,6 +557,8 @@ export interface ParentDashboardResponse {
   children: {
     id: string;
     studentCode: string;
+    studentReference?: string;
+    rollNumber?: string | null;
     fullName: string;
     branchName: string;
     courseName: string;

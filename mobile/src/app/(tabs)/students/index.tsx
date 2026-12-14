@@ -23,6 +23,7 @@ import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { BatchItem, CourseItem, StudentListItem } from '@/types/api';
 import { formatDate, formatINR, formatStudentType } from '@/utils/format';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 
 interface StudentsPageResponse {
   data: StudentListItem[];
@@ -252,7 +253,7 @@ export default function StudentsListScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.code}>
                       {item.rollNumber ? `Roll ${item.rollNumber} • ` : ''}
-                      {item.studentCode} • {formatStudentType(item.studentType)}
+                      {getStudentDisplayReference(item)} • {formatStudentType(item.studentType)}
                     </Text>
                     <Text style={styles.name}>{item.fullName}</Text>
                     <Text style={styles.meta}>

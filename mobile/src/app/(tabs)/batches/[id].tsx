@@ -13,11 +13,13 @@ import { useAuthStore } from '@/store/authStore';
 import { colors, spacing, typography } from '@/theme/tokens';
 import type { BatchItem, FeeStatus, StudentType } from '@/types/api';
 import { formatDate, formatINR, formatStudentType } from '@/utils/format';
+import { formatStudentReference } from '@/utils/studentReference';
 
 interface BatchDetailResponse extends BatchItem {
   students: {
     id: string;
     studentCode: string;
+    studentReference?: string;
     rollNumber?: string | null;
     fullName: string;
     mobile: string;
@@ -230,7 +232,15 @@ export default function BatchDetailScreen() {
                   </Text>
                   <Text style={styles.rowTitle}>{st.fullName}</Text>
                   <Text style={styles.rowSub}>
-                    {st.studentCode} • {st.mobile}
+                    {st.studentReference ||
+                      formatStudentReference({
+                        batchCode: b.code,
+                        batchName: b.name,
+                        branchName: b.branch?.name,
+                        rollNumber: st.rollNumber,
+                        studentCode: st.studentCode,
+                      })}{' '}
+                    • {st.mobile}
                   </Text>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>

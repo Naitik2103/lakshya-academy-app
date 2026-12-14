@@ -53,6 +53,10 @@ import {
 import { amountToIndianWords } from '../utils/numberToWords.js';
 import { generateTemporaryPassword } from '../utils/password.js';
 import {
+  buildStudentReferenceFromRelations,
+  formatStudentReference,
+} from '../utils/studentReference.js';
+import {
   normalizeRollNumber,
   resolveStudentFullName,
   validateOptionalMobile,
@@ -469,6 +473,8 @@ router.get(
         { surname: { contains: search, mode: 'insensitive' } },
         { rollNumber: { contains: search, mode: 'insensitive' } },
         { studentCode: { contains: search, mode: 'insensitive' } },
+        { batch: { code: { contains: search, mode: 'insensitive' } } },
+        { branch: { name: { contains: search, mode: 'insensitive' } } },
         { mobile: { contains: search } },
         { email: { contains: search, mode: 'insensitive' } },
       ];
@@ -529,6 +535,7 @@ router.get(
 
       return {
         ...s,
+        studentReference: buildStudentReferenceFromRelations(s),
         feeSummary: {
           totalFees,
           paidFees,
@@ -1176,6 +1183,10 @@ router.get(
     if (search) {
       where.OR = [
         { fullName: { contains: search, mode: 'insensitive' } },
+        { firstName: { contains: search, mode: 'insensitive' } },
+        { fatherName: { contains: search, mode: 'insensitive' } },
+        { surname: { contains: search, mode: 'insensitive' } },
+        { rollNumber: { contains: search, mode: 'insensitive' } },
         { studentCode: { contains: search, mode: 'insensitive' } },
         { mobile: { contains: search } },
       ];
@@ -1203,7 +1214,7 @@ router.get(
       const paid = s.feeAssignments.reduce((a, f) => a + Number(f.paidAmount), 0);
       const remaining = s.feeAssignments.reduce((a, f) => a + Number(f.remainingAmount), 0);
       return {
-        'Student ID': s.studentCode,
+        'Student Reference': buildStudentReferenceFromRelations(s),
         'Roll Number': s.rollNumber || '',
         'Student Name': s.firstName || '',
         "Father's Name": s.fatherName || s.parents[0]?.parent.fullName || '',
@@ -1418,9 +1429,12 @@ router.get('/:id', authenticate, async (req, res) => {
     return;
   }
 
+  const studentReference = buildStudentReferenceFromRelations(student);
+
   if (req.user!.roleType === RoleType.TEACHER && !req.user!.teacherCanViewFees && !req.user!.permissions.canCollectFees) {
     res.json({
       ...student,
+      studentReference,
       feeAssignments: [],
       payments: [],
       receipts: [],
@@ -1434,6 +1448,7 @@ router.get('/:id', authenticate, async (req, res) => {
 
   res.json({
     ...student,
+    studentReference,
     feeSummary: {
       totalPayable,
       totalPaid,
@@ -1603,7 +1618,12 @@ router.post(
         ? req.user!.branchId!
         : body.branchId;
 
-    const resolvedFullName = resolveStudentFullName(body)!;
+    const resolvedFullName = resolveStudentFullName({
+      firstName: body.firstName,
+      fatherName: body.fatherName ?? body.parentName,
+      surname: body.surname ?? body.lastName,
+      fullName: body.fullName,
+    })!;
     const normalizedFirstName = body.firstName?.trim() || null;
     const normalizedSurname = (body.surname ?? body.lastName)?.trim() || null;
     const normalizedRollNumber = normalizeRollNumber(body.rollNumber)!;
@@ -1690,6 +1710,10 @@ router.post(
       prisma.course.findUniqueOrThrow({ where: { id: body.courseId } }),
       prisma.batch.findUniqueOrThrow({ where: { id: body.batchId } }),
     ]);
+    const branchRecord =
+      typeof prisma.branch?.findUnique === 'function'
+        ? await prisma.branch.findUnique({ where: { id: branchId }, select: { name: true } }).catch(() => null)
+        : null;
 
     const emailServiceReady = isEmailDeliveryConfigured();
     const shouldProvisionEmailPortal = Boolean(normalizedEmail && emailServiceReady);
@@ -1929,8 +1953,18 @@ router.post(
       ipAddress: req.ip,
     });
 
+    const studentReference = formatStudentReference({
+      batchCode: batch.code,
+      batchName: batch.name,
+      branchName: branchRecord?.name,
+      rollNumber: created.student.rollNumber,
+      studentCode: created.student.studentCode,
+    });
     let onboarding: OnboardingResult;
-    let studentResponse = created.student;
+    let studentResponse: typeof created.student & { studentReference: string } = {
+      ...created.student,
+      studentReference,
+    };
 
     if (!normalizedEmail) {
       onboarding = {
@@ -1960,7 +1994,7 @@ router.post(
         ipAddress: req.ip,
       });
       if (onboarding.status === 'EMAIL_FAILED') {
-        studentResponse = { ...created.student, userId: null };
+        studentResponse = { ...created.student, studentReference, userId: null };
       }
     }
 
@@ -2115,6 +2149,7 @@ router.put(
         batchId: true,
         rollNumber: true,
         firstName: true,
+        fatherName: true,
         surname: true,
         fullName: true,
       },
@@ -2125,14 +2160,24 @@ router.put(
     }
 
     const surnameVal = body.surname ?? body.lastName;
-    const isNameFieldUpdated = body.firstName !== undefined || surnameVal !== undefined;
+    const isNameFieldUpdated =
+      body.firstName !== undefined || body.fatherName !== undefined || surnameVal !== undefined;
     const existingFullTokens = existing.fullName.trim().split(/\s+/).filter(Boolean);
     const baseFirstName = existing.firstName?.trim() || existingFullTokens[0] || '';
-    const baseSurname =
-      existing.surname?.trim() ||
-      (existing.firstName === null && existing.surname === null && existingFullTokens.length > 1
-        ? existingFullTokens.slice(1).join(' ')
-        : '');
+    const baseFatherName = existing.fatherName?.trim() || '';
+    let baseSurname = existing.surname?.trim() || '';
+    if (!baseSurname && !existing.firstName && !existing.surname && existingFullTokens.length > 1) {
+      let remainder = existingFullTokens.slice(1);
+      const fatherTokens = baseFatherName.split(/\s+/).filter(Boolean);
+      if (
+        fatherTokens.length > 0 &&
+        remainder.length > fatherTokens.length &&
+        fatherTokens.every((tok, idx) => remainder[idx].toLowerCase() === tok.toLowerCase())
+      ) {
+        remainder = remainder.slice(fatherTokens.length);
+      }
+      baseSurname = remainder.join(' ');
+    }
 
     let nextFirstName: string | undefined = undefined;
     let nextSurname: string | null | undefined = undefined;
@@ -2140,6 +2185,7 @@ router.put(
 
     if (isNameFieldUpdated) {
       const mergedFirst = body.firstName !== undefined ? body.firstName.trim() : baseFirstName;
+      const mergedFather = body.fatherName !== undefined ? body.fatherName.trim() : baseFatherName;
       const incomingSurname = surnameVal !== undefined && surnameVal !== null ? surnameVal.trim() : '';
       const mergedSurname = incomingSurname !== '' ? incomingSurname : baseSurname;
       if (body.firstName !== undefined) {
@@ -2150,7 +2196,22 @@ router.put(
       if (incomingSurname !== '') {
         nextSurname = incomingSurname;
       }
-      resolvedFullName = [mergedFirst, mergedSurname].filter(Boolean).join(' ') || undefined;
+      if (
+        body.fatherName === undefined &&
+        incomingSurname === '' &&
+        baseSurname === '' &&
+        !existing.firstName &&
+        !existing.surname
+      ) {
+        resolvedFullName = mergedFirst || undefined;
+      } else {
+        resolvedFullName =
+          resolveStudentFullName({
+            firstName: mergedFirst,
+            fatherName: mergedFather,
+            surname: mergedSurname,
+          }) ?? undefined;
+      }
     } else if (body.fullName !== undefined) {
       resolvedFullName = resolveStudentFullName({ fullName: body.fullName }) ?? undefined;
     }
@@ -2212,6 +2273,10 @@ router.put(
           status: nextStatus,
           isActive: nextStatus ? nextStatus === StudentStatus.ACTIVE : body.isActive,
         },
+        include: {
+          branch: { select: { name: true } },
+          batch: { select: { code: true, name: true } },
+        },
       });
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
@@ -2233,7 +2298,10 @@ router.put(
       ipAddress: req.ip,
     });
 
-    res.json(updated);
+    res.json({
+      ...updated,
+      studentReference: buildStudentReferenceFromRelations(updated),
+    });
   }
 );
 

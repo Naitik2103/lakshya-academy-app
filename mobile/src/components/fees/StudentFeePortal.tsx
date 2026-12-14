@@ -17,6 +17,7 @@ import type {
   StudentPortalData,
 } from '@/types/api';
 import { formatDate, formatINR, formatPaymentMethod } from '@/utils/format';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 
 export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHeader?: boolean }) {
   const insets = useSafeAreaInsets();
@@ -98,7 +99,7 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
           </View>
           <View style={styles.metaStrip}>
             <Text style={styles.metaChip}>
-              {student.studentCode} • {student.batch.name}
+              {getStudentDisplayReference(student)} • {student.batch.name}
             </Text>
             <Text style={styles.metaYear}>{student.academicYear?.name || '2026-27'}</Text>
           </View>
@@ -126,7 +127,7 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
                   style={[styles.childPill, selected && styles.childPillActive]}
                 >
                   <Text style={[styles.childPillText, selected && styles.childPillTextActive]}>
-                    {ch.fullName} ({ch.studentCode})
+                    {ch.fullName} ({ch.studentReference || ch.studentCode})
                   </Text>
                 </Pressable>
               );
@@ -139,7 +140,7 @@ export function StudentFeePortal({ showBrandingHeader = true }: { showBrandingHe
             <View style={{ flex: 1 }}>
               <Text style={styles.studentName}>{student.fullName}</Text>
               <Text style={styles.studentMeta}>
-                ID: {student.studentCode} • {student.batch.name}
+                Ref: {getStudentDisplayReference(student)} • {student.batch.name}
               </Text>
               <Text style={styles.studentMeta}>
                 {student.course.name} • AY {student.academicYear?.name || '2026-27'}

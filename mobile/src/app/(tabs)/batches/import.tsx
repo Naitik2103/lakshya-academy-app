@@ -7,7 +7,6 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -27,8 +26,13 @@ import type {
   BatchImportPreviewRow,
   BatchItem,
 } from '@/types/api';
-import { downloadAndShareBackendFile, saveTextAndShareFile } from '@/utils/files';
+import {
+  buildSpreadsheetUploadFormData,
+  downloadAndShareBackendFile,
+  saveTextAndShareFile,
+} from '@/utils/files';
 import { formatStudentType } from '@/utils/format';
+import { resolveStudentFullName } from '@/utils/studentValidation';
 
 type RowFilter = 'ALL' | 'VALID' | 'ISSUES';
 
@@ -65,6 +69,7 @@ export default function BatchImportStudentsScreen() {
           'text/csv',
           'application/csv',
           'text/comma-separated-values',
+          'text/plain',
         ],
         copyToCacheDirectory: true,
       });
@@ -83,16 +88,13 @@ export default function BatchImportStudentsScreen() {
       setPickedFileInfo({ name, ext: extMatch[1].toUpperCase() });
       setParseError(null);
 
-      const formData = new FormData();
-      if (Platform.OS === 'web' && asset.file) {
-        formData.append('file', asset.file, name);
-      } else {
-        formData.append('file', {
-          uri: asset.uri,
-          name,
-          type: asset.mimeType || 'application/octet-stream',
-        } as unknown as Blob);
-      }
+      const { formData } = await buildSpreadsheetUploadFormData({
+        uri: asset.uri,
+        name,
+        mimeType: asset.mimeType,
+        size: asset.size,
+        file: asset.file,
+      });
 
       return apiRequest<BatchImportPreviewResponse>(
         `/api/students/batches/${batchId}/import/preview`,
@@ -627,9 +629,16 @@ function PreviewRowCard({ row }: { row: BatchImportPreviewRow }) {
         <View style={{ flex: 1 }}>
           <Text style={styles.rowRoll}>
             Row {row.rowNumber} • Roll {row.rollNumber || '—'}
+            {row.studentReference ? ` • ${row.studentReference}` : ''}
           </Text>
           <Text style={styles.rowName}>
-            {row.fullName || [row.firstName, row.surname].filter(Boolean).join(' ') || 'Unnamed Student'}
+            {row.fullName ||
+              resolveStudentFullName({
+                firstName: row.firstName,
+                fatherName: row.fatherName,
+                surname: row.surname,
+              }) ||
+              'Unnamed Student'}
           </Text>
           <Text style={styles.rowMeta}>
             Student: {row.firstName || '—'} | Father: {row.fatherName || '—'} | Surname: {row.surname || '—'}

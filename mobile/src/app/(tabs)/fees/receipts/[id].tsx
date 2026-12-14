@@ -15,6 +15,7 @@ import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { AcademySettingsData, ReceiptItem } from '@/types/api';
 import { downloadAndShareBackendFile, downloadBackendFileToCache } from '@/utils/files';
 import { formatDateTime, formatINR, formatPaymentMethod, formatStudentType } from '@/utils/format';
+import { formatStudentReference } from '@/utils/studentReference';
 
 interface ReceiptDetailResponse {
   receipt: ReceiptItem;
@@ -196,11 +197,21 @@ export default function ReceiptDetailScreen() {
                   <div style="font-size:16px; font-weight:700; color:#202A32;">${escapeHtml(receipt.studentName)}</div>
                 </div>
                 <div style="text-align:right;">
-                  <div style="font-size:10px; color:#1A6B57; font-weight:700;">STUDENT ID</div>
-                  <div style="font-size:14px; font-weight:700; color:#1A6B57;">${escapeHtml(receipt.studentCode)}</div>
+                  <div style="font-size:10px; color:#1A6B57; font-weight:700;">STUDENT REFERENCE</div>
+                  <div style="font-size:14px; font-weight:700; color:#1A6B57;">${escapeHtml(
+                    receipt.studentReference ||
+                      formatStudentReference({
+                        batchCode: receipt.student?.batch?.code,
+                        batchName: receipt.student?.batch?.name ?? receipt.batchName,
+                        branchName: receipt.student?.branch?.name ?? receipt.branch?.name,
+                        rollNumber: receipt.student?.rollNumber,
+                        studentCode: receipt.studentCode,
+                      })
+                  )}</div>
                 </div>
               </div>
               <table style="width:100%; font-size:13px; border-collapse:collapse;">
+                ${receipt.student?.rollNumber ? `<tr><td style="padding:6px 0; color:#737D83; width:34%;">Roll Number</td><td style="font-weight:700;">${escapeHtml(receipt.student.rollNumber)}</td></tr>` : ''}
                 ${branchCell}
                 <tr><td style="padding:6px 0; color:#737D83; width:34%;">Class</td><td style="font-weight:700;">${escapeHtml(receipt.className)}</td></tr>
                 <tr><td style="padding:6px 0; color:#737D83;">Course</td><td style="font-weight:700;">${escapeHtml(receipt.courseName)}</td></tr>
@@ -331,14 +342,24 @@ export default function ReceiptDetailScreen() {
                 <Text style={styles.studentNamePrimary}>{receipt.studentName}</Text>
               </View>
               <View style={styles.studentIdPill}>
-                <Text style={styles.studentIdCaption}>STUDENT ID</Text>
+                <Text style={styles.studentIdCaption}>STUDENT REFERENCE</Text>
                 <Text style={[styles.studentIdValue, typography.tabular]} selectable>
-                  {receipt.studentCode}
+                  {receipt.studentReference ||
+                    formatStudentReference({
+                      batchCode: receipt.student?.batch?.code,
+                      batchName: receipt.student?.batch?.name ?? receipt.batchName,
+                      branchName: receipt.student?.branch?.name ?? receipt.branch?.name,
+                      rollNumber: receipt.student?.rollNumber,
+                      studentCode: receipt.studentCode,
+                    })}
                 </Text>
               </View>
             </View>
 
             <View style={styles.detailList}>
+              {receipt.student?.rollNumber ? (
+                <MetaRow label="Roll Number" value={receipt.student.rollNumber} />
+              ) : null}
               {receipt.branch?.name ? (
                 <MetaRow label="Branch" value={receipt.branch.name} />
               ) : null}

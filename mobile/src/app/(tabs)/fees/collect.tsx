@@ -23,8 +23,9 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { EmptyState } from '@/components/ui/StateViews';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { FeeAssignmentItem, ReceiptItem, StudentDetailResponse } from '@/types/api';
+import type { FeeAssignmentItem, ReceiptItem, StudentDetailResponse, StudentListItem } from '@/types/api';
 import { formatINR } from '@/utils/format';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 
 export default function CollectFeeScreen() {
   const params = useLocalSearchParams<{ studentId?: string; assignmentId?: string }>();
@@ -45,7 +46,7 @@ export default function CollectFeeScreen() {
   const studentsQuery = useQuery({
     queryKey: ['students', 'picker'],
     queryFn: () =>
-      apiRequest<{ data: { id: string; studentCode: string; fullName: string; mobile: string }[] }>(
+      apiRequest<{ data: StudentListItem[] }>(
         '/api/students',
         { params: { limit: 100 } }
       ),
@@ -175,7 +176,7 @@ export default function CollectFeeScreen() {
               setAmountDraft(null);
             }}
             options={(studentsQuery.data?.data ?? []).map((st) => ({
-              label: `${st.fullName} (${st.studentCode})`,
+              label: `${st.fullName} (${getStudentDisplayReference(st)})`,
               subtitle: st.mobile,
               value: st.id,
             }))}
@@ -186,7 +187,7 @@ export default function CollectFeeScreen() {
               <View style={styles.sumRow}>
                 <Text style={styles.sumLabel}>Student</Text>
                 <Text style={styles.sumVal}>
-                  {studentDetail.fullName} ({studentDetail.studentCode})
+                  {studentDetail.fullName} ({getStudentDisplayReference(studentDetail)})
                 </Text>
               </View>
               <View style={styles.sumRow}>

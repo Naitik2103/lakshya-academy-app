@@ -213,20 +213,37 @@ export function validateRequiredAdmissionDate(raw: unknown): { date?: Date; isoD
 }
 
 /**
- * Generates the student's display fullName strictly as "<Student Name> <Surname>"
- * (keeping Father's Name stored separately and never included in fullName).
+ * Generates the student's full display name as "<Student Name> <Father's Name> <Surname>"
+ * while preserving each field separately in DB, collapsing spaces, and avoiding adjacent duplicates.
  */
 export function resolveStudentFullName(params: {
   firstName?: string | null;
+  fatherName?: string | null;
   surname?: string | null;
   lastName?: string | null;
   fullName?: string | null;
 }): string | null {
-  const fn = params.firstName?.trim() || '';
-  const sn = (params.surname ?? params.lastName)?.trim() || '';
-  if (fn || sn) {
-    return [fn, sn].filter(Boolean).join(' ');
+  const clean = (raw?: string | null) => raw?.trim().replace(/\s+/g, ' ') || '';
+  const fn = clean(params.firstName);
+  const fa = clean(params.fatherName);
+  const sn = clean(params.surname ?? params.lastName);
+  if (fn || fa || sn) {
+    const words: string[] = [];
+    for (const segment of [fn, fa, sn]) {
+      if (!segment) continue;
+      const segWords = segment.split(' ');
+      if (
+        words.length >= segWords.length &&
+        segWords.every((w, i) => words[words.length - segWords.length + i].toLowerCase() === w.toLowerCase())
+      ) {
+        continue;
+      }
+      const startIdx =
+        words.length > 0 && words[words.length - 1].toLowerCase() === segWords[0].toLowerCase() ? 1 : 0;
+      words.push(...segWords.slice(startIdx));
+    }
+    return words.join(' ') || null;
   }
-  const full = params.fullName?.trim() || '';
+  const full = clean(params.fullName);
   return full || null;
 }

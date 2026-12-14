@@ -1,6 +1,7 @@
 import type { AcademySettings, Branch, PaymentRecordStatus, Receipt, StudentType } from '@prisma/client';
 import { formatPaymentMethodLabel, formatStudentTypeLabel } from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
+import { formatStudentReference } from '../utils/studentReference.js';
 import {
   formatGstinDisplay,
   formatIndianCurrency,
@@ -24,9 +25,12 @@ export interface ReceiptPdfEnrichment {
     } | null;
   } | null;
   student?: {
+    rollNumber?: string | null;
     mobile?: string | null;
     fatherName?: string | null;
     studentType?: StudentType | null;
+    batch?: { code?: string | null; name?: string | null } | null;
+    branch?: { name?: string | null } | null;
     academicYear?: { name: string } | null;
     parents?: { parent: { fullName: string; mobile: string } }[];
   } | null;
@@ -116,10 +120,21 @@ export async function buildReceiptPdfBuffer(params: {
     enrichment?.student?.parents?.[0]?.parent.mobile ||
     undefined;
 
+  const studentReference = formatStudentReference({
+    batchCode: enrichment?.student?.batch?.code,
+    batchName: enrichment?.student?.batch?.name ?? receipt.batchName,
+    branchName: enrichment?.student?.branch?.name ?? branch?.name,
+    rollNumber: enrichment?.student?.rollNumber,
+    studentCode: receipt.studentCode,
+  });
+
   const studentMeta: PdfMetaItem[] = [
     { label: 'Student Name', value: receipt.studentName },
-    { label: 'Student ID', value: receipt.studentCode },
+    { label: 'Student Reference', value: studentReference },
   ];
+  if (enrichment?.student?.rollNumber) {
+    studentMeta.push({ label: 'Roll Number', value: enrichment.student.rollNumber });
+  }
   if (branch?.name) studentMeta.push({ label: 'Branch', value: branch.name });
   if (receipt.className) studentMeta.push({ label: 'Class', value: receipt.className });
   if (receipt.courseName) studentMeta.push({ label: 'Course', value: receipt.courseName });

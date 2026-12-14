@@ -8,6 +8,7 @@ import { recordAuditLog } from '../services/auditLog.js';
 import { computeFeeLedger, recalculateAssignmentTx } from '../services/feeCalculator.js';
 import { createRouter } from '../utils/createRouter.js';
 import { buildPaymentMethodPrismaFilter, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
+import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -142,6 +143,7 @@ router.get(
     if (search) {
       studentFilter.OR = [
         { fullName: { contains: search, mode: 'insensitive' } },
+        { rollNumber: { contains: search, mode: 'insensitive' } },
         { studentCode: { contains: search, mode: 'insensitive' } },
         { mobile: { contains: search } },
         { batch: { name: { contains: search, mode: 'insensitive' } } },
@@ -156,6 +158,7 @@ router.get(
           select: {
             id: true,
             studentCode: true,
+            rollNumber: true,
             fullName: true,
             mobile: true,
             studentType: true,
@@ -164,7 +167,7 @@ router.get(
             branch: { select: { id: true, name: true } },
             course: { select: { id: true, name: true } },
             academicClass: { select: { id: true, name: true } },
-            batch: { select: { id: true, name: true } },
+            batch: { select: { id: true, code: true, name: true } },
           },
         },
         academicYear: { select: { id: true, name: true } },
@@ -172,7 +175,15 @@ router.get(
       orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
     });
 
-    res.json(assignments);
+    res.json(
+      assignments.map((a) => ({
+        ...a,
+        student: {
+          ...a.student,
+          studentReference: buildStudentReferenceFromRelations(a.student),
+        },
+      }))
+    );
   }
 );
 

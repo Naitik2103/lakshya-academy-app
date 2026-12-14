@@ -459,7 +459,7 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
       });
 
     expect(createRes.status).toBe(201);
-    expect(createRes.body.fullName).toBe('Mahesh Patel');
+    expect(createRes.body.fullName).toBe('Mahesh Kiran Patel');
     expect(createRes.body.rollNumber).toBe('A-01');
     expect(createRes.body.fatherName).toBe('Kiran Patel');
     expect(createRes.body.motherName).toBe('Rekha Patel');
@@ -496,7 +496,7 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
         status: 'ACTIVE',
       });
     expect(goodUpdate.status).toBe(200);
-    expect(goodUpdate.body.fullName).toBe('Raju Desai');
+    expect(goodUpdate.body.fullName).toBe('Raju Narendra Desai');
     expect(goodUpdate.body.mobile).toBe('9898989898');
   });
 
@@ -702,7 +702,13 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
     expect(scen10.payload).toEqual({
       firstName: 'Kiran',
       surname: 'Desai Patel',
-      fullName: 'Kiran Desai Patel',
+      fullName: 'Kiran Suresh Patel Desai Patel',
+    });
+
+    // 10b. splitStudentFullName extracts middle fatherName cleanly when present
+    expect(splitStudentFullName('Jahanavi Rajubhai Patel', 'Rajubhai')).toEqual({
+      firstName: 'Jahanavi',
+      lastName: 'Patel',
     });
 
     // 11. Legacy single-word "Raju" -> change only firstName -> omits empty surname and PUT succeeds
@@ -724,6 +730,6 @@ describe('Student Name & 10-Digit Mobile Validation', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send(scen10.payload);
     expect(res10.status).toBe(200);
-    expect(res10.body.fullName).toBe('Kiran Desai Patel');
+    expect(res10.body.fullName).toBe('Kiran Suresh Patel Desai Patel');
   });
 });

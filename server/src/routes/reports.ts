@@ -20,6 +20,7 @@ import {
   normalizeStudentTypeFilter,
   summarizePaymentsCashOnline,
 } from '../utils/feeClassification.js';
+import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -333,6 +334,8 @@ router.get(
       assignmentId: a.id,
       studentId: a.student.id,
       studentCode: a.student.studentCode,
+      studentReference: buildStudentReferenceFromRelations(a.student),
+      rollNumber: a.student.rollNumber,
       studentName: a.student.fullName,
       mobile: a.student.mobile,
       branchName: a.student.branch.name,
@@ -354,6 +357,8 @@ router.get(
       assignmentId: a.id,
       studentId: a.student.id,
       studentCode: a.student.studentCode,
+      studentReference: buildStudentReferenceFromRelations(a.student),
+      rollNumber: a.student.rollNumber,
       studentName: a.student.fullName,
       mobile: a.student.mobile,
       batchName: a.student.batch.name,
@@ -362,6 +367,20 @@ router.get(
       dueDate: a.dueDate,
     }));
     const discountReport = studentWise.filter((s) => s.discountAmount + s.scholarshipAmount > 0);
+    const enrichedPayments = payments.map((p) => ({
+      ...p,
+      student: {
+        ...p.student,
+        studentReference: buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
+      },
+    }));
+    const enrichedRefunds = refundPayments.map((p) => ({
+      ...p,
+      student: {
+        ...p.student,
+        studentReference: buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
+      },
+    }));
 
     res.json({
       totals: {
@@ -396,8 +415,8 @@ router.get(
       pendingReport,
       overdueReport,
       discountReport,
-      refundReport: refundPayments,
-      transactions: payments,
+      refundReport: enrichedRefunds,
+      transactions: enrichedPayments,
     });
   }
 );
@@ -448,7 +467,7 @@ router.get(
       });
       sheetName = reportType === 'overdue' ? 'Overdue Fees' : 'Pending Fees';
       rows = filtered.map((a) => ({
-        'Student ID': a.student.studentCode,
+        'Student Reference': buildStudentReferenceFromRelations(a.student),
         'Roll Number': a.student.rollNumber || '',
         'Student Name': a.student.fullName,
         Mobile: a.student.mobile,
@@ -515,7 +534,7 @@ router.get(
       rows = assignments
         .filter((a) => Number(a.discountAmount) + Number(a.scholarshipAmount) > 0)
         .map((a) => ({
-          'Student ID': a.student.studentCode,
+          'Student Reference': buildStudentReferenceFromRelations(a.student),
           'Roll Number': a.student.rollNumber || '',
           'Student Name': a.student.fullName,
           Batch: a.student.batch.name,
@@ -530,7 +549,7 @@ router.get(
         .filter((p) => p.isRefund || Number(p.amount) < 0)
         .map((p) => ({
           Date: p.paymentDate.toISOString().slice(0, 10),
-          'Student ID': p.student.studentCode,
+          'Student Reference': buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
           'Roll Number': p.student.rollNumber || '',
           'Student Name': p.student.fullName,
           Method: formatPaymentMethodLabel(p.paymentMethod),
@@ -543,7 +562,7 @@ router.get(
       rows = payments.map((p) => ({
         Date: p.paymentDate.toISOString().slice(0, 10),
         'Receipt Number': p.receipt?.receiptNumber || '-',
-        'Student ID': p.student.studentCode,
+        'Student Reference': buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
         'Roll Number': p.student.rollNumber || '',
         'Student Name': p.student.fullName,
         Course: p.student.course.name,

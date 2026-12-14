@@ -25,6 +25,7 @@ import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { StudentDetailResponse, StudentStatus, StudentType } from '@/types/api';
 import { downloadAndShareBackendFile } from '@/utils/files';
 import { formatDate, formatINR, formatPaymentMethod, formatStudentType } from '@/utils/format';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 import {
   type EditStudentFormState,
   evaluateEditStudentForm,
@@ -196,6 +197,7 @@ export default function StudentProfileScreen() {
   }
 
   const s = profileQuery.data;
+  const studentReference = getStudentDisplayReference(s);
   const totalPayable = s.feeAssignments.reduce((acc, f) => acc + Number(f.totalPayable), 0);
   const totalPaid = s.feeAssignments.reduce((acc, f) => acc + Number(f.paidAmount), 0);
   const totalRemaining = s.feeAssignments.reduce((acc, f) => acc + Number(f.remainingAmount), 0);
@@ -206,13 +208,13 @@ export default function StudentProfileScreen() {
     <View style={styles.screen}>
       <ScreenHeader
         title={s.fullName}
-        subtitle={`${s.rollNumber ? `Roll ${s.rollNumber} • ` : ''}${s.studentCode} • ${s.batch.name}`}
+        subtitle={`${s.rollNumber ? `Roll ${s.rollNumber} • ` : ''}${studentReference} • ${s.batch.name}`}
         showBack
         rightSlot={
           hasPermission('canEditStudents') ? (
             <Pressable
               onPress={() => {
-                const split = splitStudentFullName(s.fullName);
+                const split = splitStudentFullName(s.fullName, s.fatherName);
                 const snapshot: EditStudentFormState = {
                   firstName: s.firstName || split.firstName,
                   lastName: s.surname || split.lastName,
@@ -323,12 +325,12 @@ export default function StudentProfileScreen() {
               void (async () => {
                 try {
                   setExportingPdf(true);
-                  const safeCode = s.studentCode.replace(/[^A-Za-z0-9_-]/g, '-');
+                  const safeRef = studentReference.replace(/[^A-Za-z0-9_-]/g, '-');
                   await downloadAndShareBackendFile({
                     path: `/api/students/${s.id}/pdf`,
-                    filename: `Lakshya_Academy_Student_${safeCode}.pdf`,
+                    filename: `Lakshya_Academy_Student_${safeRef}.pdf`,
                     mimeType: 'application/pdf',
-                    dialogTitle: `Share Student Report (${s.studentCode})`,
+                    dialogTitle: `Share Student Report (${studentReference})`,
                   });
                 } catch (err) {
                   Alert.alert('PDF Error', err instanceof Error ? err.message : 'Unable to generate PDF');
@@ -344,7 +346,7 @@ export default function StudentProfileScreen() {
         {/* Personal & Academic Info */}
         <EditorialCard style={styles.card}>
           <Text style={styles.sectionTitle}>Student & Guardian Details</Text>
-          <InfoRow label="Student ID" value={s.studentCode} />
+          <InfoRow label="Student Reference" value={studentReference} />
           <InfoRow label="Roll Number" value={s.rollNumber || 'Not Assigned'} />
           <InfoRow label="Full Display Name" value={s.fullName} />
           {s.firstName ? <InfoRow label="Student Name" value={s.firstName} /> : null}

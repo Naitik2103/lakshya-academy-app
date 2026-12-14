@@ -27,6 +27,7 @@ import type { BatchItem, BranchItem, ClassItem, CourseItem } from '@/types/api';
 import { formatINR } from '@/utils/format';
 import {
   normalizeRollNumber,
+  resolveStudentFullName,
   validateOptionalMobile,
   validateRequiredAddress,
   validateRequiredIsoDate,
@@ -168,11 +169,16 @@ export default function NewStudentScreen() {
     },
   });
 
-  const [watchedFirstName = '', watchedSurname = ''] = useWatch({
+  const [watchedFirstName = '', watchedFatherName = '', watchedSurname = ''] = useWatch({
     control,
-    name: ['firstName', 'surname'],
+    name: ['firstName', 'fatherName', 'surname'],
   });
-  const displayNamePreview = [watchedFirstName.trim(), watchedSurname.trim()].filter(Boolean).join(' ');
+  const displayNamePreview =
+    resolveStudentFullName({
+      firstName: watchedFirstName,
+      fatherName: watchedFatherName,
+      surname: watchedSurname,
+    }) ?? '';
   const selectedBranchId = watch('branchId');
   const selectedCourseId = watch('courseId');
   const selectedClassId = watch('classId');
@@ -210,11 +216,14 @@ export default function NewStudentScreen() {
       const firstName = values.firstName.trim();
       const surname = values.surname.trim();
       const fatherName = values.fatherName.trim();
-      const fullName = `${firstName} ${surname}`.trim();
+      const fullName =
+        resolveStudentFullName({ firstName, fatherName, surname }) ??
+        [firstName, fatherName, surname].filter(Boolean).join(' ');
       const rollNumber = normalizeRollNumber(values.rollNumber);
       return apiRequest<{
         id: string;
         studentCode: string;
+        studentReference?: string;
         rollNumber?: string | null;
         initialReceipt?: {
           id: string;
@@ -269,10 +278,11 @@ export default function NewStudentScreen() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
 
       const onboarding = created.onboarding;
+      const studentRef = created.studentReference || created.studentCode;
       if (onboarding?.status === 'EMAIL_FAILED') {
         Alert.alert(
           'Student Saved — Welcome Email Failed',
-          `Student ID ${created.studentCode} was saved, but the welcome email could not be sent. Portal login remains disabled until email onboarding succeeds.`,
+          `Student (${studentRef}) was saved, but the welcome email could not be sent. Portal login remains disabled until email onboarding succeeds.`,
           [
             {
               text: 'Retry Welcome Email',
@@ -302,7 +312,7 @@ export default function NewStudentScreen() {
       }
 
       const detailMessage = [
-        `Student ID ${created.studentCode} created successfully.`,
+        `Student (${studentRef}) created successfully.`,
         created.initialReceipt ? `Cash Receipt ${created.initialReceipt.receiptNumber} generated.` : null,
         onboarding?.message || null,
       ]
@@ -370,7 +380,7 @@ export default function NewStudentScreen() {
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScreenHeader
         title="New Student Admission"
-        subtitle="Enter Roll Number • Student ID auto-generated"
+        subtitle="Enter Roll Number • Student Reference auto-generated"
         showBack
       />
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
@@ -412,7 +422,7 @@ export default function NewStudentScreen() {
                 value={value}
                 onChangeText={onChange}
                 onBlur={onBlur}
-                hint="Stored separately and not added to display Full Name"
+                hint="Stored separately and included as middle name in Full Display Name"
                 error={errors.fatherName?.message}
               />
             )}
@@ -453,7 +463,7 @@ export default function NewStudentScreen() {
                 value={value}
                 onChangeText={onChange}
                 onBlur={onBlur}
-                hint="Unique within selected Branch, Academic Year & Batch (system LA-YYYY ID auto-generates separately)"
+                hint="Unique within selected Branch, Academic Year & Batch (used to build Student Reference)"
                 error={errors.rollNumber?.message}
               />
             )}

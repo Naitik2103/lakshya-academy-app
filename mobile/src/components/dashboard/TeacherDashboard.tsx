@@ -12,6 +12,7 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { TeacherDashboardResponse } from '@/types/api';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 
 /**
  * Role-specific dashboard view for TEACHER accounts backed by `/api/dashboard/teacher`.
@@ -209,7 +210,7 @@ export function TeacherDashboard() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.rowTitle}>{st.fullName}</Text>
                     <Text style={styles.rowSub}>
-                      {st.studentCode} • {st.batch.name} ({st.batch.timing})
+                      {getStudentDisplayReference(st)} • {st.batch.name} ({st.batch.timing})
                     </Text>
                   </View>
                   {hasPermission('canViewStudents') ? (

@@ -175,6 +175,23 @@ vi.mock('../config/prisma.js', () => {
       if (clause.startsWith && !String(s.studentCode).startsWith(clause.startsWith)) return false;
       if (clause.contains && !String(s.studentCode).toLowerCase().includes(clause.contains.toLowerCase())) return false;
     }
+    if (where.batch && typeof where.batch === 'object') {
+      const b = state.batches.find((x) => x.id === s.batchId);
+      const batchClause = where.batch as { code?: { contains?: string }; name?: { contains?: string } };
+      if (batchClause.code?.contains) {
+        if (!b || !b.code.toLowerCase().includes(batchClause.code.contains.toLowerCase())) return false;
+      }
+      if (batchClause.name?.contains) {
+        if (!b || !b.name.toLowerCase().includes(batchClause.name.contains.toLowerCase())) return false;
+      }
+    }
+    if (where.branch && typeof where.branch === 'object') {
+      const br = state.branches.find((x) => x.id === s.branchId);
+      const brClause = where.branch as { name?: { contains?: string } };
+      if (brClause.name?.contains) {
+        if (!br || !br.name.toLowerCase().includes(brClause.name.contains.toLowerCase())) return false;
+      }
+    }
     return true;
   };
 
@@ -719,7 +736,9 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
     expect(previewXlsx.body.validCount).toBe(2);
     expect(previewXlsx.body.invalidCount).toBe(0);
     expect(previewXlsx.body.rows[0].rollNumber).toBe('A-01');
-    expect(previewXlsx.body.rows[0].fullName).toBe('Urmi Patel'); // No father's name inside fullName
+    expect(previewXlsx.body.rows[0].fullName).toBe('Urmi Dilipbhai Patel');
+    expect(previewXlsx.body.rows[0].studentReference).toContain('JEE-M1');
+    expect(previewXlsx.body.rows[0].studentReference).toContain('A-01');
     expect(previewXlsx.body.rows[0].fatherName).toBe('Dilipbhai');
     expect(previewXlsx.body.rows[0].surname).toBe('Patel');
     expect(previewXlsx.body.rows[0].dob).toBe('2009-07-06');
@@ -736,10 +755,11 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
     expect(state.receipts).toHaveLength(0);
 
     const kiran = state.students.find((s) => s.firstName === 'Kiran')!;
-    expect(kiran.fullName).toBe('Kiran Mehta');
+    expect(kiran.fullName).toBe('Kiran Sureshbhai Mehta');
     expect(kiran.fatherName).toBe('Sureshbhai');
     expect(kiran.surname).toBe('Mehta');
     expect(kiran.rollNumber).toBe('02');
+    expect(commitXlsx.body.importedStudents[0].studentReference).toBeTruthy();
     expect(state.feeAssignments.filter((f) => f.studentId === kiran.id)).toHaveLength(1);
     expect(state.payments.filter((p) => p.studentId === kiran.id)).toHaveLength(0);
 
@@ -790,7 +810,7 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
       firstName: 'ઉર્મી',
       fatherName: 'રમેશભાઈ',
       surname: 'પટેલ',
-      fullName: 'ઉર્મી પટેલ',
+      fullName: 'ઉર્મી રમેશભાઈ પટેલ',
       rollNumber: 'C-03',
       address: 'Plot "12", Near Temple, Unai',
       dob: '2009-05-14',
@@ -853,11 +873,25 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
       .set('Authorization', `Bearer ${adminToken}`);
     expect(searchByRoll.status).toBe(200);
     expect(searchByRoll.body.data).toHaveLength(1);
-    expect(searchByRoll.body.data[0].fullName).toBe('Urmi Patel');
+    expect(searchByRoll.body.data[0].fullName).toBe('Urmi Dilipbhai Patel');
+    expect(searchByRoll.body.data[0].studentReference).toContain('UNAI-A-01');
+
+    const searchByFather = await request(app)
+      .get('/api/students?search=Dilipbhai')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(searchByFather.status).toBe(200);
+    expect(searchByFather.body.data.some((s: { fullName: string }) => s.fullName === 'Urmi Dilipbhai Patel')).toBe(
+      true
+    );
 
     const legacyCheck = state.students.find((s) => s.id === 'stu_legacy')!;
     expect(legacyCheck.fullName).toBe('Legacy Student');
     expect(legacyCheck.rollNumber).toBeNull();
+    const legacyApi = await request(app)
+      .get('/api/students/stu_legacy')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(legacyApi.status).toBe(200);
+    expect(legacyApi.body.studentReference).toBe(legacyCheck.studentCode);
   });
 
   it('rejects malformed files, removed financial columns, missing headers, duplicates, mismatched batch, and capacity overflow cleanly', async () => {
@@ -1029,7 +1063,7 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
     expect(singleFirstRes.body.surname).toBeNull();
     expect(singleFirstRes.body.fullName).toBe('Rajesh');
 
-    // 2. Structured student with firstName + surname: partial PUT preserves complementary part
+    // 2. Structured student with firstName + fatherName + surname: partial PUT preserves complementary parts
     const structured = {
       ...state.students[0],
       id: 'stu_struct',
@@ -1037,12 +1071,12 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
       firstName: 'Urmi',
       fatherName: 'Dilipbhai',
       surname: 'Patel',
-      fullName: 'Urmi Patel',
+      fullName: 'Urmi Dilipbhai Patel',
       mobile: '9800002222',
     };
     state.students.push(structured);
 
-    // Partial PUT updating firstName only preserves surname "Patel"
+    // Partial PUT updating firstName only preserves fatherName + surname
     const onlyFirstRes = await request(app)
       .put('/api/students/stu_struct')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -1050,9 +1084,9 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
     expect(onlyFirstRes.status).toBe(200);
     expect(onlyFirstRes.body.firstName).toBe('Kavya');
     expect(onlyFirstRes.body.surname).toBe('Patel');
-    expect(onlyFirstRes.body.fullName).toBe('Kavya Patel');
+    expect(onlyFirstRes.body.fullName).toBe('Kavya Dilipbhai Patel');
 
-    // Partial PUT updating surname only preserves firstName "Kavya"
+    // Partial PUT updating surname only preserves firstName + fatherName
     const onlySurnameRes = await request(app)
       .put('/api/students/stu_struct')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -1060,7 +1094,16 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
     expect(onlySurnameRes.status).toBe(200);
     expect(onlySurnameRes.body.firstName).toBe('Kavya');
     expect(onlySurnameRes.body.surname).toBe('Desai');
-    expect(onlySurnameRes.body.fullName).toBe('Kavya Desai');
+    expect(onlySurnameRes.body.fullName).toBe('Kavya Dilipbhai Desai');
+
+    // Partial PUT updating fatherName only preserves firstName + surname
+    const onlyFatherRes = await request(app)
+      .put('/api/students/stu_struct')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ fatherName: 'Rameshbhai' });
+    expect(onlyFatherRes.status).toBe(200);
+    expect(onlyFatherRes.body.fatherName).toBe('Rameshbhai');
+    expect(onlyFatherRes.body.fullName).toBe('Kavya Rameshbhai Desai');
   });
 
   it('enforces case-insensitive roll number uniqueness within branch+year+batch on manual admission and allows same roll in a different batch', async () => {
@@ -1084,8 +1127,54 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
         totalCourseFees: 40000,
       });
     expect(ad1.status).toBe(201);
-    expect(ad1.body.fullName).toBe('Urmi Patel');
+    expect(ad1.body.fullName).toBe('Urmi Dilipbhai Patel');
     expect(ad1.body.rollNumber).toBe('A-10');
+    expect(ad1.body.studentReference).toBeTruthy();
+
+    // Two students with same firstName + surname but different fatherNames are clearly distinguished
+    const adSameNameDiffFather = await request(app)
+      .post('/api/students')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Jahanavi',
+        fatherName: 'Rajubhai',
+        surname: 'Patel',
+        rollNumber: 'J-01',
+        dob: '2009-06-14',
+        gender: 'FEMALE',
+        address: 'Near Cricket Ground, Unai',
+        studentType: 'HOSTELLER',
+        mobile: '9866661199',
+        branchId: 'br_unai',
+        courseId: 'crs_jee',
+        classId: 'cls_11',
+        batchId: 'bat_m1',
+        totalCourseFees: 40000,
+      });
+    expect(adSameNameDiffFather.status).toBe(201);
+    expect(adSameNameDiffFather.body.fullName).toBe('Jahanavi Rajubhai Patel');
+
+    const adSecondDiffFather = await request(app)
+      .post('/api/students')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Jahanavi',
+        fatherName: 'Maheshbhai',
+        surname: 'Patel',
+        rollNumber: 'J-02',
+        dob: '2009-06-15',
+        gender: 'FEMALE',
+        address: 'Near Cricket Ground, Unai',
+        studentType: 'TRAVELLING',
+        mobile: '9866661198',
+        branchId: 'br_unai',
+        courseId: 'crs_jee',
+        classId: 'cls_11',
+        batchId: 'bat_m1',
+        totalCourseFees: 40000,
+      });
+    expect(adSecondDiffFather.status).toBe(201);
+    expect(adSecondDiffFather.body.fullName).toBe('Jahanavi Maheshbhai Patel');
 
     // Case-insensitive duplicate roll number in same batch -> 409
     const dupSameBatch = await request(app)
@@ -1130,5 +1219,122 @@ describe('Phase 11 — Batch-Wise Bulk Student Import & Student Form Redesign', 
         totalCourseFees: 40000,
       });
     expect(sameRollOtherBatch.status).toBe(201);
+  });
+
+  it('parses 20-row Android Expo Winter multipart CSV and XLSX payloads with auth headers and rejects invalid uploads without DB writes', async () => {
+    state.batches[0].capacity = 50;
+    const headers = [
+      'Student Name',
+      "Father's Name",
+      'Surname',
+      'Roll Number',
+      'Mobile Number',
+      'Alternate Mobile Number',
+      'Date of Birth (DOB)',
+      'Gender',
+      'Address',
+      'Student Type',
+      'Email',
+    ];
+    const sampleRows = Array.from({ length: 20 }, (_, i) => {
+      const idx = i + 1;
+      const padded = String(idx).padStart(2, '0');
+      return [
+        'Aarav',
+        'Maheshbhai',
+        'Patel',
+        `UN-${padded}`,
+        `98765432${padded}`.slice(0, 10),
+        '',
+        '2009-05-14',
+        idx % 2 === 0 ? 'FEMALE' : 'MALE',
+        'Near Cricket Ground, Unai, Gujarat',
+        idx % 2 === 0 ? 'HOSTELLER' : 'TRAVELLING',
+        `student${idx}@example.com`,
+      ];
+    });
+
+    // Helper mirroring Expo SDK 58 convertFormDataAsync wire serialization for `{ name, type, bytes() }`
+    const serializeExpoMultipart = async (part: {
+      name: string;
+      type: string;
+      bytes: () => Promise<Uint8Array>;
+    }) => {
+      const boundary = '----ExpoFetchFormBoundaryTestAndroid12';
+      const fileBytes = await part.bytes();
+      const head = Buffer.from(
+        `--${boundary}\r\n` +
+          `content-disposition: form-data; name="file"; filename="${encodeURIComponent(part.name)}"\r\n` +
+          `content-type: ${part.type}\r\n\r\n`,
+        'utf8'
+      );
+      const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+      return {
+        boundary,
+        body: Buffer.concat([head, Buffer.from(fileBytes), tail]),
+      };
+    };
+
+    // 1) 20-student CSV upload matching Android preview request (no DB commit)
+    const csvBuf = serializeCsvRows(headers, sampleRows);
+    const csvMultipart = await serializeExpoMultipart({
+      name: 'unai_batch_20_test_students.csv',
+      type: 'text/csv',
+      bytes: async () => new Uint8Array(csvBuf),
+    });
+
+    const csvPreview = await request(app)
+      .post('/api/students/batches/bat_m1/import/preview')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Accept', 'application/json')
+      .set('Content-Type', `multipart/form-data; boundary=${csvMultipart.boundary}`)
+      .send(csvMultipart.body);
+
+    expect(csvPreview.status).toBe(200);
+    expect(csvPreview.body.fileName).toBe('unai_batch_20_test_students.csv');
+    expect(csvPreview.body.detectedFormat).toBe('CSV');
+    expect(csvPreview.body.totalRows).toBe(20);
+    expect(csvPreview.body.validCount).toBe(20);
+    expect(csvPreview.body.invalidCount).toBe(0);
+    expect(csvPreview.body.duplicateCount).toBe(0);
+
+    // 2) 20-student XLSX upload matching Android preview request (no DB commit)
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([headers, ...sampleRows]), 'Students Data');
+    const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const xlsxMultipart = await serializeExpoMultipart({
+      name: 'unai_batch_20_test_students.xlsx',
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      bytes: async () => new Uint8Array(xlsxBuf),
+    });
+
+    const xlsxPreview = await request(app)
+      .post('/api/students/batches/bat_m1/import/preview')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Accept', 'application/json')
+      .set('Content-Type', `multipart/form-data; boundary=${xlsxMultipart.boundary}`)
+      .send(xlsxMultipart.body);
+
+    expect(xlsxPreview.status).toBe(200);
+    expect(xlsxPreview.body.fileName).toBe('unai_batch_20_test_students.xlsx');
+    expect(xlsxPreview.body.detectedFormat).toBe('XLSX');
+    expect(xlsxPreview.body.totalRows).toBe(20);
+    expect(xlsxPreview.body.validCount).toBe(20);
+    expect(xlsxPreview.body.invalidCount).toBe(0);
+
+    // 3) Invalid non-spreadsheet upload is rejected cleanly with 400
+    const badMultipart = await serializeExpoMultipart({
+      name: 'notes.pdf',
+      type: 'application/pdf',
+      bytes: async () => new Uint8Array(Buffer.from('%PDF-1.4', 'utf8')),
+    });
+    const badRes = await request(app)
+      .post('/api/students/batches/bat_m1/import/preview')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Accept', 'application/json')
+      .set('Content-Type', `multipart/form-data; boundary=${badMultipart.boundary}`)
+      .send(badMultipart.body);
+    expect(badRes.status).toBe(400);
+    expect(badRes.body.error).toContain('Only .xlsx, .xls, or .csv');
   });
 });

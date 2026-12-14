@@ -18,6 +18,7 @@ import type {
   ClassItem,
   StudentListItem,
 } from '@/types/api';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 
 export type FeeFilterStudentType = 'ALL' | 'HOSTELLER' | 'TRAVELLING';
 export type FeeFilterStatus = 'ALL' | 'PAID' | 'PARTIAL' | 'PENDING' | 'OVERDUE';
@@ -220,7 +221,7 @@ function FeesFilterSheetContent({
               options={[
                 { label: 'All Students', value: 'ALL' },
                 ...filteredStudents.map((s) => ({
-                  label: `${s.fullName} (${s.studentCode})`,
+                  label: `${s.fullName} (${getStudentDisplayReference(s)})`,
                   subtitle: `${s.batch.name} • ${s.mobile}`,
                   value: s.id,
                 })),

@@ -3,6 +3,7 @@ import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
 import { createRouter } from '../utils/createRouter.js';
+import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -61,11 +62,13 @@ router.get(
             select: {
               id: true,
               studentCode: true,
+              rollNumber: true,
               fullName: true,
               mobile: true,
               branchId: true,
               batchId: true,
-              batch: { select: { name: true } },
+              branch: { select: { name: true } },
+              batch: { select: { code: true, name: true } },
               course: { select: { name: true } },
             },
           },
@@ -79,7 +82,7 @@ router.get(
         include: {
           branch: { select: { name: true } },
           course: { select: { name: true } },
-          batch: { select: { name: true } },
+          batch: { select: { code: true, name: true } },
         },
       }),
       prisma.feePayment.findMany({
@@ -87,7 +90,15 @@ router.get(
         orderBy: { paymentDate: 'desc' },
         take: 6,
         include: {
-          student: { select: { id: true, fullName: true, studentCode: true } },
+          student: {
+            select: {
+              id: true,
+              fullName: true,
+              studentCode: true,
+              rollNumber: true,
+              batch: { select: { code: true, name: true } },
+            },
+          },
           branch: { select: { name: true } },
           receipt: { select: { id: true, receiptNumber: true } },
         },
@@ -96,6 +107,17 @@ router.get(
         where: branchWhere,
         orderBy: { createdAt: 'desc' },
         take: 5,
+        include: {
+          branch: { select: { name: true } },
+          student: {
+            select: {
+              rollNumber: true,
+              studentCode: true,
+              branch: { select: { name: true } },
+              batch: { select: { code: true, name: true } },
+            },
+          },
+        },
       }),
       prisma.activityLog.findMany({
         where: branchWhere,
@@ -231,7 +253,10 @@ router.get(
         dueDate: a.dueDate,
         remainingAmount: Number(a.remainingAmount),
         status: a.status,
-        student: a.student,
+        student: {
+          ...a.student,
+          studentReference: buildStudentReferenceFromRelations(a.student),
+        },
       }));
 
     const overdueStudents = overdueAssignments.slice(0, 8).map((a) => ({
@@ -240,7 +265,28 @@ router.get(
       dueDate: a.dueDate,
       remainingAmount: Number(a.remainingAmount),
       status: FeeStatus.OVERDUE,
-      student: a.student,
+      student: {
+        ...a.student,
+        studentReference: buildStudentReferenceFromRelations(a.student),
+      },
+    }));
+
+    const mappedRecentAdmissions = recentAdmissions.map((s) => ({
+      ...s,
+      studentReference: buildStudentReferenceFromRelations(s),
+    }));
+    const mappedRecentPayments = recentPayments.map((p) => ({
+      ...p,
+      student: {
+        ...p.student,
+        studentReference: buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
+      },
+    }));
+    const mappedRecentReceipts = recentReceipts.map((r) => ({
+      ...r,
+      studentReference: buildStudentReferenceFromRelations(
+        r.student ?? { studentCode: r.studentCode, branch: r.branch }
+      ),
     }));
 
     res.json({
@@ -279,9 +325,9 @@ router.get(
         feeStatusBreakdown,
       },
       recent: {
-        admissions: recentAdmissions,
-        payments: recentPayments,
-        receipts: recentReceipts,
+        admissions: mappedRecentAdmissions,
+        payments: mappedRecentPayments,
+        receipts: mappedRecentReceipts,
         activities: recentLogs,
         upcomingInstallments,
         overdueStudents,
@@ -318,9 +364,10 @@ router.get('/teacher', authenticate, requireRoles(RoleType.TEACHER), async (req,
   const students = await prisma.student.findMany({
     where: { batchId: { in: batchIds }, isActive: true },
     include: {
+      branch: { select: { name: true } },
       course: { select: { name: true } },
       academicClass: { select: { name: true } },
-      batch: { select: { name: true, timing: true } },
+      batch: { select: { code: true, name: true, timing: true } },
     },
     orderBy: { fullName: 'asc' },
   });
@@ -331,7 +378,10 @@ router.get('/teacher', authenticate, requireRoles(RoleType.TEACHER), async (req,
       ...tb.batch,
       assignedSubject: tb.subject,
     })),
-    students,
+    students: students.map((s) => ({
+      ...s,
+      studentReference: buildStudentReferenceFromRelations(s),
+    })),
   });
 });
 
@@ -369,8 +419,14 @@ router.get('/student', authenticate, requireRoles(RoleType.STUDENT), async (req,
   const pendingFees = student.feeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
   const nextPending = student.feeAssignments.find((a) => Number(a.remainingAmount) > 0);
 
+  const studentReference = buildStudentReferenceFromRelations(student);
+
   res.json({
-    student,
+    student: {
+      ...student,
+      studentReference,
+      receipts: student.receipts.map((r) => ({ ...r, studentReference })),
+    },
     feeOverview: {
       totalFees,
       paidFees,
@@ -405,10 +461,14 @@ router.get('/parent', authenticate, requireRoles(RoleType.PARENT), async (req, r
   const activeChild =
     (requestedChildId ? children.find((c) => c.id === requestedChildId) : undefined) ?? children[0] ?? null;
 
+  const activeChildRef = activeChild ? buildStudentReferenceFromRelations(activeChild) : undefined;
+
   res.json({
     children: children.map((c) => ({
       id: c.id,
       studentCode: c.studentCode,
+      studentReference: buildStudentReferenceFromRelations(c),
+      rollNumber: c.rollNumber,
       fullName: c.fullName,
       branchName: c.branch.name,
       courseName: c.course.name,
@@ -418,7 +478,13 @@ router.get('/parent', authenticate, requireRoles(RoleType.PARENT), async (req, r
       paidFees: c.feeAssignments.reduce((s, a) => s + Number(a.paidAmount), 0),
       pendingFees: c.feeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0),
     })),
-    activeChild,
+    activeChild: activeChild
+      ? {
+          ...activeChild,
+          studentReference: activeChildRef,
+          receipts: activeChild.receipts.map((r) => ({ ...r, studentReference: activeChildRef })),
+        }
+      : null,
   });
 });
 

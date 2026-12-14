@@ -21,6 +21,7 @@ import {
 } from '../services/sequenceService.js';
 import { resolveStaffPermissions } from '../services/staffPermissions.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
+import { formatStudentReference } from '../utils/studentReference.js';
 
 describe('Fee Ledger Calculator', () => {
   it('computes Remaining Fees = Total + Additional - Discounts - Verified Payments', () => {
@@ -337,8 +338,87 @@ describe('Receipt Helpers & Staff Permissions', () => {
     expect(tableCall?.totalsRow?.desc).toBe('Remaining Balance');
     const builderInstance = tableSpy.mock.instances[0];
     expect(builderInstance.headerOptions.contactLines).toContain('Email: lakshyaacademyonline12@gmail.com');
+    const metaCardCall = textSpy.mock.calls[0];
+    expect(metaCardCall?.[0]).toBe('Student Details');
+    expect(metaCardCall?.[1]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: 'Student Reference', value: 'LA-UNAI-2026-0002' }),
+      ])
+    );
     tableSpy.mockRestore();
     textSpy.mockRestore();
+
+    // Receipt with Batch Code + Batch Name + Branch Name + Roll Number renders structured Student Reference
+    const refTextSpy = vi.spyOn(LakshyaPdfBuilder.prototype, 'drawKeyValueCard');
+    await buildReceiptPdfBuffer({
+      receipt: {
+        ...receipt,
+        studentName: 'Jahanavi Rajubhai Patel',
+        batchName: 'NEET DROPPER BATCH 2027',
+      },
+      branch,
+      settings,
+      enrichment: {
+        student: {
+          rollNumber: '01',
+          batch: { code: 'DP27', name: 'NEET DROPPER BATCH 2027' },
+          branch: { name: 'Unai Branch' },
+          academicYear: { name: '2026-27' },
+        },
+      },
+    });
+    expect(refTextSpy.mock.calls[0]?.[1]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: 'Student Name', value: 'Jahanavi Rajubhai Patel' }),
+        expect.objectContaining({ label: 'Student Reference', value: 'DP27-NEET-DROPPER-UNAI-01' }),
+        expect.objectContaining({ label: 'Roll Number', value: '01' }),
+      ])
+    );
+    refTextSpy.mockRestore();
+  });
+
+  it('formats composite Student Reference from Batch Code, Batch Name, Branch Name, and Roll Number with safe legacy fallback', () => {
+    expect(
+      formatStudentReference({
+        batchCode: 'DP27',
+        batchName: 'NEET DROPPER BATCH 2027',
+        branchName: 'Unai',
+        rollNumber: '01',
+        studentCode: 'LA-UNAI-2026-0001',
+      })
+    ).toBe('DP27-NEET-DROPPER-UNAI-01');
+
+    expect(
+      formatStudentReference({
+        batchCode: 'DP27',
+        batchName: 'NEET DROPPER BATCH 2027',
+        branchName: 'Unai Branch',
+        rollNumber: 'a-12',
+        studentCode: 'LA-UNAI-2026-0002',
+      })
+    ).toBe('DP27-NEET-DROPPER-UNAI-A-12');
+
+    // Different batch with same roll number yields distinct reference
+    expect(
+      formatStudentReference({
+        batchCode: 'JEE-M1',
+        batchName: 'JEE Morning Batch 2027',
+        branchName: 'Unai Branch',
+        rollNumber: '01',
+        studentCode: 'LA-UNAI-2026-0003',
+      })
+    ).toBe('JEE-M1-JEE-MORNING-UNAI-01');
+
+    // Legacy student without rollNumber safely falls back to studentCode
+    expect(
+      formatStudentReference({
+        batchCode: 'DP27',
+        batchName: 'NEET DROPPER BATCH 2027',
+        branchName: 'Unai Branch',
+        rollNumber: null,
+        studentCode: 'LA-UNAI-2026-0099',
+      })
+    ).toBe('LA-UNAI-2026-0099');
   });
 
   it('enforces granular staff permissions while keeping admin full access', () => {

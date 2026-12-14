@@ -127,13 +127,59 @@ export function validateRequiredIsoDate(
   return null;
 }
 
-export function splitStudentFullName(fullName: string | undefined | null): {
+export function resolveStudentFullName(params: {
+  firstName?: string | null;
+  fatherName?: string | null;
+  surname?: string | null;
+  lastName?: string | null;
+  fullName?: string | null;
+}): string | null {
+  const clean = (raw?: string | null) => raw?.trim().replace(/\s+/g, ' ') || '';
+  const fn = clean(params.firstName);
+  const fa = clean(params.fatherName);
+  const sn = clean(params.surname ?? params.lastName);
+  if (fn || fa || sn) {
+    const words: string[] = [];
+    for (const segment of [fn, fa, sn]) {
+      if (!segment) continue;
+      const segWords = segment.split(' ');
+      if (
+        words.length >= segWords.length &&
+        segWords.every((w, i) => words[words.length - segWords.length + i].toLowerCase() === w.toLowerCase())
+      ) {
+        continue;
+      }
+      const startIdx =
+        words.length > 0 && words[words.length - 1].toLowerCase() === segWords[0].toLowerCase() ? 1 : 0;
+      words.push(...segWords.slice(startIdx));
+    }
+    return words.join(' ') || null;
+  }
+  const full = clean(params.fullName);
+  return full || null;
+}
+
+export function splitStudentFullName(
+  fullName: string | undefined | null,
+  fatherName?: string | null
+): {
   firstName: string;
   lastName: string;
 } {
   const parts = (fullName || '').trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return { firstName: '', lastName: '' };
   if (parts.length === 1) return { firstName: parts[0], lastName: '' };
+  const fatherParts = (fatherName || '').trim().split(/\s+/).filter(Boolean);
+  if (
+    fatherParts.length > 0 &&
+    parts.length > fatherParts.length + 1 &&
+    fatherParts.every((fp, i) => parts[i + 1]?.toLowerCase() === fp.toLowerCase())
+  ) {
+    return {
+      firstName: parts[0],
+      lastName: parts.slice(1 + fatherParts.length).join(' '),
+    };
+  }
   return {
     firstName: parts[0],
     lastName: parts.slice(1).join(' '),
@@ -264,10 +310,21 @@ export function evaluateEditStudentForm(
       if (curLast !== '') {
         payload.surname = curLast;
       }
-      payload.fullName = curLast ? `${curFirst} ${curLast}` : curFirst;
     }
     if (fatherChanged) {
       payload.fatherName = curFather;
+    }
+    if (nameChanged || fatherChanged) {
+      if (curLast === '' && !fatherChanged) {
+        payload.fullName = curFirst;
+      } else {
+        payload.fullName =
+          resolveStudentFullName({
+            firstName: curFirst,
+            fatherName: curFather,
+            surname: curLast,
+          }) ?? (curLast ? `${curFirst} ${curLast}` : curFirst);
+      }
     }
     if (motherChanged) {
       payload.motherName = curMother || null;

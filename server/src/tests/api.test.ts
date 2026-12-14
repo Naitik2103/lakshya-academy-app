@@ -422,6 +422,23 @@ vi.mock('../config/prisma.js', () => {
     },
     receipt: {
       findFirst: vi.fn(async () => null),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const r = state.receipts.find((x) => x.id === where.id);
+        if (!r) return null;
+        return {
+          ...r,
+          branch: state.branches[0],
+          student: enrichStudent(state.students.find((s) => s.id === r.studentId)!),
+          feePayment: state.feeAssignments.find((f) => f.studentId === r.studentId)
+            ? {
+                feeAssignmentId: state.feeAssignments[0]?.id ?? '',
+                status: PaymentRecordStatus.VERIFIED,
+                isRefund: false,
+                feeAssignment: state.feeAssignments[0] ?? null,
+              }
+            : null,
+        };
+      }),
       findMany: vi.fn(async () =>
         state.receipts.map((r) => ({
           ...r,
@@ -797,8 +814,10 @@ describe('Lakshya Academy End-to-End API Integration (Mocked Fixtures)', () => {
         parentMobile: `9888${String(uniq).slice(-6)}`,
       });
     expect(createSt.status).toBe(201);
-    expect(createSt.body.fullName).toBe('Prod Verify');
+    expect(createSt.body.fullName).toBe('Prod Parent Verify');
     expect(createSt.body.rollNumber).toBe('PV-01');
+    expect(createSt.body.studentReference).toBeTruthy();
+    expect(createSt.body.studentReference).toContain('PV-01');
     expect(createSt.body.temporaryPassword).toBeUndefined();
     expect(createSt.body.onboarding.status).toBe('EMAIL_SENT');
     const studentId = createSt.body.id;
@@ -842,10 +861,19 @@ describe('Lakshya Academy End-to-End API Integration (Mocked Fixtures)', () => {
       /^LA(?:-[A-Z0-9]+-\d{2}-\d{2}-|\/\d{4}-\d{2}\/)\d{4,}$/
     );
 
+    const rcptDetailRes = await request(app)
+      .get(`/api/receipts/${payRes.body.receipt.id}`)
+      .set('Authorization', `Bearer ${superToken}`);
+    expect(rcptDetailRes.status).toBe(200);
+    expect(rcptDetailRes.body.receipt.studentName).toBe('Prod Parent Verify');
+    expect(rcptDetailRes.body.receipt.studentReference).toBeTruthy();
+    expect(rcptDetailRes.body.receipt.studentReference).toContain('PV-01');
+
     const historyRes = await request(app)
       .get(`/api/payments?studentId=${studentId}`)
       .set('Authorization', `Bearer ${superToken}`);
     expect(historyRes.status).toBe(200);
     expect(historyRes.body.length).toBeGreaterThanOrEqual(1);
+    expect(historyRes.body[0].student.studentReference).toContain('PV-01');
   });
 });

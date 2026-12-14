@@ -26,6 +26,7 @@ import {
   formatShortINR,
   formatStudentType,
 } from '@/utils/format';
+import { getStudentDisplayReference } from '@/utils/studentReference';
 
 interface PeriodBreakdown {
   cash: number;
@@ -92,6 +93,8 @@ interface ReportSummaryResponse {
   pendingReport: {
     assignmentId: string;
     studentCode: string;
+    studentReference?: string;
+    rollNumber?: string | null;
     studentName: string;
     batchName: string;
     remainingAmount: number;
@@ -100,6 +103,8 @@ interface ReportSummaryResponse {
   overdueReport: {
     assignmentId: string;
     studentCode: string;
+    studentReference?: string;
+    rollNumber?: string | null;
     studentName: string;
     batchName: string;
     remainingAmount: number;
@@ -108,6 +113,8 @@ interface ReportSummaryResponse {
   discountReport: {
     assignmentId: string;
     studentCode: string;
+    studentReference?: string;
+    rollNumber?: string | null;
     studentName: string;
     discountAmount: number;
     scholarshipAmount: number;
@@ -579,7 +586,9 @@ export default function ReportsScreen() {
                       <View style={{ flex: 1 }}>
                         <Text style={styles.rowTitle}>{t.student?.fullName || 'Student'}</Text>
                         <Text style={styles.rowSub}>
-                          {t.student?.studentCode}
+                          {t.student
+                            ? getStudentDisplayReference({ ...t.student, branch: t.branch })
+                            : ''}
                           {t.student?.studentType
                             ? ` • ${formatStudentType(t.student.studentType)}`
                             : ''}
@@ -722,7 +731,9 @@ export default function ReportsScreen() {
                 (r.overdueReport.length ? r.overdueReport : r.pendingReport).slice(0, 30).map((o) => (
                   <View key={o.assignmentId} style={styles.row}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.rowTitle}>{o.studentName} ({o.studentCode})</Text>
+                      <Text style={styles.rowTitle}>
+                        {o.studentName} ({o.studentReference || o.studentCode})
+                      </Text>
                       <Text style={styles.rowSub}>{o.batchName} • Due {formatDate(o.dueDate)}</Text>
                     </View>
                     <Text style={[styles.rowVal, typography.tabular, { color: colors.overdue }]}>

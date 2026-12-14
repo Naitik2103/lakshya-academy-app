@@ -4,6 +4,7 @@ import {
   formatStudentTypeLabel,
   isCashPaymentMethod,
 } from '../utils/feeClassification.js';
+import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
 import {
   formatIndianCurrency,
   formatPdfDate,
@@ -110,6 +111,8 @@ export interface ReportPdfPayment {
   notes: string | null;
   student: {
     studentCode: string;
+    rollNumber?: string | null;
+    studentReference?: string;
     fullName: string;
     course: { name: string };
     batch: { id: string; name: string; code: string };
@@ -132,6 +135,8 @@ export interface ReportPdfAssignment {
   student: {
     id: string;
     studentCode: string;
+    rollNumber?: string | null;
+    studentReference?: string;
     fullName: string;
     mobile: string;
     branch: { id: string; name: string };
@@ -424,16 +429,19 @@ export async function buildFinancialAndModuleReportPdf(params: {
       builder.drawTable({
         columns: [
           { key: 'date', label: 'DATE', width: 72 },
-          { key: 'student', label: 'STUDENT ID & NAME', width: 175, bold: true },
+          { key: 'student', label: 'STUDENT REF & NAME', width: 175, bold: true },
           { key: 'method', label: 'PAYMENT METHOD', width: 95 },
           { key: 'receipt', label: 'RECEIPT NO.', width: 88 },
           { key: 'amount', label: 'AMOUNT', width: 85, align: 'right', bold: true, colorKey: 'amountColor' },
         ],
         rows: payments.map((p) => {
           const amt = Number(p.amount);
+          const studentRef =
+            p.student.studentReference ||
+            buildStudentReferenceFromRelations({ ...p.student, branch: p.branch });
           return {
             date: formatPdfDate(p.paymentDate),
-            student: `${p.student.studentCode} • ${p.student.fullName}`,
+            student: `${studentRef} • ${p.student.fullName}`,
             method: p.paymentMethod.replace(/_/g, ' '),
             receipt: p.receipt?.receiptNumber || '—',
             amount: inr(amt),
@@ -489,14 +497,14 @@ export async function buildFinancialAndModuleReportPdf(params: {
       builder.drawSectionHeading('4. Pending Fees Summary', 'Students with outstanding fee balances');
       builder.drawTable({
         columns: [
-          { key: 'student', label: 'STUDENT ID & NAME', width: 170, bold: true },
+          { key: 'student', label: 'STUDENT REF & NAME', width: 170, bold: true },
           { key: 'batch', label: 'BATCH', width: 115 },
           { key: 'dueDate', label: 'DUE DATE', width: 70 },
           { key: 'paid', label: 'PAID', width: 78, align: 'right' },
           { key: 'pending', label: 'PENDING', width: 82, align: 'right', bold: true, colorKey: 'pendingColor' },
         ],
         rows: pendingAssignments.map((a) => ({
-          student: `${a.student.studentCode} • ${a.student.fullName}`,
+          student: `${a.student.studentReference || buildStudentReferenceFromRelations(a.student)} • ${a.student.fullName}`,
           batch: a.student.batch.name,
           dueDate: formatPdfDate(a.dueDate),
           paid: inr(a.paidAmount),
@@ -580,14 +588,14 @@ export async function buildFinancialAndModuleReportPdf(params: {
     builder.drawTable({
       columns: [
         { key: 'date', label: 'DATE', width: 70 },
-        { key: 'student', label: 'STUDENT ID & NAME', width: 165, bold: true },
+        { key: 'student', label: 'STUDENT REF & NAME', width: 165, bold: true },
         { key: 'method', label: 'METHOD', width: 90 },
         { key: 'receipt', label: 'RECEIPT NO.', width: 95 },
         { key: 'amount', label: 'AMOUNT', width: 95, align: 'right', bold: true, colorKey: 'amountColor' },
       ],
       rows: payments.map((p) => ({
         date: formatPdfDate(p.paymentDate),
-        student: `${p.student.studentCode} • ${p.student.fullName}`,
+        student: `${p.student.studentReference || buildStudentReferenceFromRelations({ ...p.student, branch: p.branch })} • ${p.student.fullName}`,
         method: formatPaymentMethodLabel(p.paymentMethod),
         receipt: p.receipt?.receiptNumber || p.referenceNumber || '—',
         amount: inr(p.amount),
@@ -666,7 +674,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
     builder.drawSectionHeading('Student-Wise Fee Ledger', 'Payable, concession, paid, and remaining fee balances');
     builder.drawTable({
       columns: [
-        { key: 'student', label: 'STUDENT ID & NAME', width: 138, bold: true },
+        { key: 'student', label: 'STUDENT REF & NAME', width: 138, bold: true },
         { key: 'batch', label: 'BATCH & COURSE', width: 96 },
         { key: 'payable', label: 'PAYABLE', width: 74, align: 'right' },
         { key: 'paid', label: 'PAID', width: 74, align: 'right', colorKey: 'paidColor' },
@@ -674,7 +682,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
         { key: 'status', label: 'STATUS', width: 58, align: 'center' },
       ],
       rows: assignments.map((a) => ({
-        student: `${a.student.studentCode} • ${a.student.fullName}`,
+        student: `${a.student.studentReference || buildStudentReferenceFromRelations(a.student)} • ${a.student.fullName}`,
         batch: `${a.student.batch.name}\n${a.student.course.name}`,
         payable: inr(a.totalPayable),
         paid: inr(a.paidAmount),
@@ -770,7 +778,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
     );
     builder.drawTable({
       columns: [
-        { key: 'student', label: 'STUDENT ID & NAME', width: 142, bold: true },
+        { key: 'student', label: 'STUDENT REF & NAME', width: 142, bold: true },
         { key: 'mobile', label: 'MOBILE', width: 72 },
         { key: 'batch', label: 'BATCH', width: 84 },
         { key: 'dueDate', label: 'DUE DATE', width: 65 },
@@ -778,7 +786,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
         { key: 'pending', label: 'PENDING', width: 78, align: 'right', bold: true, colorKey: 'pendingColor' },
       ],
       rows: list.map((a) => ({
-        student: `${a.student.studentCode} • ${a.student.fullName}`,
+        student: `${a.student.studentReference || buildStudentReferenceFromRelations(a.student)} • ${a.student.fullName}`,
         mobile: a.student.mobile,
         batch: a.student.batch.name,
         dueDate: formatPdfDate(a.dueDate),
@@ -812,7 +820,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
     builder.drawSectionHeading('Discounts & Scholarships Register', 'Students with approved concessions');
     builder.drawTable({
       columns: [
-        { key: 'student', label: 'STUDENT ID & NAME', width: 136, bold: true },
+        { key: 'student', label: 'STUDENT REF & NAME', width: 136, bold: true },
         { key: 'batch', label: 'BATCH', width: 75 },
         { key: 'base', label: 'BASE FEE', width: 76, align: 'right' },
         { key: 'discount', label: 'DISCOUNT', width: 74, align: 'right' },
@@ -820,7 +828,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
         { key: 'payable', label: 'NET PAYABLE', width: 78, align: 'right', bold: true },
       ],
       rows: discountList.map((a) => ({
-        student: `${a.student.studentCode} • ${a.student.fullName}`,
+        student: `${a.student.studentReference || buildStudentReferenceFromRelations(a.student)} • ${a.student.fullName}`,
         batch: a.student.batch.name,
         base: inr(a.baseAmount),
         discount: inr(a.discountAmount),
@@ -848,14 +856,14 @@ export async function buildFinancialAndModuleReportPdf(params: {
     builder.drawTable({
       columns: [
         { key: 'date', label: 'DATE', width: 70 },
-        { key: 'student', label: 'STUDENT ID & NAME', width: 155, bold: true },
+        { key: 'student', label: 'STUDENT REF & NAME', width: 155, bold: true },
         { key: 'method', label: 'METHOD', width: 80 },
         { key: 'reason', label: 'REASON / REFERENCE', width: 130 },
         { key: 'amount', label: 'REFUND AMOUNT', width: 80, align: 'right', bold: true, colorKey: 'amountColor' },
       ],
       rows: refundPayments.map((p) => ({
         date: formatPdfDate(p.paymentDate),
-        student: `${p.student.studentCode} • ${p.student.fullName}`,
+        student: `${p.student.studentReference || buildStudentReferenceFromRelations({ ...p.student, branch: p.branch })} • ${p.student.fullName}`,
         method: formatPaymentMethodLabel(p.paymentMethod),
         reason: p.correctionReason || p.notes || p.referenceNumber || '—',
         amount: inr(Math.abs(Number(p.amount))),
@@ -879,6 +887,7 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
   const { student, settings } = input;
   const academyName = settings.academyName || 'Lakshya Academy';
   const { branchLine, contactLine } = buildBranchHeaderLines(settings, student.branch);
+  const studentReference = buildStudentReferenceFromRelations(student);
 
   const builder = new LakshyaPdfBuilder(
     {
@@ -887,7 +896,7 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
       branchLine,
       contactLine,
       documentTitle: 'STUDENT PROFILE & LEDGER',
-      documentNumber: student.studentCode,
+      documentNumber: studentReference,
       statusBadge: {
         label: student.status,
         tone: student.status === 'ACTIVE' ? 'paid' : student.status === 'LEFT' || student.status === 'INACTIVE' ? 'overdue' : 'neutral',
@@ -899,7 +908,7 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
         { label: 'Academic Year', value: student.academicYear.name },
       ],
     },
-    `${academyName} - Student Profile ${student.studentCode}`
+    `${academyName} - Student Profile ${studentReference}`
   );
 
   const inr = (v: unknown) => formatIndianCurrency(v, builder.fonts.supportsRupee, 2);
@@ -912,7 +921,7 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
 
   const profileItems: PdfMetaItem[] = [
     { label: 'Full Name', value: student.fullName },
-    { label: 'Student ID', value: student.studentCode },
+    { label: 'Student Reference', value: studentReference },
     { label: 'Roll Number', value: student.rollNumber || '—' },
     ...(student.firstName ? [{ label: 'Student Name', value: student.firstName }] : []),
     ...(guardian ? [{ label: "Father's Name", value: guardian }] : []),
