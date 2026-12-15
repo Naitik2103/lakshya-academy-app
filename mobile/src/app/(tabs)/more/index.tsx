@@ -90,7 +90,7 @@ export default function MoreMenuScreen() {
       items: [
         {
           title: 'My Profile',
-          subtitle: 'View account details and manage your profile photo',
+          subtitle: 'View your account details',
           icon: 'person-circle-outline',
           route: '/(tabs)/more/profile',
         },
