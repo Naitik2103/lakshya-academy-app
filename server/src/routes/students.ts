@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import type { NextFunction, Request, Response } from 'express';
 import {
   FeeFrequency,
+  FeeStatus,
   FeeType,
   Gender,
   NotificationType,
@@ -56,6 +57,11 @@ import {
   buildStudentReferenceFromRelations,
   formatStudentReference,
 } from '../utils/studentReference.js';
+import {
+  buildStudentSearchWhere,
+  matchesStudentDirectOrReference,
+  summarizeStudentFeeAssignments,
+} from '../utils/studentSearch.js';
 import {
   normalizeRollNumber,
   resolveStudentFullName,
@@ -419,143 +425,6 @@ function parseStudentStatus(raw: unknown): StudentStatus {
   return StudentStatus.ACTIVE;
 }
 
-function buildStudentNameClauses(term: string): Prisma.StudentWhereInput[] {
-  return [
-    { fullName: { contains: term, mode: 'insensitive' } },
-    { firstName: { contains: term, mode: 'insensitive' } },
-    { fatherName: { contains: term, mode: 'insensitive' } },
-    { surname: { contains: term, mode: 'insensitive' } },
-  ];
-}
-
-function buildStudentReferenceTokenClauses(term: string): Prisma.StudentWhereInput[] {
-  return [
-    { batch: { code: { contains: term, mode: 'insensitive' } } },
-    { batch: { name: { contains: term, mode: 'insensitive' } } },
-    { branch: { name: { contains: term, mode: 'insensitive' } } },
-    { rollNumber: { contains: term, mode: 'insensitive' } },
-  ];
-}
-
-function buildStudentTermClauses(term: string): Prisma.StudentWhereInput[] {
-  return [
-    ...buildStudentNameClauses(term),
-    { rollNumber: { contains: term, mode: 'insensitive' } },
-    { studentCode: { contains: term, mode: 'insensitive' } },
-    { batch: { code: { contains: term, mode: 'insensitive' } } },
-    { batch: { name: { contains: term, mode: 'insensitive' } } },
-    { branch: { name: { contains: term, mode: 'insensitive' } } },
-    { mobile: { contains: term } },
-    { alternateMobile: { contains: term } },
-    { email: { contains: term, mode: 'insensitive' } },
-  ];
-}
-
-function normalizeStudentSearchQuery(rawSearch?: string): string {
-  return (rawSearch || '').trim().replace(/\s+/g, ' ');
-}
-
-function buildStudentSearchWhere(rawSearch?: string): {
-  where?: Prisma.StudentWhereInput;
-  needsReferencePostFilter: boolean;
-  trimmed: string;
-} {
-  const trimmed = normalizeStudentSearchQuery(rawSearch);
-  if (!trimmed) {
-    return { needsReferencePostFilter: false, trimmed: '' };
-  }
-
-  const orClauses: Prisma.StudentWhereInput[] = buildStudentTermClauses(trimmed);
-  const compactDigits = trimmed.replace(/[\s-]+/g, '');
-  if (compactDigits !== trimmed && /^\d{4,}$/.test(compactDigits)) {
-    orClauses.push({ mobile: { contains: compactDigits } });
-    orClauses.push({ alternateMobile: { contains: compactDigits } });
-  }
-
-  const hasHyphen = trimmed.includes('-');
-  if (hasHyphen) {
-    const refTokens = trimmed
-      .split(/[\s-]+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
-    if (refTokens.length > 1) {
-      orClauses.push({
-        AND: refTokens.map((token) => ({
-          OR: buildStudentReferenceTokenClauses(token),
-        })),
-      });
-    }
-    return {
-      where: { OR: orClauses },
-      needsReferencePostFilter: true,
-      trimmed,
-    };
-  }
-
-  const spaceTokens = trimmed
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
-  if (spaceTokens.length > 1) {
-    orClauses.push({
-      AND: spaceTokens.map((token) => ({
-        OR: buildStudentNameClauses(token),
-      })),
-    });
-  }
-
-  return {
-    where: { OR: orClauses },
-    needsReferencePostFilter: false,
-    trimmed,
-  };
-}
-
-function matchesStudentDirectOrReference(
-  student: {
-    fullName: string;
-    firstName: string | null;
-    fatherName: string | null;
-    surname: string | null;
-    rollNumber: string | null;
-    studentCode: string;
-    mobile: string;
-    alternateMobile: string | null;
-    email: string | null;
-    batch?: { code?: string | null; name?: string | null } | null;
-    branch?: { name?: string | null } | null;
-    studentReference: string;
-  },
-  trimmedQuery: string
-): boolean {
-  const q = trimmedQuery.toLowerCase();
-  const compactDigits = trimmedQuery.replace(/[\s-]+/g, '');
-  const fields = [
-    student.studentReference,
-    student.fullName,
-    student.firstName,
-    student.fatherName,
-    student.surname,
-    student.rollNumber,
-    student.studentCode,
-    student.mobile,
-    student.alternateMobile,
-    student.email,
-    student.batch?.code,
-    student.batch?.name,
-    student.branch?.name,
-  ];
-  if (fields.some((val) => val && val.toLowerCase().includes(q))) {
-    return true;
-  }
-  if (/^\d{4,}$/.test(compactDigits)) {
-    if (student.mobile.includes(compactDigits) || (student.alternateMobile || '').includes(compactDigits)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 router.get(
   '/',
   authenticate,
@@ -610,8 +479,12 @@ router.get(
     if (status && status !== 'ALL') {
       if (status === 'ACTIVE' || status === 'INACTIVE' || status === 'COMPLETED' || status === 'LEFT') {
         where.status = status;
+        if (status === 'ACTIVE') {
+          where.isActive = true;
+        }
       } else {
         where.feeAssignments = { some: { status } };
+        where.status = { not: StudentStatus.LEFT };
       }
     }
 
@@ -654,23 +527,16 @@ router.get(
     ]);
 
     let mapped = students.map((s) => {
-      const totalFees = s.feeAssignments.reduce((acc, f) => acc + Number(f.totalPayable), 0);
-      const paidFees = s.feeAssignments.reduce((acc, f) => acc + Number(f.paidAmount), 0);
-      const pendingFees = s.feeAssignments.reduce((acc, f) => acc + Number(f.remainingAmount), 0);
-      const primaryStatus =
-        s.feeAssignments.find((f) => f.status === 'OVERDUE')?.status ||
-        s.feeAssignments.find((f) => f.status === 'PARTIAL')?.status ||
-        s.feeAssignments.find((f) => f.status === 'PENDING')?.status ||
-        (totalFees > 0 ? 'PAID' : 'PENDING');
+      const summarized = summarizeStudentFeeAssignments(s.feeAssignments);
 
       return {
         ...s,
         studentReference: buildStudentReferenceFromRelations(s),
         feeSummary: {
-          totalFees,
-          paidFees,
-          pendingFees,
-          status: primaryStatus,
+          totalFees: summarized.totalPayable,
+          paidFees: summarized.paidAmount,
+          pendingFees: summarized.remainingAmount,
+          status: summarized.status,
         },
       };
     });
@@ -1316,8 +1182,12 @@ router.get(
     if (status && status !== 'ALL') {
       if (status === 'ACTIVE' || status === 'INACTIVE' || status === 'COMPLETED' || status === 'LEFT') {
         where.status = status;
+        if (status === 'ACTIVE') {
+          where.isActive = true;
+        }
       } else {
         where.feeAssignments = { some: { status } };
+        where.status = { not: StudentStatus.LEFT };
       }
     }
     if (search) {
@@ -1346,13 +1216,14 @@ router.get(
     });
 
     let rows = students.map((s) => {
-      const totalPayable = s.feeAssignments.reduce((a, f) => a + Number(f.totalPayable), 0);
+      const summary = summarizeStudentFeeAssignments(s.feeAssignments);
+      const totalPayable = summary.totalPayable;
       const discount = s.feeAssignments.reduce(
         (a, f) => a + Number(f.discountAmount) + Number(f.scholarshipAmount),
         0
       );
-      const paid = s.feeAssignments.reduce((a, f) => a + Number(f.paidAmount), 0);
-      const remaining = s.feeAssignments.reduce((a, f) => a + Number(f.remainingAmount), 0);
+      const paid = summary.paidAmount;
+      const remaining = s.status === StudentStatus.LEFT ? 0 : summary.remainingAmount;
       return {
         'Student Reference': buildStudentReferenceFromRelations(s),
         'Roll Number': s.rollNumber || '',
@@ -1580,17 +1451,15 @@ router.get('/:id', authenticate, async (req, res) => {
     return;
   }
 
-  const totalPayable = student.feeAssignments.reduce((s, a) => s + Number(a.totalPayable), 0);
-  const totalPaid = student.feeAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
-  const totalRemaining = student.feeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
+  const summarized = summarizeStudentFeeAssignments(student.feeAssignments);
 
   res.json({
     ...student,
     studentReference,
     feeSummary: {
-      totalPayable,
-      totalPaid,
-      totalRemaining,
+      totalPayable: summarized.totalPayable,
+      totalPaid: summarized.paidAmount,
+      totalRemaining: summarized.remainingAmount,
     },
   });
 });
@@ -2470,6 +2339,12 @@ router.patch(
     }
 
     const current = await prisma.student.findUniqueOrThrow({ where: { id } });
+    if (current.status === StudentStatus.LEFT) {
+      res.status(409).json({
+        error: 'Withdrawn student cannot be toggled via deactivate; historical records are preserved.',
+      });
+      return;
+    }
     const nextActive = !current.isActive;
     const updated = await prisma.student.update({
       where: { id: current.id },

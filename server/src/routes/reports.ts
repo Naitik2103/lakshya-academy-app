@@ -1,4 +1,4 @@
-import { FeeStatus, PaymentRecordStatus, RoleType } from '@prisma/client';
+import { FeeStatus, PaymentRecordStatus, RoleType, StudentStatus } from '@prisma/client';
 import * as XLSX from 'xlsx';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
@@ -141,6 +141,8 @@ async function queryReportData(params: {
             fullName: true,
             mobile: true,
             studentType: true,
+            status: true,
+            isActive: true,
             academicYearId: true,
             classId: true,
             branch: { select: { id: true, name: true } },
@@ -234,9 +236,18 @@ router.get(
     const totalFilteredCollection = customPeriod.total;
     const totalRefunded = customPeriod.refunded;
 
-    const totalExpected = assignments.reduce((s, a) => s + Number(a.totalPayable), 0);
-    const totalPending = assignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
-    const overdueItems = assignments.filter(
+    const isActiveAssignment = (a: (typeof assignments)[number]) =>
+      a.status !== FeeStatus.CANCELLED &&
+      a.student.status !== StudentStatus.LEFT &&
+      a.student.isActive !== false;
+    const activeAssignments = assignments.filter(isActiveAssignment);
+    const cancelledAssignments = assignments.filter((a) => !isActiveAssignment(a));
+
+    const totalExpected =
+      activeAssignments.reduce((s, a) => s + Number(a.totalPayable), 0) +
+      cancelledAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
+    const totalPending = activeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
+    const overdueItems = activeAssignments.filter(
       (a) =>
         Number(a.remainingAmount) > 0 &&
         (a.status === FeeStatus.OVERDUE || new Date(a.dueDate) < startOfToday)
@@ -259,16 +270,20 @@ router.get(
       branchId: b.id,
       branchName: b.name,
       collected: payments.filter((p) => p.branchId === b.id).reduce((s, p) => s + Number(p.amount), 0),
-      pending: assignments
+      pending: activeAssignments
         .filter((a) => a.student.branch.id === b.id)
         .reduce((s, a) => s + Number(a.remainingAmount), 0),
     }));
 
     const batchWise = batches.map((b) => {
-      const batchAssignments = assignments.filter((a) => a.student.batch.id === b.id);
+      const batchAssignments = activeAssignments.filter((a) => a.student.batch.id === b.id);
+      const batchCancelledPaid = cancelledAssignments
+        .filter((a) => a.student.batch.id === b.id)
+        .reduce((s, a) => s + Number(a.paidAmount), 0);
       const batchPayments = payments.filter((p) => p.student.batch.id === b.id);
       const paymentSplit = summarizePaymentsCashOnline(batchPayments);
-      const totalPayable = batchAssignments.reduce((s, a) => s + Number(a.totalPayable), 0);
+      const totalPayable =
+        batchAssignments.reduce((s, a) => s + Number(a.totalPayable), 0) + batchCancelledPaid;
       const collected = paymentSplit.total;
 
       const studentLedgerMap = new Map<
@@ -330,7 +345,7 @@ router.get(
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([date, amount]) => ({ date, amount }));
 
-    const studentWise = assignments.map((a) => ({
+    const studentWise = activeAssignments.map((a) => ({
       assignmentId: a.id,
       studentId: a.student.id,
       studentCode: a.student.studentCode,
@@ -456,9 +471,19 @@ router.get(
     let sheetName = 'Financial Report';
     let rows: Record<string, unknown>[] = [];
 
+    const activeAssignmentsForExport = assignments.filter(
+      (a) =>
+        a.status !== FeeStatus.CANCELLED &&
+        a.student.status !== StudentStatus.LEFT &&
+        a.student.isActive !== false
+    );
+    const cancelledAssignmentsForExport = assignments.filter(
+      (a) => !activeAssignmentsForExport.includes(a)
+    );
+
     if (reportType === 'pending' || reportType === 'overdue') {
       const now = new Date();
-      const filtered = assignments.filter((a) => {
+      const filtered = activeAssignmentsForExport.filter((a) => {
         if (Number(a.remainingAmount) <= 0) return false;
         if (reportType === 'overdue') {
           return a.status === FeeStatus.OVERDUE || new Date(a.dueDate) < now;
@@ -494,7 +519,10 @@ router.get(
     } else if (reportType === 'batch') {
       sheetName = 'Batch Fee Report';
       rows = batches.map((b) => {
-        const ba = assignments.filter((a) => a.student.batch.id === b.id);
+        const ba = activeAssignmentsForExport.filter((a) => a.student.batch.id === b.id);
+        const cancelledPaid = cancelledAssignmentsForExport
+          .filter((a) => a.student.batch.id === b.id)
+          .reduce((s, a) => s + Number(a.paidAmount), 0);
         const bp = payments.filter((p) => p.student.batch.id === b.id);
         const split = summarizePaymentsCashOnline(bp);
         const byStu = new Map<string, { paid: number; remaining: number; partial: boolean }>();
@@ -517,7 +545,7 @@ router.get(
           'Batch Code': b.code,
           'Batch Name': b.name,
           Students: byStu.size,
-          'Total Payable (INR)': ba.reduce((s, a) => s + Number(a.totalPayable), 0),
+          'Total Payable (INR)': ba.reduce((s, a) => s + Number(a.totalPayable), 0) + cancelledPaid,
           'Cash Collected (INR)': split.cash,
           'Online Collected (INR)': split.online,
           'Collected (INR)': split.total,

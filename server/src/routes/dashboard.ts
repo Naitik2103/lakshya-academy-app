@@ -1,4 +1,4 @@
-import { FeeStatus, PaymentRecordStatus, RoleType } from '@prisma/client';
+import { FeeStatus, PaymentRecordStatus, RoleType, StudentStatus } from '@prisma/client';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
@@ -35,7 +35,9 @@ router.get(
       batches,
       allStudentsForEnrollment,
     ] = await Promise.all([
-      prisma.student.count({ where: { ...branchWhere, isActive: true } }),
+      prisma.student.count({
+        where: { ...branchWhere, isActive: true, status: { not: StudentStatus.LEFT } },
+      }),
       prisma.teacher.count({ where: { ...branchWhere, isActive: true } }),
       prisma.branch.count({ where: { ...(branchId ? { id: branchId } : {}), isActive: true } }),
       prisma.feePayment.findMany({
@@ -65,6 +67,8 @@ router.get(
               rollNumber: true,
               fullName: true,
               mobile: true,
+              status: true,
+              isActive: true,
               branchId: true,
               batchId: true,
               branch: { select: { name: true } },
@@ -138,7 +142,17 @@ router.get(
       }),
     ]);
 
-    const totalFeesExpected = feeAssignments.reduce((s, a) => s + Number(a.totalPayable), 0);
+    const isActiveLedger = (a: (typeof feeAssignments)[number]) =>
+      a.status !== FeeStatus.CANCELLED &&
+      a.student.status !== StudentStatus.LEFT &&
+      a.student.isActive !== false;
+
+    const activeFeeAssignments = feeAssignments.filter(isActiveLedger);
+    const cancelledFeeAssignments = feeAssignments.filter((a) => !isActiveLedger(a));
+
+    const totalFeesExpected =
+      activeFeeAssignments.reduce((s, a) => s + Number(a.totalPayable), 0) +
+      cancelledFeeAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
     const totalFeeCollection = verifiedPayments.reduce((s, p) => s + Number(p.amount), 0);
     const monthlyCollection = verifiedPayments
       .filter((p) => p.paymentDate >= startOfMonth)
@@ -146,8 +160,8 @@ router.get(
     const collectionToday = verifiedPayments
       .filter((p) => p.paymentDate >= startOfToday)
       .reduce((s, p) => s + Number(p.amount), 0);
-    const totalPendingFees = feeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
-    const overdueAssignments = feeAssignments.filter(
+    const totalPendingFees = activeFeeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
+    const overdueAssignments = activeFeeAssignments.filter(
       (a) =>
         Number(a.remainingAmount) > 0 &&
         (a.status === FeeStatus.OVERDUE || new Date(a.dueDate) < startOfToday)
@@ -205,7 +219,7 @@ router.get(
       collected: verifiedPayments
         .filter((p) => p.branchId === b.id)
         .reduce((s, p) => s + Number(p.amount), 0),
-      pending: feeAssignments
+      pending: activeFeeAssignments
         .filter((a) => a.student.branchId === b.id)
         .reduce((s, a) => s + Number(a.remainingAmount), 0),
     }));
@@ -215,12 +229,16 @@ router.get(
         const collected = verifiedPayments
           .filter((p) => p.student.batchId === batch.id)
           .reduce((s, p) => s + Number(p.amount), 0);
-        const pending = feeAssignments
+        const pending = activeFeeAssignments
           .filter((a) => a.student.batchId === batch.id)
           .reduce((s, a) => s + Number(a.remainingAmount), 0);
-        const expected = feeAssignments
-          .filter((a) => a.student.batchId === batch.id)
-          .reduce((s, a) => s + Number(a.totalPayable), 0);
+        const expected =
+          activeFeeAssignments
+            .filter((a) => a.student.batchId === batch.id)
+            .reduce((s, a) => s + Number(a.totalPayable), 0) +
+          cancelledFeeAssignments
+            .filter((a) => a.student.batchId === batch.id)
+            .reduce((s, a) => s + Number(a.paidAmount), 0);
         return {
           batchId: batch.id,
           batchName: batch.name,
@@ -235,13 +253,13 @@ router.get(
       .slice(0, 8);
 
     const feeStatusBreakdown = {
-      paid: feeAssignments.filter((a) => a.status === FeeStatus.PAID).length,
-      partial: feeAssignments.filter((a) => a.status === FeeStatus.PARTIAL).length,
-      pending: feeAssignments.filter((a) => a.status === FeeStatus.PENDING).length,
+      paid: activeFeeAssignments.filter((a) => a.status === FeeStatus.PAID).length,
+      partial: activeFeeAssignments.filter((a) => a.status === FeeStatus.PARTIAL).length,
+      pending: activeFeeAssignments.filter((a) => a.status === FeeStatus.PENDING).length,
       overdue: overdueAssignments.length,
     };
 
-    const upcomingInstallments = feeAssignments
+    const upcomingInstallments = activeFeeAssignments
       .filter((a) => {
         const due = new Date(a.dueDate);
         return Number(a.remainingAmount) > 0 && due >= startOfToday && due <= upcomingWindowEnd;
@@ -347,7 +365,13 @@ router.get('/teacher', authenticate, requireRoles(RoleType.TEACHER), async (req,
             include: {
               course: true,
               academicClass: true,
-              _count: { select: { students: true } },
+              _count: {
+                select: {
+                  students: {
+                    where: { isActive: true, status: { not: StudentStatus.LEFT } },
+                  },
+                },
+              },
             },
           },
         },
@@ -362,7 +386,7 @@ router.get('/teacher', authenticate, requireRoles(RoleType.TEACHER), async (req,
 
   const batchIds = teacher.batches.map((tb) => tb.batchId);
   const students = await prisma.student.findMany({
-    where: { batchId: { in: batchIds }, isActive: true },
+    where: { batchId: { in: batchIds }, isActive: true, status: { not: StudentStatus.LEFT } },
     include: {
       branch: { select: { name: true } },
       course: { select: { name: true } },

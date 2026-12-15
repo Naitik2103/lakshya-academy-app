@@ -191,7 +191,7 @@ export default function BatchesScreen() {
 
                 <View style={styles.metaRow}>
                   <Text style={styles.metaText}>
-                    Students: {item.financials?.studentCount ?? item._count?.students ?? 0}/{item.capacity}
+                    Students: {item.financials?.activeStudentCount ?? item.financials?.studentCount ?? item._count?.students ?? 0}/{item.capacity}
                   </Text>
                   <Text style={styles.metaText}>
                     Default Fee: {formatINR(item.defaultFee)}

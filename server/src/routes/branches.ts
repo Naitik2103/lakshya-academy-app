@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { PaymentRecordStatus, RoleType } from '@prisma/client';
+import { FeeStatus, PaymentRecordStatus, RoleType, StudentStatus } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
@@ -48,7 +48,11 @@ router.get('/', authenticate, async (req, res) => {
         select: { id: true, fullName: true, email: true, mobile: true },
       },
       _count: {
-        select: { students: true, teachers: true, batches: true },
+        select: {
+          students: { where: { isActive: true, status: { not: StudentStatus.LEFT } } },
+          teachers: true,
+          batches: true,
+        },
       },
     },
   });
@@ -60,12 +64,23 @@ router.get('/', authenticate, async (req, res) => {
   });
 
   const assignments = await prisma.studentFeeAssignment.findMany({
-    select: { remainingAmount: true, student: { select: { branchId: true } } },
+    select: {
+      remainingAmount: true,
+      status: true,
+      student: { select: { branchId: true, status: true, isActive: true } },
+    },
   });
 
   const collectedMap = new Map(payments.map((p) => [p.branchId, Number(p._sum.amount ?? 0)]));
   const pendingMap = new Map<string, number>();
   for (const a of assignments) {
+    if (
+      a.status === FeeStatus.CANCELLED ||
+      a.student.status === StudentStatus.LEFT ||
+      a.student.isActive === false
+    ) {
+      continue;
+    }
     pendingMap.set(a.student.branchId, (pendingMap.get(a.student.branchId) ?? 0) + Number(a.remainingAmount));
   }
 
@@ -129,8 +144,15 @@ router.get('/:id', authenticate, async (req, res) => {
     _sum: { amount: true },
   });
 
-  const pendingTotal = branch.students.reduce(
-    (sum, st) => sum + st.feeAssignments.reduce((s, fa) => s + Number(fa.remainingAmount), 0),
+  const activeStudents = branch.students.filter(
+    (st) => st.status !== StudentStatus.LEFT && st.isActive !== false
+  );
+  const pendingTotal = activeStudents.reduce(
+    (sum, st) =>
+      sum +
+      st.feeAssignments
+        .filter((fa) => fa.status !== FeeStatus.CANCELLED)
+        .reduce((s, fa) => s + Number(fa.remainingAmount), 0),
     0
   );
 
@@ -139,7 +161,7 @@ router.get('/:id', authenticate, async (req, res) => {
     stats: {
       totalCollected: Number(verifiedSum._sum.amount ?? 0),
       totalPending: pendingTotal,
-      studentCount: branch.students.length,
+      studentCount: activeStudents.length,
       teacherCount: branch.teachers.length,
     },
   });

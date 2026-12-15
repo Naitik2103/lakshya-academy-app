@@ -118,6 +118,7 @@ export function StudentPickerField({
     queryFn: ({ pageParam }) =>
       apiRequest<StudentsPageResponse>('/api/students', {
         params: {
+          status: 'ACTIVE',
           search: debouncedSearch || undefined,
           page: pageParam,
           limit: 25,

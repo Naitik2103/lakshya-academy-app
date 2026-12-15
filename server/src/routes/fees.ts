@@ -1,4 +1,4 @@
-import { FeeFrequency, FeeType, PaymentRecordStatus, RoleType } from '@prisma/client';
+import { FeeFrequency, FeeStatus, FeeType, PaymentRecordStatus, RoleType, StudentStatus } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
@@ -162,6 +162,8 @@ router.get(
             fullName: true,
             mobile: true,
             studentType: true,
+            status: true,
+            isActive: true,
             academicYearId: true,
             classId: true,
             branch: { select: { id: true, name: true } },
@@ -175,8 +177,18 @@ router.get(
       orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
     });
 
+    const filteredAssignments =
+      status === FeeStatus.CANCELLED
+        ? assignments
+        : assignments.filter(
+            (a) =>
+              a.status !== FeeStatus.CANCELLED &&
+              a.student.status !== StudentStatus.LEFT &&
+              a.student.isActive !== false
+          );
+
     res.json(
-      assignments.map((a) => ({
+      filteredAssignments.map((a) => ({
         ...a,
         student: {
           ...a.student,
@@ -198,6 +210,13 @@ router.post(
 
     if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && student.branchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Cannot assign fee to student outside your branch' });
+      return;
+    }
+
+    if (student.status === StudentStatus.LEFT || student.isActive === false) {
+      res.status(409).json({
+        error: 'Cannot assign a fee to a withdrawn or inactive student.',
+      });
       return;
     }
 
@@ -271,6 +290,13 @@ router.patch(
 
     if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && existing.student.branchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    if (existing.status === FeeStatus.CANCELLED || existing.student.status === StudentStatus.LEFT) {
+      res.status(409).json({
+        error: 'Cannot adjust a closed fee assignment for a withdrawn student.',
+      });
       return;
     }
 

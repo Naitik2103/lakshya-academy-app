@@ -198,11 +198,25 @@ export default function StudentProfileScreen() {
 
   const s = profileQuery.data;
   const studentReference = getStudentDisplayReference(s);
-  const totalPayable = s.feeAssignments.reduce((acc, f) => acc + Number(f.totalPayable), 0);
-  const totalPaid = s.feeAssignments.reduce((acc, f) => acc + Number(f.paidAmount), 0);
-  const totalRemaining = s.feeAssignments.reduce((acc, f) => acc + Number(f.remainingAmount), 0);
+  const totalPayable =
+    s.feeSummary?.totalPayable ??
+    s.feeAssignments.reduce(
+      (acc, f) => acc + (f.status === 'CANCELLED' ? Number(f.paidAmount) : Number(f.totalPayable)),
+      0
+    );
+  const totalPaid =
+    s.feeSummary?.totalPaid ?? s.feeAssignments.reduce((acc, f) => acc + Number(f.paidAmount), 0);
+  const totalRemaining =
+    s.status === 'LEFT'
+      ? 0
+      : (s.feeSummary?.totalRemaining ??
+          s.feeAssignments.reduce(
+            (acc, f) => acc + (f.status === 'CANCELLED' ? 0 : Number(f.remainingAmount)),
+            0
+          ));
+  const isWithdrawn = s.status === 'LEFT';
   const needsOnboardingRetry = Boolean(s.email?.trim()) && (!s.userId || s.user?.isActive === false);
-  const showAdminRetryOnboarding = isAdmin() && needsOnboardingRetry;
+  const showAdminRetryOnboarding = isAdmin() && !isWithdrawn && needsOnboardingRetry;
 
   return (
     <View style={styles.screen}>
@@ -301,7 +315,21 @@ export default function StudentProfileScreen() {
             </View>
           </View>
 
-          {hasPermission('canCollectFees') && totalRemaining > 0 ? (
+          {isWithdrawn ? (
+            <View style={styles.withdrawnBanner}>
+              <Ionicons name="information-circle-outline" size={18} color={colors.overdue} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.withdrawnBannerTitle}>Student Withdrawn from Active Batch</Text>
+                <Text style={styles.withdrawnBannerText}>
+                  {s.withdrawnAt ? `Withdrawn on ${formatDate(s.withdrawnAt)}` : 'Marked LEFT'}
+                  {s.withdrawnReason ? ` • ${s.withdrawnReason}` : ''}
+                  {'. Open unpaid fee dues were closed; historical payments and official receipts remain preserved.'}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
+          {hasPermission('canCollectFees') && totalRemaining > 0 && !isWithdrawn ? (
             <View style={{ gap: 10, marginTop: 14 }}>
               <Button
                 title="Collect Fee"
@@ -445,7 +473,7 @@ export default function StudentProfileScreen() {
                 </View>
 
                 <View style={styles.itemActions}>
-                  {hasPermission('canApplyDiscounts') ? (
+                  {hasPermission('canApplyDiscounts') && fa.status !== 'CANCELLED' && !isWithdrawn ? (
                     <Button
                       title="Adjust Fee"
                       variant="secondary"
@@ -459,7 +487,7 @@ export default function StudentProfileScreen() {
                       }}
                     />
                   ) : null}
-                  {hasPermission('canCollectFees') && Number(fa.remainingAmount) > 0 ? (
+                  {hasPermission('canCollectFees') && Number(fa.remainingAmount) > 0 && fa.status !== 'CANCELLED' && !isWithdrawn ? (
                     <Button
                       title="Collect"
                       compact
@@ -874,5 +902,27 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '500',
     lineHeight: 17,
+  },
+  withdrawnBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: 12,
+    padding: 10,
+    borderRadius: radius.sm,
+    backgroundColor: colors.overdueBg,
+    borderWidth: 1,
+    borderColor: colors.overdueBorder,
+  },
+  withdrawnBannerTitle: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.overdue,
+  },
+  withdrawnBannerText: {
+    fontSize: 12,
+    color: colors.ink,
+    lineHeight: 17,
+    marginTop: 2,
   },
 });

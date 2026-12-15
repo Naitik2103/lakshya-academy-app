@@ -1,4 +1,4 @@
-import { NotificationType, PaymentMethod, PaymentRecordStatus, RoleType } from '@prisma/client';
+import { FeeStatus, NotificationType, PaymentMethod, PaymentRecordStatus, RoleType, StudentStatus } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
@@ -204,6 +204,17 @@ router.post(
       assignment.student.branchId !== req.user!.branchId
     ) {
       res.status(403).json({ error: 'Cannot record payment outside your branch' });
+      return;
+    }
+
+    if (
+      assignment.status === FeeStatus.CANCELLED ||
+      assignment.student.status === StudentStatus.LEFT ||
+      assignment.student.isActive === false
+    ) {
+      res.status(409).json({
+        error: 'Cannot record payment because this student has been withdrawn or the fee assignment is closed.',
+      });
       return;
     }
 

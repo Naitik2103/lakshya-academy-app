@@ -8,9 +8,18 @@ import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import { buildBatchSummaryPdfBuffer } from '../services/reportPdf.js';
+import {
+  WithdrawalError,
+  withdrawStudentFromBatch,
+} from '../services/studentWithdrawalService.js';
 import { createRouter } from '../utils/createRouter.js';
 import { formatStudentTypeLabel } from '../utils/feeClassification.js';
 import { formatStudentReference } from '../utils/studentReference.js';
+import {
+  buildStudentSearchWhere,
+  matchesStudentDirectOrReference,
+  summarizeStudentFeeAssignments,
+} from '../utils/studentSearch.js';
 
 const router = createRouter();
 
@@ -452,6 +461,7 @@ router.get('/batches', authenticate, async (req, res) => {
               totalPayable: true,
               paidAmount: true,
               remainingAmount: true,
+              status: true,
             },
           },
         },
@@ -467,17 +477,29 @@ router.get('/batches', authenticate, async (req, res) => {
       let totalCollected = 0;
       let totalPending = 0;
       let activeStudentCount = 0;
+      let nonWithdrawnCount = 0;
 
       for (const st of b.students) {
+        const isWithdrawn = st.status === StudentStatus.LEFT;
+        if (!isWithdrawn) {
+          nonWithdrawnCount += 1;
+        }
         if (st.isActive !== false && (!st.status || st.status === StudentStatus.ACTIVE)) {
           activeStudentCount += 1;
         }
         for (const fa of st.feeAssignments) {
-          totalPayable += Number(fa.totalPayable);
-          totalCollected += Number(fa.paidAmount);
-          totalPending += Number(fa.remainingAmount);
+          const paid = Number(fa.paidAmount);
+          totalCollected += paid;
+          if (isWithdrawn || fa.status === FeeStatus.CANCELLED) {
+            totalPayable += paid;
+          } else {
+            totalPayable += Number(fa.totalPayable);
+            totalPending += Number(fa.remainingAmount);
+          }
         }
       }
+
+      const displayStudentCount = b.students.length > 0 ? nonWithdrawnCount : b._count.students;
 
       return {
         id: b.id,
@@ -500,14 +522,17 @@ router.get('/batches', authenticate, async (req, res) => {
         academicClass: b.academicClass,
         branch: b.branch,
         academicYear: b.academicYear,
-        _count: b._count,
+        _count: {
+          ...b._count,
+          students: displayStudentCount,
+        },
         assignedStaff: b.teachers.map((t) => ({
           teacherId: t.teacherId,
           fullName: t.teacher.user.fullName,
           subject: t.subject,
         })),
         financials: {
-          studentCount: b._count.students,
+          studentCount: displayStudentCount,
           activeStudentCount,
           totalPayable,
           totalCollected,
@@ -573,13 +598,49 @@ async function fetchBatchRegisterForUser(
   let totalPending = 0;
   let activeStudentCount = 0;
 
-  const enrolledStudents = batch.students.map((s) => {
-    const payable = s.feeAssignments.reduce((acc, f) => acc + Number(f.totalPayable), 0);
-    const paid = s.feeAssignments.reduce((acc, f) => acc + Number(f.paidAmount), 0);
-    const pending = s.feeAssignments.reduce((acc, f) => acc + Number(f.remainingAmount), 0);
-    totalPayable += payable;
-    totalCollected += paid;
-    totalPending += pending;
+  const enrolledStudents: Array<{
+    id: string;
+    studentCode: string;
+    studentReference: string;
+    rollNumber: string | null;
+    firstName: string | null;
+    fatherName: string | null;
+    surname: string | null;
+    fullName: string;
+    mobile: string;
+    alternateMobile: string | null;
+    email: string | null;
+    dob: Date | null;
+    gender: string;
+    address: string | null;
+    studentType: (typeof batch.students)[number]['studentType'];
+    status: StudentStatus;
+    isActive: boolean;
+    admissionDate: Date;
+    feeSummary: {
+      totalPayable: number;
+      paidAmount: number;
+      remainingAmount: number;
+      status: FeeStatus;
+    };
+  }> = [];
+
+  for (const s of batch.students) {
+    const isWithdrawn = s.status === StudentStatus.LEFT;
+    for (const fa of s.feeAssignments) {
+      const paid = Number(fa.paidAmount);
+      totalCollected += paid;
+      if (isWithdrawn || fa.status === FeeStatus.CANCELLED) {
+        totalPayable += paid;
+      } else {
+        totalPayable += Number(fa.totalPayable);
+        totalPending += Number(fa.remainingAmount);
+      }
+    }
+
+    if (isWithdrawn) {
+      continue;
+    }
 
     const isStudentActive =
       s.isActive !== false && (!s.status || s.status === StudentStatus.ACTIVE);
@@ -587,13 +648,9 @@ async function fetchBatchRegisterForUser(
       activeStudentCount += 1;
     }
 
-    const feeStatus =
-      s.feeAssignments.find((f) => f.status === FeeStatus.OVERDUE)?.status ||
-      s.feeAssignments.find((f) => f.status === FeeStatus.PARTIAL)?.status ||
-      s.feeAssignments.find((f) => f.status === FeeStatus.PENDING)?.status ||
-      (payable > 0 ? FeeStatus.PAID : FeeStatus.PENDING);
+    const feeSummary = summarizeStudentFeeAssignments(s.feeAssignments);
 
-    return {
+    enrolledStudents.push({
       id: s.id,
       studentCode: s.studentCode,
       studentReference: formatStudentReference({
@@ -618,14 +675,9 @@ async function fetchBatchRegisterForUser(
       status: s.status,
       isActive: s.isActive,
       admissionDate: s.admissionDate,
-      feeSummary: {
-        totalPayable: payable,
-        paidAmount: paid,
-        remainingAmount: pending,
-        status: feeStatus,
-      },
-    };
-  });
+      feeSummary,
+    });
+  }
 
   return {
     status: 200 as const,
@@ -658,6 +710,8 @@ router.get('/batches/:id', authenticate, async (req, res) => {
     totalPending,
   } = result;
 
+  const includeStudents = req.query.includeStudents !== 'false';
+
   res.json({
     ...batch,
     defaultFee: batch.defaultFee !== null ? Number(batch.defaultFee) : Number(batch.course?.defaultFee ?? 0),
@@ -675,9 +729,204 @@ router.get('/batches/:id', authenticate, async (req, res) => {
       totalCollected,
       totalPending,
     },
-    students: enrolledStudents,
+    students: includeStudents ? enrolledStudents : [],
   });
 });
+
+router.get(
+  '/batches/:id/students',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN, RoleType.STAFF, RoleType.TEACHER),
+  async (req, res) => {
+    const batchId = String(req.params.id);
+    const {
+      search,
+      page = '1',
+      limit = '20',
+    } = req.query as Record<string, string | undefined>;
+
+    const batch = await prisma.batch.findUnique({
+      where: { id: batchId },
+      include: {
+        branch: { select: { id: true, name: true, code: true } },
+      },
+    });
+
+    if (!batch) {
+      res.status(404).json({ error: 'Batch not found' });
+      return;
+    }
+
+    if (
+      req.user!.roleType !== RoleType.SUPER_ADMIN &&
+      req.user!.branchId &&
+      batch.branchId !== req.user!.branchId
+    ) {
+      res.status(403).json({ error: 'Access denied to this batch' });
+      return;
+    }
+
+    if (
+      req.user!.roleType === RoleType.TEACHER &&
+      !req.user!.permissions.canViewStudents &&
+      !req.user!.assignedBatchIds.includes(batch.id)
+    ) {
+      res.status(403).json({ error: 'Access denied to students in this batch' });
+      return;
+    }
+
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(50, Math.max(1, Number(limit) || 20));
+    const searchSpec = buildStudentSearchWhere(search);
+
+    const andClauses: Prisma.StudentWhereInput[] = [
+      { batchId: batch.id },
+      { status: StudentStatus.ACTIVE },
+      { isActive: true },
+    ];
+    if (searchSpec.where) {
+      andClauses.push(searchSpec.where);
+    }
+    const where: Prisma.StudentWhereInput = { AND: andClauses };
+
+    const fetchAllForPostFilter = searchSpec.needsReferencePostFilter;
+    const [rawTotal, students] = await Promise.all([
+      prisma.student.count({ where }),
+      prisma.student.findMany({
+        where,
+        skip: fetchAllForPostFilter ? undefined : (pageNum - 1) * limitNum,
+        take: fetchAllForPostFilter ? undefined : limitNum,
+        orderBy: [{ rollNumber: 'asc' }, { fullName: 'asc' }],
+        include: {
+          branch: { select: { id: true, name: true, code: true } },
+          batch: { select: { id: true, name: true, code: true } },
+          feeAssignments: {
+            select: {
+              id: true,
+              totalPayable: true,
+              paidAmount: true,
+              remainingAmount: true,
+              status: true,
+              dueDate: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    let mapped = students
+      .filter(
+        (s) =>
+          s.batchId === batch.id &&
+          s.status !== StudentStatus.LEFT &&
+          s.isActive !== false &&
+          (!s.status || s.status === StudentStatus.ACTIVE)
+      )
+      .map((s) => {
+        const studentReference = formatStudentReference({
+          batchCode: batch.code,
+          batchName: batch.name,
+          branchName: batch.branch?.name ?? s.branch?.name,
+          rollNumber: s.rollNumber,
+          studentCode: s.studentCode,
+        });
+        return {
+          id: s.id,
+          studentCode: s.studentCode,
+          studentReference,
+          rollNumber: s.rollNumber,
+          firstName: s.firstName,
+          fatherName: s.fatherName,
+          surname: s.surname,
+          fullName: s.fullName,
+          mobile: s.mobile,
+          alternateMobile: s.alternateMobile,
+          email: s.email ?? null,
+          studentType: s.studentType,
+          status: s.status,
+          isActive: s.isActive,
+          admissionDate: s.admissionDate,
+          feeSummary: summarizeStudentFeeAssignments(s.feeAssignments),
+        };
+      });
+
+    if (fetchAllForPostFilter) {
+      mapped = mapped.filter((st) =>
+        matchesStudentDirectOrReference(
+          {
+            ...st,
+            batch: { code: batch.code, name: batch.name },
+            branch: { name: batch.branch?.name },
+          },
+          searchSpec.trimmed
+        )
+      );
+    }
+
+    const total = fetchAllForPostFilter ? mapped.length : rawTotal;
+    if (fetchAllForPostFilter) {
+      mapped = mapped.slice((pageNum - 1) * limitNum, pageNum * limitNum);
+    }
+
+    res.json({
+      batch: {
+        id: batch.id,
+        code: batch.code,
+        name: batch.name,
+      },
+      data: mapped,
+      pagination: {
+        total,
+        page: pageNum,
+        limit: limitNum,
+        totalPages: Math.max(1, Math.ceil(total / limitNum)),
+      },
+    });
+  }
+);
+
+const withdrawStudentSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .max(500, 'Withdrawal reason must be 500 characters or fewer')
+    .optional(),
+});
+
+router.post(
+  '/batches/:batchId/students/:studentId/withdraw',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  validateBody(withdrawStudentSchema),
+  async (req, res) => {
+    const batchId = String(req.params.batchId);
+    const studentId = String(req.params.studentId);
+    const body = req.body as z.infer<typeof withdrawStudentSchema>;
+
+    try {
+      const result = await withdrawStudentFromBatch({
+        prisma,
+        batchId,
+        studentId,
+        reason: body.reason,
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+          ipAddress: req.ip,
+        },
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof WithdrawalError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
+  }
+);
 
 router.get(
   '/batches/:id/summary/export/xlsx',
@@ -771,7 +1020,14 @@ router.get(
       return;
     }
 
-    const { batch, enrolledStudents, activeStudentCount } = result;
+    const {
+      batch,
+      enrolledStudents,
+      activeStudentCount,
+      totalPayable,
+      totalCollected,
+      totalPending,
+    } = result;
     const settings = await getAcademySettingsOrDefault();
 
     const pdfBuffer = await buildBatchSummaryPdfBuffer({
@@ -798,6 +1054,11 @@ router.get(
         feeStatus: s.feeSummary.status,
       })),
       activeStudentCount,
+      financialTotals: {
+        totalPayable,
+        totalCollected,
+        totalPending,
+      },
       settings,
     });
 

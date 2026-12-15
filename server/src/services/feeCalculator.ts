@@ -99,6 +99,18 @@ export async function recalculateAssignmentTx(
     dueDate: assignment.dueDate,
   });
 
+  if (assignment.status === FeeStatus.CANCELLED) {
+    return tx.studentFeeAssignment.update({
+      where: { id: feeAssignmentId },
+      data: {
+        totalPayable: computed.totalPayable,
+        paidAmount: computed.paidAmount,
+        remainingAmount: 0,
+        status: FeeStatus.CANCELLED,
+      },
+    });
+  }
+
   return tx.studentFeeAssignment.update({
     where: { id: feeAssignmentId },
     data: {

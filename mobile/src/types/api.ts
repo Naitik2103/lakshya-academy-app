@@ -2,7 +2,7 @@ export type RoleType = 'SUPER_ADMIN' | 'BRANCH_ADMIN' | 'STAFF' | 'TEACHER' | 'S
 
 export type StudentStatus = 'ACTIVE' | 'INACTIVE' | 'COMPLETED' | 'LEFT';
 export type StudentType = 'HOSTELLER' | 'TRAVELLING';
-export type FeeStatus = 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'REFUNDED';
+export type FeeStatus = 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'REFUNDED' | 'CANCELLED';
 export type PaymentMethod = 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE' | 'ONLINE_GATEWAY';
 export type PaymentRecordStatus =
   | 'VERIFIED'
@@ -276,6 +276,8 @@ export interface StudentListItem {
   studentType?: StudentType | null;
   status: StudentStatus;
   isActive: boolean;
+  withdrawnAt?: string | null;
+  withdrawnReason?: string | null;
   branch: { id: string; name: string; code: string };
   course?: { id: string; name: string } | null;
   academicClass?: { id: string; name: string } | null;
@@ -364,6 +366,74 @@ export interface BatchImportCommitResponse {
     mobile: string;
     studentType: StudentType;
   }[];
+}
+
+export interface BatchStudentItem {
+  id: string;
+  studentCode: string;
+  studentReference?: string;
+  rollNumber?: string | null;
+  firstName?: string | null;
+  fatherName?: string | null;
+  surname?: string | null;
+  fullName: string;
+  mobile: string;
+  alternateMobile?: string | null;
+  email?: string | null;
+  studentType?: StudentType | null;
+  status: StudentStatus;
+  isActive: boolean;
+  admissionDate: string;
+  feeSummary: {
+    totalPayable: number;
+    paidAmount: number;
+    remainingAmount: number;
+    status: FeeStatus;
+  };
+}
+
+export interface BatchStudentsPageResponse {
+  batch: {
+    id: string;
+    code: string;
+    name: string;
+  };
+  data: BatchStudentItem[];
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
+}
+
+export interface WithdrawStudentResponse {
+  withdrawn: boolean;
+  student: {
+    id: string;
+    studentCode: string;
+    studentReference: string;
+    rollNumber: string | null;
+    fullName: string;
+    batchId: string;
+    branchId: string;
+    status: StudentStatus;
+    isActive: boolean;
+    withdrawnAt: string;
+    withdrawnReason: string;
+  };
+  batch: {
+    id: string;
+    code: string;
+    name: string;
+  };
+  financialSummary: {
+    preservedPaidAmount: number;
+    cancelledUnpaidAmount: number;
+    cancelledAssignmentCount: number;
+    preservedPaymentCount: number;
+    preservedReceiptCount: number;
+  };
 }
 
 export interface StudentDetailResponse extends Omit<StudentListItem, 'feeSummary'> {

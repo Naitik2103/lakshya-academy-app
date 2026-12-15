@@ -1,4 +1,4 @@
-import { FeeStatus, NotificationType, Prisma, RoleType } from '@prisma/client';
+import { FeeStatus, NotificationType, Prisma, RoleType, StudentStatus } from '@prisma/client';
 import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
 
@@ -201,6 +201,7 @@ export async function evaluateFeeDueReminders() {
     where: {
       remainingAmount: { gt: 0 },
       status: { in: [FeeStatus.PENDING, FeeStatus.PARTIAL, FeeStatus.OVERDUE] },
+      student: { isActive: true, status: { not: StudentStatus.LEFT } },
     },
     include: { student: true },
   });
@@ -208,6 +209,9 @@ export async function evaluateFeeDueReminders() {
   let createdCount = 0;
 
   for (const a of assignments) {
+    if (a.student.status === StudentStatus.LEFT || a.student.isActive === false) {
+      continue;
+    }
     const due = new Date(a.dueDate);
     due.setHours(0, 0, 0, 0);
     const diffDays = Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));

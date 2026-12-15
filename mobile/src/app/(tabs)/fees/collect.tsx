@@ -55,7 +55,10 @@ export default function CollectFeeScreen() {
   });
 
   const assignments = useMemo(
-    () => (studentDetailQuery.data?.feeAssignments ?? []).filter((a) => Number(a.remainingAmount) > 0),
+    () =>
+      (studentDetailQuery.data?.feeAssignments ?? []).filter(
+        (a) => Number(a.remainingAmount) > 0 && a.status !== 'CANCELLED'
+      ),
     [studentDetailQuery.data]
   );
 
@@ -112,6 +115,10 @@ export default function CollectFeeScreen() {
   const handleSubmit = () => {
     if (collectMutation.isPending) return;
     setErrorMsg(null);
+    if (studentDetailQuery.data?.status === 'LEFT') {
+      setErrorMsg('This student has been withdrawn from active enrollment. New fee payments are blocked.');
+      return;
+    }
     if (!studentId || !assignmentId) {
       setErrorMsg('Select a student and pending fee ledger.');
       return;

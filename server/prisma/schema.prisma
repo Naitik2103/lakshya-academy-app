@@ -275,6 +275,8 @@ model Student {
   motherName      String?
   status          StudentStatus          @default(ACTIVE)
   studentType     StudentType?
+  withdrawnAt     DateTime?
+  withdrawnReason String?
   payments        FeePayment[]
   notifications   Notification[]
   paymentLinks    PaymentLink[]
@@ -657,6 +659,7 @@ enum FeeStatus {
   PARTIAL
   OVERDUE
   REFUNDED
+  CANCELLED
 }
 
 enum PaymentMethod {

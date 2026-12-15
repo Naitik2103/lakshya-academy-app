@@ -1,4 +1,4 @@
-import { FeeStatus, type AcademySettings, type Branch, type StudentType } from '@prisma/client';
+import { FeeStatus, StudentStatus, type AcademySettings, type Branch, type StudentType } from '@prisma/client';
 import {
   formatPaymentMethodLabel,
   formatStudentTypeLabel,
@@ -139,6 +139,8 @@ export interface ReportPdfAssignment {
     studentReference?: string;
     fullName: string;
     mobile: string;
+    status?: StudentStatus;
+    isActive?: boolean;
     branch: { id: string; name: string };
     course?: { name: string } | null;
     academicClass?: { name: string } | null;
@@ -331,9 +333,18 @@ export async function buildFinancialAndModuleReportPdf(params: {
   const positivePayments = payments.filter((p) => !p.isRefund && Number(p.amount) > 0);
   const refundPayments = payments.filter((p) => p.isRefund || Number(p.amount) < 0);
 
-  const totalExpected = assignments.reduce((s, a) => s + Number(a.totalPayable), 0);
+  const isActiveReportAssignment = (a: ReportPdfAssignment) =>
+    a.status !== FeeStatus.CANCELLED &&
+    a.student.status !== StudentStatus.LEFT &&
+    a.student.isActive !== false;
+  const activeReportAssignments = assignments.filter(isActiveReportAssignment);
+  const cancelledReportAssignments = assignments.filter((a) => !isActiveReportAssignment(a));
+
+  const totalExpected =
+    activeReportAssignments.reduce((s, a) => s + Number(a.totalPayable), 0) +
+    cancelledReportAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
   const totalCollected = payments.reduce((s, p) => s + Number(p.amount), 0);
-  const totalPending = assignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
+  const totalPending = activeReportAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
   const totalDiscounts = assignments.reduce(
     (s, a) => s + Number(a.discountAmount) + Number(a.scholarshipAmount),
     0
@@ -343,7 +354,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
     .filter((p) => p.paymentDate >= startOfMonth)
     .reduce((s, p) => s + Number(p.amount), 0);
 
-  const pendingAssignments = assignments.filter((a) => Number(a.remainingAmount) > 0);
+  const pendingAssignments = activeReportAssignments.filter((a) => Number(a.remainingAmount) > 0);
   const overdueAssignments = pendingAssignments.filter(
     (a) => a.status === FeeStatus.OVERDUE || new Date(a.dueDate) < startOfToday
   );
@@ -351,7 +362,10 @@ export async function buildFinancialAndModuleReportPdf(params: {
 
   const batchSummaryRows = batches
     .map((b) => {
-      const ba = assignments.filter((a) => a.student.batch.id === b.id);
+      const ba = activeReportAssignments.filter((a) => a.student.batch.id === b.id);
+      const cancelledPaid = cancelledReportAssignments
+        .filter((a) => a.student.batch.id === b.id)
+        .reduce((s, a) => s + Number(a.paidAmount), 0);
       const bp = payments.filter((p) => p.student.batch.id === b.id);
       const bpPositive = bp.filter((p) => !p.isRefund && Number(p.amount) > 0);
       const cashCollected = bpPositive
@@ -365,7 +379,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
         batchName: b.name,
         courseName: b.course?.name ?? '',
         studentCount: new Set(ba.map((a) => a.student.id)).size,
-        payable: ba.reduce((s, a) => s + Number(a.totalPayable), 0),
+        payable: ba.reduce((s, a) => s + Number(a.totalPayable), 0) + cancelledPaid,
         collected: bp.reduce((s, p) => s + Number(p.amount), 0),
         cashCollected,
         onlineCollected,
@@ -662,9 +676,11 @@ export async function buildFinancialAndModuleReportPdf(params: {
       emptyMessage: 'No monthly fee collection records matched the selected filters.',
     });
   } else if (reportType === 'student_wise' || reportType === 'students') {
+    const activeStudentTotalPayable = activeReportAssignments.reduce((s, a) => s + Number(a.totalPayable), 0);
+    const activeStudentTotalPaid = activeReportAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
     builder.drawKpiRow([
-      { label: 'Total Payable', value: inr(totalExpected), sublabel: `${assignments.length} student ledgers`, tone: 'primary' },
-      { label: 'Total Paid', value: inr(assignments.reduce((s, a) => s + Number(a.paidAmount), 0)), sublabel: 'Credited to student ledgers', tone: 'paid' },
+      { label: 'Total Payable', value: inr(activeStudentTotalPayable), sublabel: `${activeReportAssignments.length} active student ledgers`, tone: 'primary' },
+      { label: 'Total Paid', value: inr(activeStudentTotalPaid), sublabel: 'Credited to active student ledgers', tone: 'paid' },
       { label: 'Total Remaining', value: inr(totalPending), sublabel: `${pendingAssignments.length} pending`, tone: totalPending > 0 ? 'saffron' : 'neutral' },
     ]);
 
@@ -678,7 +694,7 @@ export async function buildFinancialAndModuleReportPdf(params: {
         { key: 'pending', label: 'PENDING', width: 75, align: 'right', bold: true, colorKey: 'pendingColor' },
         { key: 'status', label: 'STATUS', width: 58, align: 'center' },
       ],
-      rows: assignments.map((a) => ({
+      rows: activeReportAssignments.map((a) => ({
         student: `${a.student.studentReference || buildStudentReferenceFromRelations(a.student)} • ${a.student.fullName}`,
         batch: `${a.student.batch.name} (${a.student.batch.code})`,
         payable: inr(a.totalPayable),
@@ -689,14 +705,14 @@ export async function buildFinancialAndModuleReportPdf(params: {
         status: a.status,
       })),
       totalsRow: {
-        student: `TOTAL (${assignments.length} ledgers)`,
+        student: `TOTAL (${activeReportAssignments.length} ledgers)`,
         batch: '',
-        payable: inr(totalExpected),
-        paid: inr(assignments.reduce((s, a) => s + Number(a.paidAmount), 0)),
+        payable: inr(activeStudentTotalPayable),
+        paid: inr(activeStudentTotalPaid),
         pending: inr(totalPending),
         status: '',
       },
-      emptyMessage: 'No student fee assignments found for the selected criteria.',
+      emptyMessage: 'No active student fee assignments found for the selected criteria.',
     });
   } else if (reportType === 'batch') {
     const batchPayable = batchSummaryRows.reduce((s, b) => s + b.payable, 0);
@@ -1080,15 +1096,23 @@ export async function buildBatchSummaryPdfBuffer(params: {
   };
   students: BatchSummaryPdfStudent[];
   activeStudentCount: number;
+  financialTotals?: {
+    totalPayable: number;
+    totalCollected: number;
+    totalPending: number;
+  };
   settings: AcademySettings;
 }): Promise<Buffer> {
-  const { batch, students, activeStudentCount, settings } = params;
+  const { batch, students, activeStudentCount, financialTotals, settings } = params;
   const academyName = settings.academyName || 'Lakshya Academy';
   const { branchLine, contactLine } = buildBranchHeaderLines(settings, batch.branch);
 
-  const totalPayable = students.reduce((sum, s) => sum + s.totalPayable, 0);
-  const totalCollected = students.reduce((sum, s) => sum + s.paidAmount, 0);
-  const totalRemaining = students.reduce((sum, s) => sum + s.remainingAmount, 0);
+  const totalPayable =
+    financialTotals?.totalPayable ?? students.reduce((sum, s) => sum + s.totalPayable, 0);
+  const totalCollected =
+    financialTotals?.totalCollected ?? students.reduce((sum, s) => sum + s.paidAmount, 0);
+  const totalRemaining =
+    financialTotals?.totalPending ?? students.reduce((sum, s) => sum + s.remainingAmount, 0);
 
   const builder = new LakshyaPdfBuilder(
     {

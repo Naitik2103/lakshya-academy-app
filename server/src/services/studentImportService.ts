@@ -931,12 +931,16 @@ export async function previewBatchStudentImport(params: {
         branchId: batch.branchId,
         batchId: batch.id,
       },
-      select: { id: true, rollNumber: true },
+      select: { id: true, status: true, isActive: true, rollNumber: true },
     }),
     prisma.student.findMany({
       select: { id: true, studentCode: true, mobile: true, email: true },
     }),
   ]);
+
+  const activeBatchStudents = batchStudents.filter(
+    (s) => s.status !== StudentStatus.LEFT && s.isActive !== false
+  );
 
   const existingRollNumbers = new Set(
     batchStudents
@@ -1125,7 +1129,7 @@ export async function previewBatchStudentImport(params: {
     };
   });
 
-  const enrolledCount = batchStudents.length;
+  const enrolledCount = activeBatchStudents.length;
   const remainingCapacity = Math.max(0, batch.capacity - enrolledCount);
   const validRows = previewRows.filter((r) => r.isValid && !r.isDuplicate);
   const invalidCount = previewRows.filter((r) => !r.isValid).length;
@@ -1308,9 +1312,12 @@ export async function commitBatchStudentImport(params: {
             branchId: batch.branchId,
             batchId: batch.id,
           },
-          select: { id: true, rollNumber: true },
+          select: { id: true, status: true, isActive: true, rollNumber: true },
         });
-        const currentCount = currentBatchStudents.length;
+        const currentActiveStudents = currentBatchStudents.filter(
+          (s) => s.status !== StudentStatus.LEFT && s.isActive !== false
+        );
+        const currentCount = currentActiveStudents.length;
         if (currentCount + normalizedRows.length > batch.capacity) {
           throw new SpreadsheetValidationError(
             `Batch capacity exceeded: ${normalizedRows.length} student(s) cannot fit into remaining ${Math.max(0, batch.capacity - currentCount)} seat(s) of ${batch.name}.`,
