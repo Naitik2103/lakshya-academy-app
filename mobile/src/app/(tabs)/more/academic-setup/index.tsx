@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import {
   Alert,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -19,12 +20,13 @@ import {
 } from '@/components/academics/AcademicSetupModals';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
+import { FormField } from '@/components/ui/FormField';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing } from '@/theme/tokens';
-import type { BatchItem, BranchItem } from '@/types/api';
+import type { ArchiveBranchResponse, BatchItem, BranchItem } from '@/types/api';
 import { formatINR } from '@/utils/format';
 
 type SetupTab = 'branches' | 'batches';
@@ -45,6 +47,8 @@ export default function AcademicSetupScreen() {
 
   const [branchModalOpen, setBranchModalOpen] = useState(false);
   const [editingBranch, setEditingBranch] = useState<BranchItem | null>(null);
+  const [archiveTargetBranch, setArchiveTargetBranch] = useState<BranchItem | null>(null);
+  const [branchArchiveReason, setBranchArchiveReason] = useState('');
 
   const branchesQuery = useQuery({
     queryKey: ['branches', 'setup'],
@@ -63,6 +67,29 @@ export default function AcademicSetupScreen() {
     onSuccess: () => invalidateAcademicQueries(queryClient),
     onError: (err) => {
       Alert.alert('Action Failed', err instanceof ApiError ? err.message : 'Unable to update branch status');
+    },
+  });
+
+  const archiveBranchMutation = useMutation({
+    mutationFn: (branch: BranchItem) =>
+      apiRequest<ArchiveBranchResponse>(`/api/branches/${branch.id}/archive`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: branchArchiveReason.trim() || undefined }),
+      }),
+    onSuccess: (res, branch) => {
+      setArchiveTargetBranch(null);
+      setBranchArchiveReason('');
+      invalidateAcademicQueries(queryClient);
+      Alert.alert(
+        'Branch Archived',
+        `${branch.name} has been archived (${res.cascadedBatchCount} batch(es) and ${res.cascadedStudentCount} student(s) moved to Archive). Historical payments & receipts remain preserved. Restore anytime from More → Archive.`
+      );
+    },
+    onError: (err) => {
+      Alert.alert(
+        'Archive Failed',
+        err instanceof ApiError ? err.message : 'Unable to archive branch right now.'
+      );
     },
   });
 
@@ -294,7 +321,7 @@ export default function AcademicSetupScreen() {
                         />
                         <Button
                           title={b.isActive ? 'Deactivate' : 'Activate'}
-                          variant={b.isActive ? 'danger' : 'primary'}
+                          variant="secondary"
                           compact
                           loading={toggleBranchMutation.isPending}
                           onPress={() =>
@@ -309,6 +336,16 @@ export default function AcademicSetupScreen() {
                               onConfirm: () => toggleBranchMutation.mutate(b.id),
                             })
                           }
+                          style={{ flex: 1 }}
+                        />
+                        <Button
+                          title="Archive"
+                          variant="danger"
+                          compact
+                          onPress={() => {
+                            setBranchArchiveReason('');
+                            setArchiveTargetBranch(b);
+                          }}
                           style={{ flex: 1 }}
                         />
                       </View>
@@ -395,6 +432,64 @@ export default function AcademicSetupScreen() {
           onClose={() => setBranchModalOpen(false)}
         />
       ) : null}
+
+      <Modal
+        visible={Boolean(archiveTargetBranch)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!archiveBranchMutation.isPending) setArchiveTargetBranch(null);
+        }}
+      >
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => {
+            if (!archiveBranchMutation.isPending) setArchiveTargetBranch(null);
+          }}
+        >
+          <Pressable style={styles.modalCard} onPress={() => undefined}>
+            <Text style={styles.modalTitle}>
+              Archive &amp; Delete Branch?
+            </Text>
+            <Text style={styles.modalBody}>
+              Archive &quot;{archiveTargetBranch?.name}&quot; ({archiveTargetBranch?.code})? Active
+              batches ({archiveTargetBranch?._count?.batches ?? 0}) and active students (
+              {archiveTargetBranch?._count?.students ?? 0}) in this branch will be safely archived and
+              hidden from active screens and dashboard pending totals. Previously collected payments and
+              official receipts stay preserved, and you can restore anytime from More → Archive.
+            </Text>
+            <View style={{ marginTop: 12 }}>
+              <FormField
+                label="Archive Reason (Optional)"
+                placeholder="e.g. Branch closed / shifted"
+                value={branchArchiveReason}
+                onChangeText={setBranchArchiveReason}
+              />
+            </View>
+            <View style={styles.modalActions}>
+              <Button
+                title="Cancel"
+                variant="secondary"
+                compact
+                disabled={archiveBranchMutation.isPending}
+                onPress={() => setArchiveTargetBranch(null)}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Archive Branch"
+                variant="danger"
+                compact
+                loading={archiveBranchMutation.isPending}
+                disabled={archiveBranchMutation.isPending}
+                onPress={() => {
+                  if (archiveTargetBranch) archiveBranchMutation.mutate(archiveTargetBranch);
+                }}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -446,4 +541,18 @@ const styles = StyleSheet.create({
   sub: { fontSize: 12.5, color: colors.slateMuted, marginTop: 2 },
   metaLine: { fontSize: 12, color: colors.slate, fontWeight: '500', marginTop: 6 },
   actions: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15,23,42,0.45)',
+    justifyContent: 'center',
+    padding: spacing.base,
+  },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+  },
+  modalTitle: { fontSize: 16, fontWeight: '700', color: colors.ink },
+  modalBody: { fontSize: 13, color: colors.slateMuted, marginTop: 8, lineHeight: 19 },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 8 },
 });

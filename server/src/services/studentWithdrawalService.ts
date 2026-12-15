@@ -6,6 +6,7 @@ import {
   StudentStatus,
 } from '@prisma/client';
 import { prisma as defaultPrisma } from '../config/prisma.js';
+import { isBranchOperational } from './archiveService.js';
 import { recordAuditLog } from './auditLog.js';
 import { roundMoney } from './feeCalculator.js';
 import { formatStudentReference } from '../utils/studentReference.js';
@@ -93,7 +94,7 @@ export async function withdrawStudentFromBatch(params: {
     const batch = await tx.batch.findUnique({
       where: { id: batchId },
       include: {
-        branch: { select: { id: true, name: true, code: true } },
+        branch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true } },
       },
     });
     if (!batch || batch.deletedAt) {
@@ -101,6 +102,15 @@ export async function withdrawStudentFromBatch(params: {
         batch?.deletedAt ? 409 : 404,
         batch?.deletedAt ? 'BATCH_DELETED' : 'BATCH_NOT_FOUND',
         batch?.deletedAt ? 'Cannot withdraw a student from a deleted batch.' : 'Batch not found.'
+      );
+    }
+    if (batch.isArchived || !isBranchOperational(batch.branch)) {
+      throw new WithdrawalError(
+        409,
+        'PARENT_ARCHIVED',
+        batch.isArchived
+          ? 'Cannot withdraw a student from an archived batch.'
+          : 'Cannot withdraw a student from an archived or inactive branch.'
       );
     }
 
@@ -151,6 +161,14 @@ export async function withdrawStudentFromBatch(params: {
         400,
         'STUDENT_NOT_IN_BATCH',
         `Student ${student.fullName} does not belong to batch "${batch.name}".`
+      );
+    }
+
+    if ((student as { isArchived?: boolean | null }).isArchived) {
+      throw new WithdrawalError(
+        409,
+        'ALREADY_ARCHIVED',
+        `${student.fullName} is currently archived.`
       );
     }
 

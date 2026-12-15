@@ -92,6 +92,15 @@ const state = vi.hoisted(() => {
       studentType: StudentType | null;
       status: StudentStatus;
       isActive: boolean;
+      isArchived?: boolean;
+      archivedAt?: Date | null;
+      archiveSource?: string | null;
+      archiveReason?: string | null;
+      archivedByUserId?: string | null;
+      archivedByBranchId?: string | null;
+      archivedByBatchId?: string | null;
+      preArchiveStatus?: StudentStatus | null;
+      preArchivePortalActive?: boolean | null;
       withdrawnAt: Date | null;
       withdrawnReason: string | null;
       createdAt: Date;
@@ -213,6 +222,9 @@ vi.mock('../config/prisma.js', () => {
     if (typeof where.branchId === 'string' && s.branchId !== where.branchId) return false;
     if (typeof where.batchId === 'string' && s.batchId !== where.batchId) return false;
     if (typeof where.isActive === 'boolean' && s.isActive !== where.isActive) return false;
+    if (typeof where.isArchived === 'boolean' && Boolean(s.isArchived) !== where.isArchived) return false;
+    if (typeof where.archiveSource === 'string' && s.archiveSource !== where.archiveSource) return false;
+    if (typeof where.archivedByBatchId === 'string' && s.archivedByBatchId !== where.archivedByBatchId) return false;
     if (where.status) {
       if (typeof where.status === 'string' && s.status !== where.status) return false;
       if (typeof where.status === 'object' && 'not' in where.status) {
@@ -1176,7 +1188,9 @@ describe('Batch Soft Delete with 60s Undo & Data Preservation', () => {
     expect(dashRes.status).toBe(200);
     expect(dashRes.body.charts.batchCollection).toEqual([]);
     expect(dashRes.body.kpis.totalFeeCollection).toBe(20000);
-    expect(dashRes.body.kpis.totalPendingFees).toBe(30000);
+    expect(dashRes.body.kpis.totalPendingFees).toBe(0);
+    expect(dashRes.body.kpis.totalFeesExpected).toBe(0);
+    expect(dashRes.body.kpis.totalStudents).toBe(0);
 
     const branchesRes = await request(app)
       .get('/api/branches')
@@ -1328,30 +1342,19 @@ describe('Batch Soft Delete with 60s Undo & Data Preservation', () => {
       });
     expect(commitRes.status).toBe(409);
 
-    // Student transfer into deleted batch blocked (while unrelated mobile update on existing student stays allowed)
-    const okEditRes = await request(app)
+    // Student edits and transfers are blocked while archived via deleted batch (409),
+    // and transfers into a deleted batch are also blocked
+    const blockedEditRes = await request(app)
       .put('/api/students/st_1')
       .set('Authorization', `Bearer ${unaiAdminToken}`)
       .send({ alternateMobile: '9876509999' });
-    expect(okEditRes.status).toBe(200);
+    expect(blockedEditRes.status).toBe(409);
 
-    const transferRes = await request(app)
+    const blockedTransferRes = await request(app)
       .put('/api/students/st_1')
       .set('Authorization', `Bearer ${unaiAdminToken}`)
       .send({ batchId: 'bat_empty' });
-    expect(transferRes.status).toBe(200); // moving OUT of deleted batch into active bat_empty is valid
-    const backTransferRes = await request(app)
-      .put('/api/students/st_1')
-      .set('Authorization', `Bearer ${unaiAdminToken}`)
-      .send({ batchId: 'bat_full' });
-    expect(backTransferRes.status).toBe(409);
-    // Restore st_1 batch for fee tests
-    await request(app)
-      .put('/api/students/st_1')
-      .set('Authorization', `Bearer ${unaiAdminToken}`)
-      .send({ batchId: 'bat_empty' });
-    // Put st_1 back on bat_full via state for fee/withdrawal assertions
-    state.students[0].batchId = 'bat_full';
+    expect(blockedTransferRes.status).toBe(409);
 
     // Withdrawal on deleted batch blocked
     const withdrawRes = await request(app)
@@ -1482,13 +1485,14 @@ describe('Batch Soft Delete with 60s Undo & Data Preservation', () => {
       ).status
     ).toBe(403);
 
-    // Historical report still accurately counts bat_full financials while omitting empty deleted batch
+    // Historical report preserves bat_full collections while excluding deleted/archived pending dues
     const reportRes = await request(app)
       .get('/api/reports/summary')
       .set('Authorization', `Bearer ${unaiAdminToken}`);
     expect(reportRes.status).toBe(200);
     expect(reportRes.body.totals.totalFilteredCollection).toBe(20000);
-    expect(reportRes.body.totals.totalPending).toBe(30000);
+    expect(reportRes.body.totals.totalPending).toBe(0);
+    expect(reportRes.body.totals.totalExpected).toBe(0);
     const reportBatchIds = (reportRes.body.batchWise as Array<{ batchId: string; collected: number }>).map(
       (b) => b.batchId
     );

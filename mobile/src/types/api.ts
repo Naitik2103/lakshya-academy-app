@@ -2,6 +2,7 @@ export type RoleType = 'SUPER_ADMIN' | 'BRANCH_ADMIN' | 'STAFF' | 'TEACHER' | 'S
 
 export type StudentStatus = 'ACTIVE' | 'INACTIVE' | 'COMPLETED' | 'LEFT';
 export type StudentType = 'HOSTELLER' | 'TRAVELLING';
+export type ArchiveSource = 'MANUAL' | 'BRANCH_CASCADE' | 'BATCH_CASCADE';
 export type FeeStatus = 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'REFUNDED' | 'CANCELLED';
 export type PaymentMethod = 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE' | 'ONLINE_GATEWAY';
 export type PaymentRecordStatus =
@@ -59,6 +60,9 @@ export interface BranchItem {
   phone: string;
   email: string;
   isActive: boolean;
+  isArchived?: boolean;
+  archivedAt?: string | null;
+  archiveReason?: string | null;
   _count?: { students: number; teachers: number; batches: number };
   stats?: {
     students: number;
@@ -277,12 +281,23 @@ export interface StudentListItem {
   studentType?: StudentType | null;
   status: StudentStatus;
   isActive: boolean;
+  isArchived?: boolean;
+  archivedAt?: string | null;
+  archiveSource?: ArchiveSource | null;
+  archiveReason?: string | null;
   withdrawnAt?: string | null;
   withdrawnReason?: string | null;
-  branch: { id: string; name: string; code: string };
+  branch: { id: string; name: string; code: string; isActive?: boolean; isArchived?: boolean };
   course?: { id: string; name: string } | null;
   academicClass?: { id: string; name: string } | null;
-  batch: { id: string; name: string; code?: string };
+  batch: {
+    id: string;
+    name: string;
+    code?: string;
+    isActive?: boolean;
+    isArchived?: boolean;
+    deletedAt?: string | null;
+  };
   feeSummary: {
     totalFees: number;
     paidFees: number;
@@ -659,5 +674,121 @@ export interface RestoreBatchResponse {
   name: string;
   code: string;
   restoredAt: string;
+  restoredStudentCount?: number;
   batch?: BatchItem | null;
+}
+
+export interface ArchivedBranchRecord {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  state: string;
+  phone: string;
+  email: string;
+  isActive: boolean;
+  isArchived: boolean;
+  archivedAt: string | null;
+  archiveReason: string | null;
+  archivedStudentCount: number;
+  archivedBatchCount: number;
+}
+
+export interface ArchivedStudentRecord {
+  id: string;
+  studentCode: string;
+  studentReference: string;
+  rollNumber: string | null;
+  fullName: string;
+  mobile: string;
+  studentType?: StudentType | null;
+  status: StudentStatus;
+  isArchived: boolean;
+  archivedAt: string | null;
+  archiveSource: ArchiveSource | null;
+  archiveReason: string | null;
+  branchId: string;
+  batchId: string;
+  branch: { id: string; code: string; name: string; isActive: boolean; isArchived: boolean };
+  batch: {
+    id: string;
+    code: string;
+    name: string;
+    isActive: boolean;
+    isArchived: boolean;
+    deletedAt: string | null;
+  };
+  canRestoreDirectly: boolean;
+  restoreBlocker: string | null;
+  feeSummary: {
+    totalPayable: number;
+    paidAmount: number;
+    remainingAmount: number;
+    status: FeeStatus;
+  };
+}
+
+export interface ArchivedBatchRecord {
+  id: string;
+  code: string;
+  name: string;
+  timing: string;
+  branchId: string;
+  branch: { id: string; code: string; name: string; isActive: boolean; isArchived: boolean };
+  isActive: boolean;
+  isArchived: boolean;
+  deletedAt: string | null;
+  archivedAt: string | null;
+  archiveSource: ArchiveSource | null;
+  archiveReason: string | null;
+  archivedStudentCount: number;
+  totalStudentCount: number;
+  canRestoreDirectly: boolean;
+  restoreBlocker: string | null;
+}
+
+export interface ArchiveListResponse {
+  permissions: {
+    canManageBranches: boolean;
+  };
+  counts: {
+    branches: number;
+    students: number;
+    batches: number;
+  };
+  archivedBranches: ArchivedBranchRecord[];
+  archivedStudents: ArchivedStudentRecord[];
+  archivedBatches: ArchivedBatchRecord[];
+}
+
+export interface ArchiveBranchResponse {
+  archived: boolean;
+  branch: BranchItem | null;
+  cascadedBatchCount: number;
+  cascadedStudentCount: number;
+}
+
+export interface RestoreBranchResponse {
+  restored: boolean;
+  branch: BranchItem | null;
+  restoredBatchCount: number;
+  restoredStudentCount: number;
+}
+
+export interface ArchiveStudentResponse {
+  archived: boolean;
+  student: StudentListItem | null;
+  studentReference: string;
+  financialSummary: {
+    preservedPaidAmount: number;
+    excludedOutstandingAmount: number;
+    preservedPaymentCount: number;
+    preservedReceiptCount: number;
+  };
+}
+
+export interface RestoreStudentResponse {
+  restored: boolean;
+  student: StudentListItem | null;
+  studentReference: string;
 }

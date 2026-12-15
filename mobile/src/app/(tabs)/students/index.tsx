@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import {
+  Alert,
   FlatList,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,16 +14,18 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { apiRequest } from '@/api/client';
+import { ApiError, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
 import { EditorialCard } from '@/components/ui/EditorialCard';
+import { FormField } from '@/components/ui/FormField';
 import { OptionPicker } from '@/components/ui/OptionPicker';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { BatchItem, StudentListItem } from '@/types/api';
+import type { ArchiveStudentResponse, BatchItem, StudentListItem } from '@/types/api';
+import { invalidateArchiveLifecycleQueries } from '@/utils/batchActions';
 import { formatDate, formatINR, formatStudentType } from '@/utils/format';
 import { getStudentDisplayReference } from '@/utils/studentReference';
 
@@ -55,13 +59,44 @@ const STUDENT_TYPE_FILTERS = [
 ];
 
 export default function StudentsListScreen() {
+  const queryClient = useQueryClient();
   const hasPermission = useAuthStore((s) => s.hasPermission);
+  const isAdmin = useAuthStore((s) => s.isAdmin);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [studentTypeFilter, setStudentTypeFilter] = useState('ALL');
   const [batchId, setBatchId] = useState('ALL');
   const [sortOption, setSortOption] = useState('createdAt:desc');
   const [showFilters, setShowFilters] = useState(false);
+  const [menuStudent, setMenuStudent] = useState<StudentListItem | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<StudentListItem | null>(null);
+  const [archiveReason, setArchiveReason] = useState('');
+
+  const archiveMutation = useMutation({
+    mutationFn: (st: StudentListItem) =>
+      apiRequest<ArchiveStudentResponse>(`/api/students/${st.id}/archive`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: archiveReason.trim() || undefined }),
+      }),
+    onSuccess: async (res, st) => {
+      setArchiveTarget(null);
+      setArchiveReason('');
+      await invalidateArchiveLifecycleQueries(queryClient, {
+        studentId: st.id,
+        batchId: st.batch?.id,
+      });
+      Alert.alert(
+        'Student Archived',
+        `${res.student?.fullName ?? st.fullName} has been moved to Archive. Historical payments and receipts remain preserved.`
+      );
+    },
+    onError: (err) => {
+      Alert.alert(
+        'Archive Failed',
+        err instanceof ApiError ? err.message : 'Unable to archive student right now.'
+      );
+    },
+  });
 
   const [sortBy, sortOrder] = sortOption.split(':');
 
@@ -244,7 +279,20 @@ export default function StudentsListScreen() {
                       {item.branch.name} • {item.batch.name}
                     </Text>
                   </View>
-                  <StatusBadge label={item.feeSummary.status} />
+                  <View style={styles.cardTopRight}>
+                    <StatusBadge label={item.feeSummary.status} />
+                    {isAdmin() && !item.isArchived && item.status !== 'LEFT' ? (
+                      <Pressable
+                        onPress={() => setMenuStudent(item)}
+                        hitSlop={8}
+                        style={styles.rowMenuBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Actions for ${item.fullName}`}
+                      >
+                        <Ionicons name="ellipsis-vertical" size={18} color={colors.slate} />
+                      </Pressable>
+                    ) : null}
+                  </View>
                 </View>
 
                 <View style={styles.cardDivider} />
@@ -305,6 +353,122 @@ export default function StudentsListScreen() {
           }
         />
       )}
+
+      <Modal
+        visible={Boolean(menuStudent)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuStudent(null)}
+      >
+        <Pressable style={styles.backdrop} onPress={() => setMenuStudent(null)}>
+          <Pressable style={styles.menuSheet} onPress={() => undefined}>
+            {menuStudent ? (
+              <>
+                <View style={styles.menuHeader}>
+                  <Text style={styles.menuTitle}>{menuStudent.fullName}</Text>
+                  <Text style={styles.menuSub}>
+                    {getStudentDisplayReference(menuStudent)} • {menuStudent.batch.name}
+                  </Text>
+                </View>
+                <Pressable
+                  style={styles.menuItem}
+                  onPress={() => {
+                    const target = menuStudent;
+                    setMenuStudent(null);
+                    router.push(`/(tabs)/students/${target.id}`);
+                  }}
+                >
+                  <Ionicons name="person-outline" size={18} color={colors.ink} />
+                  <Text style={styles.menuItemText}>Open Student Profile</Text>
+                </Pressable>
+                {hasPermission('canCollectFees') && menuStudent.feeSummary.pendingFees > 0 ? (
+                  <Pressable
+                    style={styles.menuItem}
+                    onPress={() => {
+                      const target = menuStudent;
+                      setMenuStudent(null);
+                      router.push({
+                        pathname: '/(tabs)/fees/collect',
+                        params: { studentId: target.id },
+                      });
+                    }}
+                  >
+                    <Ionicons name="cash-outline" size={18} color={colors.primaryDark} />
+                    <Text style={styles.menuItemText}>Collect Fee</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  style={[styles.menuItem, styles.menuDangerItem]}
+                  onPress={() => {
+                    const target = menuStudent;
+                    setMenuStudent(null);
+                    setArchiveReason('');
+                    setArchiveTarget(target);
+                  }}
+                >
+                  <Ionicons name="archive-outline" size={18} color={colors.overdue} />
+                  <Text style={[styles.menuItemText, { color: colors.overdue }]}>
+                    Archive Student
+                  </Text>
+                </Pressable>
+              </>
+            ) : null}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={Boolean(archiveTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!archiveMutation.isPending) setArchiveTarget(null);
+        }}
+      >
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => {
+            if (!archiveMutation.isPending) setArchiveTarget(null);
+          }}
+        >
+          <Pressable style={styles.confirmCard} onPress={() => undefined}>
+            <Text style={styles.confirmTitle}>Archive Student?</Text>
+            <Text style={styles.confirmBody}>
+              Archive {archiveTarget?.fullName} ({archiveTarget ? getStudentDisplayReference(archiveTarget) : ''})?
+              Only this student will be archived; historical payments and receipts remain preserved.
+            </Text>
+            <View style={{ marginTop: 12 }}>
+              <FormField
+                label="Archive Reason (Optional)"
+                placeholder="e.g. Discontinued / Relocated"
+                value={archiveReason}
+                onChangeText={setArchiveReason}
+              />
+            </View>
+            <View style={styles.modalActions}>
+              <Button
+                title="Cancel"
+                variant="secondary"
+                compact
+                disabled={archiveMutation.isPending}
+                onPress={() => setArchiveTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Archive Student"
+                variant="danger"
+                compact
+                loading={archiveMutation.isPending}
+                disabled={archiveMutation.isPending}
+                onPress={() => {
+                  if (archiveTarget) archiveMutation.mutate(archiveTarget);
+                }}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -384,6 +548,14 @@ const styles = StyleSheet.create({
   listContent: { padding: spacing.base, gap: 10, flexGrow: 1 },
   studentCard: { padding: 14 },
   cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
+  cardTopRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  rowMenuBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   code: { fontSize: 11.5, fontWeight: '700', color: colors.accentDark, letterSpacing: 0.4 },
   name: { fontSize: 15.5, fontWeight: '700', color: colors.ink, marginTop: 2 },
   meta: { fontSize: 12.5, color: colors.slateMuted, marginTop: 2 },
@@ -393,4 +565,41 @@ const styles = StyleSheet.create({
   statVal: { fontSize: 12.5, fontWeight: '600', color: colors.ink, marginTop: 2 },
   dueVal: { fontSize: 14.5, fontWeight: '700', marginTop: 2 },
   footerLoading: { textAlign: 'center', color: colors.slateMuted, padding: 14, fontSize: 12.5 },
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15,23,42,0.45)',
+    justifyContent: 'center',
+    padding: spacing.base,
+  },
+  menuSheet: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.base,
+  },
+  menuHeader: {
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.surfaceAlt,
+  },
+  menuTitle: { fontSize: 15, fontWeight: '700', color: colors.ink },
+  menuSub: { fontSize: 12, color: colors.slateMuted, marginTop: 2 },
+  menuItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+  },
+  menuDangerItem: {
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceAlt,
+  },
+  menuItemText: { fontSize: 14, fontWeight: '600', color: colors.ink },
+  confirmCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+  },
+  confirmTitle: { fontSize: 16, fontWeight: '700', color: colors.ink },
+  confirmBody: { fontSize: 13, color: colors.slateMuted, marginTop: 8, lineHeight: 19 },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 8 },
 });

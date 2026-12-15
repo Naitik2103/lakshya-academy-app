@@ -22,7 +22,14 @@ import { ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { StudentDetailResponse, StudentStatus, StudentType } from '@/types/api';
+import type {
+  ArchiveStudentResponse,
+  RestoreStudentResponse,
+  StudentDetailResponse,
+  StudentStatus,
+  StudentType,
+} from '@/types/api';
+import { invalidateArchiveLifecycleQueries } from '@/utils/batchActions';
 import { downloadAndShareBackendFile } from '@/utils/files';
 import { formatDate, formatINR, formatPaymentMethod, formatStudentType } from '@/utils/format';
 import { getStudentDisplayReference } from '@/utils/studentReference';
@@ -76,6 +83,9 @@ export default function StudentProfileScreen() {
   const [scholarshipInput, setScholarshipInput] = useState('0');
   const [chargesInput, setChargesInput] = useState('0');
   const [notesInput, setNotesInput] = useState('');
+
+  const [archiveModalOpen, setArchiveModalOpen] = useState(false);
+  const [archiveReason, setArchiveReason] = useState('');
 
   const profileQuery = useQuery({
     queryKey: ['student', id],
@@ -175,6 +185,69 @@ export default function StudentProfileScreen() {
     },
   });
 
+  const archiveStudentMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<ArchiveStudentResponse>(`/api/students/${id}/archive`, {
+        method: 'POST',
+        body: JSON.stringify({
+          reason: archiveReason.trim() || undefined,
+        }),
+      }),
+    onSuccess: async (res) => {
+      setArchiveModalOpen(false);
+      setArchiveReason('');
+      await invalidateArchiveLifecycleQueries(queryClient, {
+        studentId: res.student?.id ?? id,
+        batchId: res.student?.batch?.id,
+      });
+      Alert.alert(
+        'Student Archived',
+        `${res.student?.fullName ?? 'Student'} has been archived and removed from active lists & pending calculations. Historical payments and receipts remain preserved.`,
+        [
+          {
+            text: 'OK',
+            onPress: () => {
+              if (router.canGoBack()) {
+                router.back();
+              } else {
+                router.replace('/(tabs)/students');
+              }
+            },
+          },
+        ]
+      );
+    },
+    onError: (err) => {
+      Alert.alert(
+        'Archive Failed',
+        err instanceof ApiError ? err.message : 'Unable to archive student right now.'
+      );
+    },
+  });
+
+  const restoreStudentMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<RestoreStudentResponse>(`/api/students/${id}/restore`, {
+        method: 'POST',
+      }),
+    onSuccess: async (res) => {
+      await invalidateArchiveLifecycleQueries(queryClient, {
+        studentId: res.student?.id ?? id,
+        batchId: res.student?.batch?.id,
+      });
+      Alert.alert(
+        'Student Restored',
+        `${res.student?.fullName ?? 'Student'} is active again and restored to eligible screens and calculations.`
+      );
+    },
+    onError: (err) => {
+      Alert.alert(
+        'Cannot Restore Student',
+        err instanceof ApiError ? err.message : 'Unable to restore student right now.'
+      );
+    },
+  });
+
   if (profileQuery.isLoading) {
     return (
       <View style={styles.screen}>
@@ -215,8 +288,17 @@ export default function StudentProfileScreen() {
             0
           ));
   const isWithdrawn = s.status === 'LEFT';
+  const isArchivedStudent = Boolean(s.isArchived);
+  const isLifecycleBlocked = isWithdrawn || isArchivedStudent;
   const needsOnboardingRetry = Boolean(s.email?.trim()) && (!s.userId || s.user?.isActive === false);
-  const showAdminRetryOnboarding = isAdmin() && !isWithdrawn && needsOnboardingRetry;
+  const showAdminRetryOnboarding = isAdmin() && !isLifecycleBlocked && needsOnboardingRetry;
+
+  const archiveOriginText =
+    s.archiveSource === 'BRANCH_CASCADE'
+      ? 'Archived because Branch was archived'
+      : s.archiveSource === 'BATCH_CASCADE'
+      ? 'Archived because Batch was archived/deleted'
+      : 'Individually Archived by Administrator';
 
   return (
     <View style={styles.screen}>
@@ -225,7 +307,7 @@ export default function StudentProfileScreen() {
         subtitle={`${s.rollNumber ? `Roll ${s.rollNumber} • ` : ''}${studentReference} • ${s.batch.name}`}
         showBack
         rightSlot={
-          hasPermission('canEditStudents') ? (
+          hasPermission('canEditStudents') && !isArchivedStudent ? (
             <Pressable
               onPress={() => {
                 const split = splitStudentFullName(s.fullName, s.fatherName);
@@ -280,8 +362,8 @@ export default function StudentProfileScreen() {
         {/* Financial Overview Card */}
         <EditorialCard accent="primary" style={styles.card}>
           <View style={styles.topMeta}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <StatusBadge label={s.status} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <StatusBadge label={isArchivedStudent ? 'ARCHIVED' : s.status} />
               <StatusBadge
                 label={formatStudentType(s.studentType)}
                 tone={s.studentType ? 'primary' : 'neutral'}
@@ -315,7 +397,39 @@ export default function StudentProfileScreen() {
             </View>
           </View>
 
-          {isWithdrawn ? (
+          {isArchivedStudent ? (
+            <View style={styles.archivedBanner}>
+              <Ionicons name="archive-outline" size={18} color={colors.accentDark} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.archivedBannerTitle}>{archiveOriginText}</Text>
+                <Text style={styles.withdrawnBannerText}>
+                  {s.archivedAt ? `Archived on ${formatDate(s.archivedAt)}` : 'Archived record'}
+                  {s.archiveReason ? ` • ${s.archiveReason}` : ''}
+                  {'. Historical payments, fee ledgers, and official receipts remain preserved.'}
+                </Text>
+                {isAdmin() ? (
+                  <Button
+                    title="Restore Student"
+                    compact
+                    icon={<Ionicons name="refresh-outline" size={15} color={colors.white} />}
+                    loading={restoreStudentMutation.isPending}
+                    disabled={restoreStudentMutation.isPending}
+                    onPress={() =>
+                      Alert.alert(
+                        'Restore Student?',
+                        `Restore ${s.fullName} (${studentReference}) to active enrollment?`,
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          { text: 'Restore', onPress: () => restoreStudentMutation.mutate() },
+                        ]
+                      )
+                    }
+                    style={{ marginTop: 10 }}
+                  />
+                ) : null}
+              </View>
+            </View>
+          ) : isWithdrawn ? (
             <View style={styles.withdrawnBanner}>
               <Ionicons name="information-circle-outline" size={18} color={colors.overdue} />
               <View style={{ flex: 1 }}>
@@ -329,7 +443,7 @@ export default function StudentProfileScreen() {
             </View>
           ) : null}
 
-          {hasPermission('canCollectFees') && totalRemaining > 0 && !isWithdrawn ? (
+          {hasPermission('canCollectFees') && totalRemaining > 0 && !isLifecycleBlocked ? (
             <View style={{ gap: 10, marginTop: 14 }}>
               <Button
                 title="Collect Fee"
@@ -369,6 +483,19 @@ export default function StudentProfileScreen() {
             }}
             style={{ marginTop: 10 }}
           />
+          {isAdmin() && !isLifecycleBlocked ? (
+            <Button
+              title="Archive Student"
+              variant="danger"
+              compact
+              icon={<Ionicons name="archive-outline" size={16} color={colors.white} />}
+              onPress={() => {
+                setArchiveReason('');
+                setArchiveModalOpen(true);
+              }}
+              style={{ marginTop: 10 }}
+            />
+          ) : null}
         </EditorialCard>
 
         {/* Personal & Academic Info */}
@@ -473,7 +600,7 @@ export default function StudentProfileScreen() {
                 </View>
 
                 <View style={styles.itemActions}>
-                  {hasPermission('canApplyDiscounts') && fa.status !== 'CANCELLED' && !isWithdrawn ? (
+                  {hasPermission('canApplyDiscounts') && fa.status !== 'CANCELLED' && !isLifecycleBlocked ? (
                     <Button
                       title="Adjust Fee"
                       variant="secondary"
@@ -487,7 +614,7 @@ export default function StudentProfileScreen() {
                       }}
                     />
                   ) : null}
-                  {hasPermission('canCollectFees') && Number(fa.remainingAmount) > 0 && fa.status !== 'CANCELLED' && !isWithdrawn ? (
+                  {hasPermission('canCollectFees') && Number(fa.remainingAmount) > 0 && fa.status !== 'CANCELLED' && !isLifecycleBlocked ? (
                     <Button
                       title="Collect"
                       compact
@@ -725,7 +852,7 @@ export default function StudentProfileScreen() {
                   { label: 'Active', value: 'ACTIVE' },
                   { label: 'Inactive', value: 'INACTIVE' },
                   { label: 'Completed', value: 'COMPLETED' },
-                  { label: 'Left', value: 'LEFT' },
+                  ...(editInitialState.status === 'LEFT' ? [{ label: 'Left', value: 'LEFT' }] : []),
                 ]}
               />
             </ScrollView>
@@ -771,6 +898,59 @@ export default function StudentProfileScreen() {
                 compact
                 loading={adjustMutation.isPending}
                 onPress={() => adjustMutation.mutate()}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Archive Student Confirmation Modal */}
+      <Modal
+        visible={archiveModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!archiveStudentMutation.isPending) setArchiveModalOpen(false);
+        }}
+      >
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => {
+            if (!archiveStudentMutation.isPending) setArchiveModalOpen(false);
+          }}
+        >
+          <Pressable style={styles.modalCard} onPress={() => undefined}>
+            <Text style={typography.h2}>Archive Student?</Text>
+            <Text style={[styles.muted, { marginTop: 6, lineHeight: 19 }]}>
+              Archive {s.fullName} ({studentReference})? Only this student will be archived;{' '}
+              {s.batch.name} and other students remain active. Historical payments and official
+              receipts will be preserved, and you can restore them anytime from More → Archive.
+            </Text>
+            <View style={{ marginTop: 12 }}>
+              <FormField
+                label="Archive Reason (Optional)"
+                placeholder="e.g. Discontinued / Relocated"
+                value={archiveReason}
+                onChangeText={setArchiveReason}
+              />
+            </View>
+            <View style={styles.modalBtns}>
+              <Button
+                title="Cancel"
+                variant="secondary"
+                compact
+                disabled={archiveStudentMutation.isPending}
+                onPress={() => setArchiveModalOpen(false)}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Archive Student"
+                variant="danger"
+                compact
+                loading={archiveStudentMutation.isPending}
+                disabled={archiveStudentMutation.isPending}
+                onPress={() => archiveStudentMutation.mutate()}
                 style={{ flex: 1 }}
               />
             </View>
@@ -918,6 +1098,22 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '700',
     color: colors.overdue,
+  },
+  archivedBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: 12,
+    padding: 10,
+    borderRadius: radius.sm,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+  },
+  archivedBannerTitle: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.accentDark,
   },
   withdrawnBannerText: {
     fontSize: 12,

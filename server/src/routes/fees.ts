@@ -4,6 +4,12 @@ import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission, requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
+import {
+  classifyFeeAssignmentForActiveMetrics,
+  isBatchOperational,
+  isBranchOperational,
+  isStudentInArchivedScope,
+} from '../services/archiveService.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import { computeFeeLedger, recalculateAssignmentTx } from '../services/feeCalculator.js';
 import { createRouter } from '../utils/createRouter.js';
@@ -133,7 +139,11 @@ router.get(
       };
     }
 
-    const studentFilter: Record<string, unknown> = {};
+    const studentFilter: Record<string, unknown> = {
+      isArchived: false,
+      branch: { isActive: true, isArchived: false },
+      batch: { isArchived: false, deletedAt: null },
+    };
     if (scopedBranchId) studentFilter.branchId = scopedBranchId;
     if (classId && classId !== 'ALL') studentFilter.classId = classId;
     if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
@@ -164,12 +174,13 @@ router.get(
             studentType: true,
             status: true,
             isActive: true,
+            isArchived: true,
             academicYearId: true,
             classId: true,
-            branch: { select: { id: true, name: true } },
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
             course: { select: { id: true, name: true } },
             academicClass: { select: { id: true, name: true } },
-            batch: { select: { id: true, code: true, name: true } },
+            batch: { select: { id: true, code: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
           },
         },
         academicYear: { select: { id: true, name: true } },
@@ -179,13 +190,8 @@ router.get(
 
     const filteredAssignments =
       status === FeeStatus.CANCELLED
-        ? assignments
-        : assignments.filter(
-            (a) =>
-              a.status !== FeeStatus.CANCELLED &&
-              a.student.status !== StudentStatus.LEFT &&
-              a.student.isActive !== false
-          );
+        ? assignments.filter((a) => !isStudentInArchivedScope(a.student))
+        : assignments.filter((a) => classifyFeeAssignmentForActiveMetrics(a) === 'ACTIVE');
 
     res.json(
       filteredAssignments.map((a) => ({
@@ -208,7 +214,10 @@ router.post(
     const body = req.body as z.infer<typeof assignFeeSchema>;
     const student = await prisma.student.findUniqueOrThrow({
       where: { id: body.studentId },
-      include: { batch: { select: { id: true, name: true, deletedAt: true } } },
+      include: {
+        branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
+        batch: { select: { id: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
+      },
     });
 
     if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && student.branchId !== req.user!.branchId) {
@@ -216,9 +225,23 @@ router.post(
       return;
     }
 
-    if (student.batch?.deletedAt) {
+    if (student.branch && !isBranchOperational(student.branch)) {
       res.status(409).json({
-        error: 'Cannot assign a fee to a student in a deleted batch. Restore the batch first.',
+        error: 'Cannot assign a fee to a student in an archived or inactive branch. Restore the branch first.',
+      });
+      return;
+    }
+
+    if (student.batch?.deletedAt || (student.batch && !isBatchOperational(student.batch))) {
+      res.status(409).json({
+        error: 'Cannot assign a fee to a student in a deleted or archived batch. Restore the batch first.',
+      });
+      return;
+    }
+
+    if ((student as { isArchived?: boolean | null }).isArchived) {
+      res.status(409).json({
+        error: 'Cannot assign a fee to an archived student. Restore the student first.',
       });
       return;
     }
@@ -297,7 +320,10 @@ router.patch(
       where: { id },
       include: {
         student: {
-          include: { batch: { select: { id: true, name: true, deletedAt: true } } },
+          include: {
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
+            batch: { select: { id: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
+          },
         },
       },
     });
@@ -307,9 +333,23 @@ router.patch(
       return;
     }
 
-    if (existing.student.batch?.deletedAt) {
+    if (existing.student.branch && !isBranchOperational(existing.student.branch)) {
       res.status(409).json({
-        error: 'Cannot adjust fees for a student in a deleted batch. Restore the batch first.',
+        error: 'Cannot adjust fees for a student in an archived or inactive branch. Restore the branch first.',
+      });
+      return;
+    }
+
+    if (existing.student.batch?.deletedAt || (existing.student.batch && !isBatchOperational(existing.student.batch))) {
+      res.status(409).json({
+        error: 'Cannot adjust fees for a student in a deleted or archived batch. Restore the batch first.',
+      });
+      return;
+    }
+
+    if ((existing.student as { isArchived?: boolean | null }).isArchived) {
+      res.status(409).json({
+        error: 'Cannot adjust fees for an archived student. Restore the student first.',
       });
       return;
     }

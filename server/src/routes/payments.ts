@@ -5,6 +5,11 @@ import { authenticate } from '../middleware/auth.js';
 import { requirePermission, requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
 import { AppError } from '../middleware/errorHandler.js';
+import {
+  isBatchOperational,
+  isBranchOperational,
+  isStudentInArchivedScope,
+} from '../services/archiveService.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import { recalculateAssignmentTx, roundMoney } from '../services/feeCalculator.js';
 import { notifyStudentAndParents } from '../services/notificationService.js';
@@ -186,6 +191,7 @@ router.post(
       include: {
         student: {
           include: {
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
             course: true,
             academicClass: true,
             batch: true,
@@ -209,19 +215,41 @@ router.post(
     }
 
     if (
+      (assignment.student as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch &&
+      !isBranchOperational(
+        (assignment.student as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch
+      )
+    ) {
+      res.status(409).json({
+        error: 'Cannot record payment because this student belongs to an archived or inactive branch. Restore the branch first.',
+      });
+      return;
+    }
+
+    if (
+      assignment.student.batch?.deletedAt ||
+      (assignment.student.batch && !isBatchOperational(assignment.student.batch))
+    ) {
+      res.status(409).json({
+        error: 'Cannot record payment because this student belongs to a deleted or archived batch. Restore the batch first.',
+      });
+      return;
+    }
+
+    if ((assignment.student as { isArchived?: boolean | null }).isArchived) {
+      res.status(409).json({
+        error: 'Cannot record payment because this student is archived. Restore the student first.',
+      });
+      return;
+    }
+
+    if (
       assignment.status === FeeStatus.CANCELLED ||
       assignment.student.status === StudentStatus.LEFT ||
       assignment.student.isActive === false
     ) {
       res.status(409).json({
         error: 'Cannot record payment because this student has been withdrawn or the fee assignment is closed.',
-      });
-      return;
-    }
-
-    if (assignment.student.batch?.deletedAt) {
-      res.status(409).json({
-        error: 'Cannot record payment because this student belongs to a deleted batch. Restore the batch first.',
       });
       return;
     }
@@ -243,12 +271,17 @@ router.post(
       if (typeof (tx as { batch?: { findUnique?: unknown } }).batch?.findUnique === 'function') {
         const liveBatch = await tx.batch.findUnique({
           where: { id: assignment.student.batchId },
-          select: { deletedAt: true },
+          select: {
+            deletedAt: true,
+            isArchived: true,
+            isActive: true,
+            branch: { select: { isActive: true, isArchived: true } },
+          },
         });
-        if (!liveBatch || liveBatch.deletedAt) {
+        if (!liveBatch || liveBatch.deletedAt || !isBatchOperational(liveBatch)) {
           throw new AppError(
             409,
-            'Cannot record payment because this batch has been deleted. Restore the batch first.'
+            'Cannot record payment because this batch has been deleted or archived. Restore the batch first.'
           );
         }
       }
@@ -350,7 +383,10 @@ router.post(
       where: { id: body.originalPaymentId },
       include: {
         student: {
-          include: { batch: { select: { deletedAt: true } } },
+          include: {
+            branch: { select: { isActive: true, isArchived: true } },
+            batch: { select: { deletedAt: true, isArchived: true, isActive: true } },
+          },
         },
       },
     });
@@ -363,9 +399,9 @@ router.post(
       res.status(403).json({ error: 'Access denied' });
       return;
     }
-    if (original.student.batch?.deletedAt) {
+    if (isStudentInArchivedScope(original.student)) {
       res.status(409).json({
-        error: 'Cannot record payment correction for a deleted batch. Restore the batch first.',
+        error: 'Cannot record payment correction for an archived student, batch, or branch. Restore it first.',
       });
       return;
     }
@@ -425,7 +461,10 @@ router.post(
       where: { id: body.originalPaymentId },
       include: {
         student: {
-          include: { batch: { select: { deletedAt: true } } },
+          include: {
+            branch: { select: { isActive: true, isArchived: true } },
+            batch: { select: { deletedAt: true, isArchived: true, isActive: true } },
+          },
         },
         transaction: true,
       },
@@ -443,9 +482,9 @@ router.post(
       res.status(403).json({ error: 'Access denied' });
       return;
     }
-    if (original.student.batch?.deletedAt) {
+    if (isStudentInArchivedScope(original.student)) {
       res.status(409).json({
-        error: 'Cannot issue fee refund for a deleted batch. Restore the batch first.',
+        error: 'Cannot issue fee refund for an archived student, batch, or branch. Restore it first.',
       });
       return;
     }

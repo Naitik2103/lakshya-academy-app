@@ -71,6 +71,12 @@ export default function MoreMenuScreen() {
       route: '/(tabs)/more/academic-setup',
     },
     isAdmin() && {
+      title: 'Archive',
+      subtitle: 'Restore archived branches, students & batches safely',
+      icon: 'archive-outline' as const,
+      route: '/(tabs)/more/archive',
+    },
+    isAdmin() && {
       title: 'Staff & Audit Logs',
       subtitle: 'Create staff accounts, permissions & financial audit trail',
       icon: 'shield-checkmark-outline' as const,

@@ -1,8 +1,9 @@
-import { FeeStatus, PaymentRecordStatus, RoleType, StudentStatus } from '@prisma/client';
+import { FeeStatus, PaymentRecordStatus, RoleType } from '@prisma/client';
 import * as XLSX from 'xlsx';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission, resolveBranchFilter } from '../middleware/rbac.js';
+import { classifyFeeAssignmentForActiveMetrics } from '../services/archiveService.js';
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import {
   aggregateMonthWiseCollections,
@@ -143,12 +144,13 @@ async function queryReportData(params: {
             studentType: true,
             status: true,
             isActive: true,
+            isArchived: true,
             academicYearId: true,
             classId: true,
-            branch: { select: { id: true, name: true } },
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
             course: { select: { name: true } },
             academicClass: { select: { name: true } },
-            batch: { select: { id: true, name: true, code: true } },
+            batch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true, deletedAt: true } },
           },
         },
       },
@@ -168,19 +170,29 @@ async function queryReportData(params: {
     }),
   ]);
 
+  const branchesWithPayments = new Set<string>(payments.map((p) => p.branchId));
+  const relevantBranches = branches.filter(
+    (b) =>
+      ((b as { isActive?: boolean }).isActive !== false &&
+        (b as { isArchived?: boolean }).isArchived !== true) ||
+      branchesWithPayments.has(b.id)
+  );
+
   const batchesWithHistory = new Set<string>([
     ...payments.map((p) => p.student.batch.id),
-    ...assignments.map((a) => a.student.batch.id),
+    ...assignments
+      .filter((a) => classifyFeeAssignmentForActiveMetrics(a) !== 'ARCHIVED_EXCLUDED')
+      .map((a) => a.student.batch.id),
   ]);
   const relevantBatches = batches.filter(
-    (b) => !b.deletedAt || batchesWithHistory.has(b.id)
+    (b) => (!b.deletedAt && !b.isArchived) || batchesWithHistory.has(b.id)
   );
 
   return {
     payments,
     periodPayments: unclippedPayments ?? payments,
     assignments,
-    branches,
+    branches: relevantBranches,
     batches: relevantBatches,
   };
 }
@@ -244,16 +256,16 @@ router.get(
     const totalFilteredCollection = customPeriod.total;
     const totalRefunded = customPeriod.refunded;
 
-    const isActiveAssignment = (a: (typeof assignments)[number]) =>
-      a.status !== FeeStatus.CANCELLED &&
-      a.student.status !== StudentStatus.LEFT &&
-      a.student.isActive !== false;
-    const activeAssignments = assignments.filter(isActiveAssignment);
-    const cancelledAssignments = assignments.filter((a) => !isActiveAssignment(a));
+    const activeAssignments = assignments.filter(
+      (a) => classifyFeeAssignmentForActiveMetrics(a) === 'ACTIVE'
+    );
+    const withdrawnSettledAssignments = assignments.filter(
+      (a) => classifyFeeAssignmentForActiveMetrics(a) === 'WITHDRAWN_SETTLED'
+    );
 
     const totalExpected =
       activeAssignments.reduce((s, a) => s + Number(a.totalPayable), 0) +
-      cancelledAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
+      withdrawnSettledAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
     const totalPending = activeAssignments.reduce((s, a) => s + Number(a.remainingAmount), 0);
     const overdueItems = activeAssignments.filter(
       (a) =>
@@ -285,7 +297,7 @@ router.get(
 
     const batchWise = batches.map((b) => {
       const batchAssignments = activeAssignments.filter((a) => a.student.batch.id === b.id);
-      const batchCancelledPaid = cancelledAssignments
+      const batchCancelledPaid = withdrawnSettledAssignments
         .filter((a) => a.student.batch.id === b.id)
         .reduce((s, a) => s + Number(a.paidAmount), 0);
       const batchPayments = payments.filter((p) => p.student.batch.id === b.id);
@@ -480,13 +492,10 @@ router.get(
     let rows: Record<string, unknown>[] = [];
 
     const activeAssignmentsForExport = assignments.filter(
-      (a) =>
-        a.status !== FeeStatus.CANCELLED &&
-        a.student.status !== StudentStatus.LEFT &&
-        a.student.isActive !== false
+      (a) => classifyFeeAssignmentForActiveMetrics(a) === 'ACTIVE'
     );
-    const cancelledAssignmentsForExport = assignments.filter(
-      (a) => !activeAssignmentsForExport.includes(a)
+    const withdrawnSettledForExport = assignments.filter(
+      (a) => classifyFeeAssignmentForActiveMetrics(a) === 'WITHDRAWN_SETTLED'
     );
 
     if (reportType === 'pending' || reportType === 'overdue') {
@@ -528,7 +537,7 @@ router.get(
       sheetName = 'Batch Fee Report';
       rows = batches.map((b) => {
         const ba = activeAssignmentsForExport.filter((a) => a.student.batch.id === b.id);
-        const cancelledPaid = cancelledAssignmentsForExport
+        const cancelledPaid = withdrawnSettledForExport
           .filter((a) => a.student.batch.id === b.id)
           .reduce((s, a) => s + Number(a.paidAmount), 0);
         const bp = payments.filter((p) => p.student.batch.id === b.id);

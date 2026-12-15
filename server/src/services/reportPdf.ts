@@ -1,4 +1,5 @@
 import { FeeStatus, StudentStatus, type AcademySettings, type Branch, type StudentType } from '@prisma/client';
+import { classifyFeeAssignmentForActiveMetrics } from './archiveService.js';
 import {
   formatPaymentMethodLabel,
   formatStudentTypeLabel,
@@ -141,10 +142,18 @@ export interface ReportPdfAssignment {
     mobile: string;
     status?: StudentStatus;
     isActive?: boolean;
-    branch: { id: string; name: string };
+    isArchived?: boolean;
+    branch: { id: string; name: string; isActive?: boolean; isArchived?: boolean };
     course?: { name: string } | null;
     academicClass?: { name: string } | null;
-    batch: { id: string; name: string; code: string };
+    batch: {
+      id: string;
+      name: string;
+      code: string;
+      isActive?: boolean;
+      isArchived?: boolean;
+      deletedAt?: Date | null;
+    };
   };
 }
 
@@ -333,12 +342,12 @@ export async function buildFinancialAndModuleReportPdf(params: {
   const positivePayments = payments.filter((p) => !p.isRefund && Number(p.amount) > 0);
   const refundPayments = payments.filter((p) => p.isRefund || Number(p.amount) < 0);
 
-  const isActiveReportAssignment = (a: ReportPdfAssignment) =>
-    a.status !== FeeStatus.CANCELLED &&
-    a.student.status !== StudentStatus.LEFT &&
-    a.student.isActive !== false;
-  const activeReportAssignments = assignments.filter(isActiveReportAssignment);
-  const cancelledReportAssignments = assignments.filter((a) => !isActiveReportAssignment(a));
+  const activeReportAssignments = assignments.filter(
+    (a) => classifyFeeAssignmentForActiveMetrics(a) === 'ACTIVE'
+  );
+  const cancelledReportAssignments = assignments.filter(
+    (a) => classifyFeeAssignmentForActiveMetrics(a) === 'WITHDRAWN_SETTLED'
+  );
 
   const totalExpected =
     activeReportAssignments.reduce((s, a) => s + Number(a.totalPayable), 0) +

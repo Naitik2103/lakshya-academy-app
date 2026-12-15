@@ -18,9 +18,17 @@ import * as XLSX from 'xlsx';
 import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
-import { canAccessStudent, requirePermission, resolveBranchFilter } from '../middleware/rbac.js';
+import { canAccessStudent, requirePermission, requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
+import {
+  ArchiveError,
+  archiveStudentIndividually,
+  isBatchOperational,
+  isBranchOperational,
+  isStudentInArchivedScope,
+  restoreArchivedStudentSafely,
+} from '../services/archiveService.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import {
   isEmailDeliveryConfigured,
@@ -121,7 +129,7 @@ async function resolveLockedBatchForImport(req: Request, batchId: string): Promi
   const batch = await prisma.batch.findUnique({
     where: { id: batchId },
     include: {
-      branch: { select: { id: true, code: true, name: true } },
+      branch: { select: { id: true, code: true, name: true, isActive: true, isArchived: true } },
       course: { select: { id: true, code: true, name: true, defaultFee: true } },
       academicClass: { select: { id: true, name: true, level: true } },
       academicYear: { select: { id: true, name: true } },
@@ -133,6 +141,12 @@ async function resolveLockedBatchForImport(req: Request, batchId: string): Promi
   if (batch.deletedAt) {
     throw new SpreadsheetValidationError(
       'Cannot access or import students into a deleted batch. Restore the batch first.',
+      409
+    );
+  }
+  if (batch.branch && !isBranchOperational(batch.branch)) {
+    throw new SpreadsheetValidationError(
+      'Cannot access or import students into an archived or inactive branch.',
       409
     );
   }
@@ -456,7 +470,11 @@ router.get(
     const pageNum = Math.max(1, Number(page) || 1);
     const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
 
-    const where: Record<string, unknown> = {};
+    const where: Record<string, unknown> = {
+      isArchived: false,
+      branch: { isActive: true, isArchived: false },
+      batch: { isArchived: false, deletedAt: null },
+    };
     if (scopedBranchId) where.branchId = scopedBranchId;
     if (courseId && courseId !== 'ALL') where.courseId = courseId;
     if (batchId && batchId !== 'ALL') where.batchId = batchId;
@@ -514,10 +532,10 @@ router.get(
         take: fetchAllForPostProcess ? undefined : limitNum,
         orderBy,
         include: {
-          branch: { select: { id: true, name: true, code: true } },
+          branch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true } },
           course: { select: { id: true, name: true } },
           academicClass: { select: { id: true, name: true } },
-          batch: { select: { id: true, name: true, code: true } },
+          batch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true, deletedAt: true } },
           parents: { include: { parent: true } },
           feeAssignments: {
             select: {
@@ -533,7 +551,10 @@ router.get(
       }),
     ]);
 
-    let mapped = students.map((s) => {
+    const operationalStudents = students.filter((s) => !isStudentInArchivedScope(s));
+    const filteredOutCount = students.length - operationalStudents.length;
+
+    let mapped = operationalStudents.map((s) => {
       const summarized = summarizeStudentFeeAssignments(s.feeAssignments);
 
       return {
@@ -560,7 +581,8 @@ router.get(
       );
     }
 
-    const total = searchSpec.needsReferencePostFilter ? mapped.length : rawTotal;
+    const total =
+      searchSpec.needsReferencePostFilter || filteredOutCount > 0 ? mapped.length : rawTotal;
     if (fetchAllForPostProcess) {
       mapped = mapped.slice((pageNum - 1) * limitNum, pageNum * limitNum);
     }
@@ -744,6 +766,7 @@ router.get(
             isActive: true,
             isArchived: false,
             deletedAt: null,
+            branch: { isActive: true, isArchived: false },
           },
           include: {
             branch: { select: { id: true, code: true, name: true } },
@@ -1183,7 +1206,11 @@ router.get(
     >;
     const scopedBranchId = resolveBranchFilter(req.user!, branchId);
 
-    const where: Record<string, unknown> = {};
+    const where: Record<string, unknown> = {
+      isArchived: false,
+      branch: { isActive: true, isArchived: false },
+      batch: { isArchived: false, deletedAt: null },
+    };
     if (scopedBranchId) where.branchId = scopedBranchId;
     if (batchId && batchId !== 'ALL') where.batchId = batchId;
     if (courseId && courseId !== 'ALL') where.courseId = courseId;
@@ -1210,7 +1237,7 @@ router.get(
       ];
     }
 
-    const students = await prisma.student.findMany({
+    const rawStudents = await prisma.student.findMany({
       where,
       include: {
         branch: true,
@@ -1222,6 +1249,7 @@ router.get(
       },
       orderBy: { studentCode: 'asc' },
     });
+    const students = rawStudents.filter((s) => !isStudentInArchivedScope(s));
 
     let rows = students.map((s) => {
       const summary = summarizeStudentFeeAssignments(s.feeAssignments);
@@ -1297,9 +1325,23 @@ router.post(
     const defaultBranchId =
       req.user!.roleType === RoleType.BRANCH_ADMIN
         ? req.user!.branchId!
-        : (req.body.branchId as string) || (await prisma.branch.findFirst())?.id;
+        : (req.body.branchId as string) ||
+          (await prisma.branch.findFirst({ where: { isActive: true, isArchived: false } }))?.id;
     const defaultBatch = await prisma.batch.findFirst({
-      where: defaultBranchId ? { branchId: defaultBranchId, deletedAt: null } : { deletedAt: null },
+      where: defaultBranchId
+        ? {
+            branchId: defaultBranchId,
+            isActive: true,
+            isArchived: false,
+            deletedAt: null,
+            branch: { isActive: true, isArchived: false },
+          }
+        : {
+            isActive: true,
+            isArchived: false,
+            deletedAt: null,
+            branch: { isActive: true, isArchived: false },
+          },
     });
 
     if (!defaultBranchId || !defaultBatch) {
@@ -1633,12 +1675,14 @@ router.post(
           where: { id: body.batchId },
           include: {
             academicYear: { select: { id: true, name: true } },
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
           },
         })
       : prisma.batch.findUniqueOrThrow({
           where: { id: body.batchId },
           include: {
             academicYear: { select: { id: true, name: true } },
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
           },
         }));
 
@@ -1650,6 +1694,21 @@ router.post(
     if (batch.deletedAt) {
       res.status(409).json({
         error: 'Cannot admit student into a deleted batch. Restore the batch first.',
+      });
+      return;
+    }
+
+    const batchBranch = (batch as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch;
+    if (batchBranch && !isBranchOperational(batchBranch)) {
+      res.status(409).json({
+        error: 'Cannot admit student into an archived or inactive branch. Restore the branch first.',
+      });
+      return;
+    }
+
+    if (batch.isArchived === true || batch.isActive === false) {
+      res.status(409).json({
+        error: 'Cannot admit student into an archived or inactive batch. Restore the batch first.',
       });
       return;
     }
@@ -1781,12 +1840,30 @@ router.post(
         if (typeof (tx as { batch?: { findUnique?: unknown } }).batch?.findUnique === 'function') {
           const liveBatch = await tx.batch.findUnique({
             where: { id: body.batchId },
-            select: { deletedAt: true },
+            select: {
+              deletedAt: true,
+              isArchived: true,
+              isActive: true,
+              branch: { select: { isActive: true, isArchived: true } },
+            },
           });
           if (!liveBatch || liveBatch.deletedAt) {
             throw new AppError(
               409,
               'Cannot admit student into a deleted batch. Restore the batch first.'
+            );
+          }
+          const liveBranch = (liveBatch as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch;
+          if (liveBranch && !isBranchOperational(liveBranch)) {
+            throw new AppError(
+              409,
+              'Cannot admit student into an archived or inactive branch. Restore the branch first.'
+            );
+          }
+          if (liveBatch.isArchived || liveBatch.isActive === false) {
+            throw new AppError(
+              409,
+              'Cannot admit student into an archived or inactive batch. Restore the batch first.'
             );
           }
         }
@@ -2214,10 +2291,21 @@ router.put(
         fatherName: true,
         surname: true,
         fullName: true,
+        isArchived: true,
+        branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
+        batch: { select: { id: true, name: true, isArchived: true, deletedAt: true } },
       },
     });
     if (!existing) {
       res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+
+    if (isStudentInArchivedScope(existing)) {
+      res.status(409).json({
+        error:
+          'Cannot edit or transfer an archived student or a student under an archived branch or batch. Restore the archived record first.',
+      });
       return;
     }
 
@@ -2282,19 +2370,33 @@ router.put(
       const targetBatch = await (typeof prisma.batch.findUnique === 'function'
         ? prisma.batch.findUnique({
             where: { id: body.batchId },
-            select: { id: true, branchId: true, deletedAt: true },
+            select: {
+              id: true,
+              branchId: true,
+              deletedAt: true,
+              isArchived: true,
+              isActive: true,
+              branch: { select: { isActive: true, isArchived: true } },
+            },
           })
         : prisma.batch.findUniqueOrThrow({
             where: { id: body.batchId },
-            select: { id: true, branchId: true, deletedAt: true },
+            select: {
+              id: true,
+              branchId: true,
+              deletedAt: true,
+              isArchived: true,
+              isActive: true,
+              branch: { select: { isActive: true, isArchived: true } },
+            },
           }));
       if (!targetBatch) {
         res.status(404).json({ error: 'Selected batch not found' });
         return;
       }
-      if (targetBatch.deletedAt) {
+      if (targetBatch.deletedAt || !isBatchOperational(targetBatch)) {
         res.status(409).json({
-          error: 'Cannot transfer student into a deleted batch. Restore the batch first.',
+          error: 'Cannot transfer student into a deleted or archived batch. Restore the batch first.',
         });
         return;
       }
@@ -2405,6 +2507,12 @@ router.patch(
     }
 
     const current = await prisma.student.findUniqueOrThrow({ where: { id } });
+    if ((current as { isArchived?: boolean | null }).isArchived) {
+      res.status(409).json({
+        error: 'Archived student cannot be toggled via deactivate. Restore from Archive instead.',
+      });
+      return;
+    }
     if (current.status === StudentStatus.LEFT) {
       res.status(409).json({
         error: 'Withdrawn student cannot be toggled via deactivate; historical records are preserved.',
@@ -2440,6 +2548,101 @@ router.patch(
     });
 
     res.json(updated);
+  }
+);
+
+const studentArchiveSchema = z
+  .object({
+    reason: z.string().trim().max(500, 'Archive reason must be 500 characters or fewer').optional(),
+  })
+  .optional();
+
+router.post(
+  '/:id/archive',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  validateBody(studentArchiveSchema),
+  async (req, res) => {
+    try {
+      const body = (req.body as { reason?: string } | undefined) ?? {};
+      const result = await archiveStudentIndividually({
+        prisma,
+        studentId: String(req.params.id),
+        reason: body.reason,
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+          ipAddress: req.ip,
+        },
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ArchiveError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
+  }
+);
+
+router.delete(
+  '/:id',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  async (req, res) => {
+    try {
+      const body = (req.body as { reason?: string } | undefined) ?? {};
+      const result = await archiveStudentIndividually({
+        prisma,
+        studentId: String(req.params.id),
+        reason: body.reason || 'Archived individually by administrator',
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+          ipAddress: req.ip,
+        },
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ArchiveError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
+  }
+);
+
+router.post(
+  '/:id/restore',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  async (req, res) => {
+    try {
+      const result = await restoreArchivedStudentSafely({
+        prisma,
+        studentId: String(req.params.id),
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+          ipAddress: req.ip,
+        },
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ArchiveError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
   }
 );
 

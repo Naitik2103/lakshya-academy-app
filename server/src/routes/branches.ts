@@ -1,13 +1,26 @@
 import bcrypt from 'bcryptjs';
-import { FeeStatus, PaymentRecordStatus, RoleType, StudentStatus } from '@prisma/client';
+import { PaymentRecordStatus, RoleType, StudentStatus } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requireRoles } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
+import {
+  ArchiveError,
+  archiveBranchSafely,
+  classifyFeeAssignmentForActiveMetrics,
+  isStudentOperational,
+  restoreBranchSafely,
+} from '../services/archiveService.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import { createRouter } from '../utils/createRouter.js';
 import { generateTemporaryPassword } from '../utils/password.js';
+
+const branchArchiveSchema = z
+  .object({
+    reason: z.string().trim().max(500, 'Archive reason must be 500 characters or fewer').optional(),
+  })
+  .optional();
 
 const router = createRouter();
 
@@ -32,14 +45,18 @@ const assignAdminSchema = z.object({
 });
 
 router.get('/', authenticate, async (req, res) => {
-  const where =
+  const includeArchived = req.query.includeArchived === 'true';
+  const where: Record<string, unknown> =
     req.user!.roleType === RoleType.SUPER_ADMIN
       ? {}
       : req.user!.branchId
       ? { id: req.user!.branchId }
       : { id: '__none__' };
+  if (!includeArchived) {
+    where.isArchived = false;
+  }
 
-  const branches = await prisma.branch.findMany({
+  const branchesRaw = await prisma.branch.findMany({
     where,
     orderBy: { createdAt: 'asc' },
     include: {
@@ -49,13 +66,24 @@ router.get('/', authenticate, async (req, res) => {
       },
       _count: {
         select: {
-          students: { where: { isActive: true, status: { not: StudentStatus.LEFT } } },
+          students: {
+            where: {
+              isArchived: false,
+              isActive: true,
+              status: { not: StudentStatus.LEFT },
+              batch: { isArchived: false, deletedAt: null },
+            },
+          },
           teachers: true,
-          batches: { where: { deletedAt: null } },
+          batches: { where: { isArchived: false, deletedAt: null } },
         },
       },
     },
   });
+
+  const branches = branchesRaw.filter((b) =>
+    includeArchived ? true : (b as { isArchived?: boolean | null }).isArchived !== true
+  );
 
   const payments = await prisma.feePayment.groupBy({
     by: ['branchId'],
@@ -67,18 +95,23 @@ router.get('/', authenticate, async (req, res) => {
     select: {
       remainingAmount: true,
       status: true,
-      student: { select: { branchId: true, status: true, isActive: true } },
+      student: {
+        select: {
+          branchId: true,
+          status: true,
+          isActive: true,
+          isArchived: true,
+          branch: { select: { isActive: true, isArchived: true } },
+          batch: { select: { isActive: true, isArchived: true, deletedAt: true } },
+        },
+      },
     },
   });
 
   const collectedMap = new Map(payments.map((p) => [p.branchId, Number(p._sum.amount ?? 0)]));
   const pendingMap = new Map<string, number>();
   for (const a of assignments) {
-    if (
-      a.status === FeeStatus.CANCELLED ||
-      a.student.status === StudentStatus.LEFT ||
-      a.student.isActive === false
-    ) {
+    if (classifyFeeAssignmentForActiveMetrics(a) !== 'ACTIVE') {
       continue;
     }
     pendingMap.set(a.student.branchId, (pendingMap.get(a.student.branchId) ?? 0) + Number(a.remainingAmount));
@@ -117,7 +150,7 @@ router.get('/:id', authenticate, async (req, res) => {
         include: {
           course: { select: { name: true } },
           academicClass: { select: { name: true } },
-          batch: { select: { name: true } },
+          batch: { select: { name: true, isActive: true, isArchived: true, deletedAt: true } },
           feeAssignments: { select: { totalPayable: true, paidAmount: true, remainingAmount: true, status: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -129,7 +162,7 @@ router.get('/:id', authenticate, async (req, res) => {
         },
       },
       batches: {
-        where: { deletedAt: null },
+        where: { isArchived: false, deletedAt: null },
         include: { course: { select: { name: true } }, academicClass: { select: { name: true } } },
       },
     },
@@ -145,14 +178,22 @@ router.get('/:id', authenticate, async (req, res) => {
     _sum: { amount: true },
   });
 
-  const activeStudents = branch.students.filter(
-    (st) => st.status !== StudentStatus.LEFT && st.isActive !== false
+  const activeStudents = branch.students.filter((st) =>
+    isStudentOperational({
+      ...st,
+      branch,
+    })
   );
   const pendingTotal = activeStudents.reduce(
     (sum, st) =>
       sum +
       st.feeAssignments
-        .filter((fa) => fa.status !== FeeStatus.CANCELLED)
+        .filter((fa) =>
+          classifyFeeAssignmentForActiveMetrics({
+            status: fa.status,
+            student: { ...st, branch },
+          }) === 'ACTIVE'
+        )
         .reduce((s, fa) => s + Number(fa.remainingAmount), 0),
     0
   );
@@ -260,6 +301,12 @@ router.patch(
       res.status(404).json({ error: 'Branch not found' });
       return;
     }
+    if ((current as { isArchived?: boolean | null }).isArchived) {
+      res.status(409).json({
+        error: 'Branch is archived. Restore it from More → Archive instead.',
+      });
+      return;
+    }
 
     const updated = await prisma.branch.update({
       where: { id: current.id },
@@ -279,6 +326,95 @@ router.patch(
     });
 
     res.json(updated);
+  }
+);
+
+router.post(
+  '/:id/archive',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN),
+  validateBody(branchArchiveSchema),
+  async (req, res) => {
+    try {
+      const body = (req.body as { reason?: string } | undefined) ?? {};
+      const result = await archiveBranchSafely({
+        prisma,
+        branchId: String(req.params.id),
+        reason: body.reason,
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+          ipAddress: req.ip,
+        },
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ArchiveError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
+  }
+);
+
+router.delete(
+  '/:id',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN),
+  async (req, res) => {
+    try {
+      const body = (req.body as { reason?: string } | undefined) ?? {};
+      const result = await archiveBranchSafely({
+        prisma,
+        branchId: String(req.params.id),
+        reason: body.reason || 'Deleted branch by administrator',
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+          ipAddress: req.ip,
+        },
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ArchiveError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
+  }
+);
+
+router.post(
+  '/:id/restore',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN),
+  async (req, res) => {
+    try {
+      const result = await restoreBranchSafely({
+        prisma,
+        branchId: String(req.params.id),
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+          ipAddress: req.ip,
+        },
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ArchiveError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
   }
 );
 

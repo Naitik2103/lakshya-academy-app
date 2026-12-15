@@ -43,31 +43,36 @@ model RolePermission {
 }
 
 model Branch {
-  id            String               @id @default(cuid())
-  code          String               @unique
-  name          String
-  address       String
-  city          String
-  state         String
-  pincode       String
-  phone         String
-  email         String
-  isActive      Boolean              @default(true)
-  createdAt     DateTime             @default(now())
-  updatedAt     DateTime             @updatedAt
-  activityLogs  ActivityLog[]
-  batches       Batch[]
-  classes       AcademicClass[]
-  courses       Course[]
-  payments      FeePayment[]
-  feeStructures FeeStructure[]
-  paymentLinks  PaymentLink[]
-  transactions  PaymentTransaction[]
-  receipts      Receipt[]
-  students      Student[]
-  teachers      Teacher[]
-  users         User[]
+  id               String               @id @default(cuid())
+  code             String               @unique
+  name             String
+  address          String
+  city             String
+  state            String
+  pincode          String
+  phone            String
+  email            String
+  isActive         Boolean              @default(true)
+  isArchived       Boolean              @default(false)
+  archivedAt       DateTime?
+  archiveReason    String?
+  archivedByUserId String?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  activityLogs     ActivityLog[]
+  batches          Batch[]
+  classes          AcademicClass[]
+  courses          Course[]
+  payments         FeePayment[]
+  feeStructures    FeeStructure[]
+  paymentLinks     PaymentLink[]
+  transactions     PaymentTransaction[]
+  receipts         Receipt[]
+  students         Student[]
+  teachers         Teacher[]
+  users            User[]
 
+  @@index([isArchived])
   @@map("branches")
 }
 
@@ -179,32 +184,37 @@ model AcademicClass {
 }
 
 model Batch {
-  id             String         @id @default(cuid())
-  code           String         @unique
-  name           String
-  timing         String
-  capacity       Int            @default(40)
-  courseId       String?
-  classId        String?
-  branchId       String
-  academicYearId String?
-  isActive       Boolean        @default(true)
-  createdAt      DateTime       @default(now())
-  archivedAt     DateTime?
-  deletedAt      DateTime?
-  defaultFee     Decimal?       @db.Decimal(12, 2)
-  endDate        DateTime?
-  isArchived     Boolean        @default(false)
-  startDate      DateTime?
-  academicYear   AcademicYear?  @relation(fields: [academicYearId], references: [id])
-  branch         Branch         @relation(fields: [branchId], references: [id])
-  academicClass  AcademicClass? @relation(fields: [classId], references: [id])
-  course         Course?        @relation(fields: [courseId], references: [id])
-  students       Student[]
-  teachers       TeacherBatch[]
+  id                 String         @id @default(cuid())
+  code               String         @unique
+  name               String
+  timing             String
+  capacity           Int            @default(40)
+  courseId           String?
+  classId            String?
+  branchId           String
+  academicYearId     String?
+  isActive           Boolean        @default(true)
+  createdAt          DateTime       @default(now())
+  archivedAt         DateTime?
+  deletedAt          DateTime?
+  defaultFee         Decimal?       @db.Decimal(12, 2)
+  endDate            DateTime?
+  isArchived         Boolean        @default(false)
+  archiveSource      ArchiveSource?
+  archiveReason      String?
+  archivedByUserId   String?
+  archivedByBranchId String?
+  startDate          DateTime?
+  academicYear       AcademicYear?  @relation(fields: [academicYearId], references: [id])
+  branch             Branch         @relation(fields: [branchId], references: [id])
+  academicClass      AcademicClass? @relation(fields: [classId], references: [id])
+  course             Course?        @relation(fields: [courseId], references: [id])
+  students           Student[]
+  teachers           TeacherBatch[]
 
   @@index([branchId])
   @@index([courseId])
+  @@index([isArchived])
   @@index([deletedAt])
   @@map("batches")
 }
@@ -275,23 +285,32 @@ model Student {
   fatherName      String?
   surname         String?
   motherName      String?
-  status          StudentStatus          @default(ACTIVE)
-  studentType     StudentType?
-  withdrawnAt     DateTime?
-  withdrawnReason String?
-  payments        FeePayment[]
-  notifications   Notification[]
-  paymentLinks    PaymentLink[]
-  transactions    PaymentTransaction[]
-  receipts        Receipt[]
-  feeAssignments  StudentFeeAssignment[]
-  parents         StudentParent[]
-  academicYear    AcademicYear?          @relation(fields: [academicYearId], references: [id])
-  batch           Batch                  @relation(fields: [batchId], references: [id])
-  branch          Branch                 @relation(fields: [branchId], references: [id])
-  academicClass   AcademicClass?         @relation(fields: [classId], references: [id])
-  course          Course?                @relation(fields: [courseId], references: [id])
-  user            User?                  @relation(fields: [userId], references: [id])
+  status                 StudentStatus          @default(ACTIVE)
+  studentType            StudentType?
+  withdrawnAt            DateTime?
+  withdrawnReason        String?
+  isArchived             Boolean                @default(false)
+  archivedAt             DateTime?
+  archiveSource          ArchiveSource?
+  archiveReason          String?
+  archivedByUserId       String?
+  archivedByBranchId     String?
+  archivedByBatchId      String?
+  preArchiveStatus       StudentStatus?
+  preArchivePortalActive Boolean?
+  payments               FeePayment[]
+  notifications          Notification[]
+  paymentLinks           PaymentLink[]
+  transactions           PaymentTransaction[]
+  receipts               Receipt[]
+  feeAssignments         StudentFeeAssignment[]
+  parents                StudentParent[]
+  academicYear           AcademicYear?          @relation(fields: [academicYearId], references: [id])
+  batch                  Batch                  @relation(fields: [batchId], references: [id])
+  branch                 Branch                 @relation(fields: [branchId], references: [id])
+  academicClass          AcademicClass?         @relation(fields: [classId], references: [id])
+  course                 Course?                @relation(fields: [courseId], references: [id])
+  user                   User?                  @relation(fields: [userId], references: [id])
 
   @@unique([branchId, academicYearId, batchId, rollNumber])
   @@unique([branchId, batchId, rollNumber])
@@ -301,6 +320,8 @@ model Student {
   @@index([fullName])
   @@index([rollNumber])
   @@index([studentType])
+  @@index([isArchived])
+  @@index([archiveSource])
   @@map("students")
 }
 
@@ -625,6 +646,12 @@ enum StudentStatus {
   INACTIVE
   COMPLETED
   LEFT
+}
+
+enum ArchiveSource {
+  MANUAL
+  BRANCH_CASCADE
+  BATCH_CASCADE
 }
 
 enum StudentType {

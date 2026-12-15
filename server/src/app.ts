@@ -7,6 +7,7 @@ import { apiRateLimiter } from './middleware/rateLimiter.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 import authRoutes from './routes/auth.js';
+import archiveRoutes from './routes/archive.js';
 import dashboardRoutes from './routes/dashboard.js';
 import branchRoutes from './routes/branches.js';
 import academicRoutes from './routes/academics.js';
@@ -76,6 +77,7 @@ export function createApp() {
   });
 
   app.use('/api/auth', authRoutes);
+  app.use('/api/archive', archiveRoutes);
   app.use('/api/dashboard', dashboardRoutes);
   app.use('/api/branches', branchRoutes);
   app.use('/api/academics', academicRoutes);

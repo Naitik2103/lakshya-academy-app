@@ -1,6 +1,7 @@
 import { FeeStatus, NotificationType, Prisma, RoleType, StudentStatus } from '@prisma/client';
 import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
+import { isStudentOperational } from './archiveService.js';
 
 export async function sendExpoPushNotifications(params: {
   userIds: string[];
@@ -201,15 +202,28 @@ export async function evaluateFeeDueReminders() {
     where: {
       remainingAmount: { gt: 0 },
       status: { in: [FeeStatus.PENDING, FeeStatus.PARTIAL, FeeStatus.OVERDUE] },
-      student: { isActive: true, status: { not: StudentStatus.LEFT } },
+      student: {
+        isArchived: false,
+        isActive: true,
+        status: { not: StudentStatus.LEFT },
+        branch: { isActive: true, isArchived: false },
+        batch: { isArchived: false, deletedAt: null },
+      },
     },
-    include: { student: true },
+    include: {
+      student: {
+        include: {
+          branch: { select: { isActive: true, isArchived: true } },
+          batch: { select: { isActive: true, isArchived: true, deletedAt: true } },
+        },
+      },
+    },
   });
 
   let createdCount = 0;
 
   for (const a of assignments) {
-    if (a.student.status === StudentStatus.LEFT || a.student.isActive === false) {
+    if (!isStudentOperational(a.student)) {
       continue;
     }
     const due = new Date(a.dueDate);

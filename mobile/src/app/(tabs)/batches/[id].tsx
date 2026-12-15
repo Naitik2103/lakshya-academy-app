@@ -32,7 +32,11 @@ import type {
   DeleteBatchResponse,
   WithdrawStudentResponse,
 } from '@/types/api';
-import { buildDeleteBatchConfirmMessage, invalidateBatchLifecycleQueries } from '@/utils/batchActions';
+import {
+  buildDeleteBatchConfirmMessage,
+  invalidateArchiveLifecycleQueries,
+  invalidateBatchLifecycleQueries,
+} from '@/utils/batchActions';
 import { formatDate, formatINR, formatStudentType } from '@/utils/format';
 import { formatStudentReference } from '@/utils/studentReference';
 
@@ -118,9 +122,8 @@ export default function BatchDetailScreen() {
       apiRequest(`/api/academics/batches/${id}/archive`, {
         method: 'PATCH',
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['batch', id] });
-      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+    onSuccess: async () => {
+      await invalidateArchiveLifecycleQueries(queryClient, { batchId: id });
       Alert.alert('Updated', 'Batch archival status updated safely.');
     },
     onError: (err) => {

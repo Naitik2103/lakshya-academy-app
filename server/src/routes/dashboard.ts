@@ -2,6 +2,15 @@ import { FeeStatus, PaymentRecordStatus, RoleType, StudentStatus } from '@prisma
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
+import {
+  buildActiveBatchWhere,
+  buildActiveBranchWhere,
+  buildActiveStudentWhere,
+  classifyFeeAssignmentForActiveMetrics,
+  isBatchOperational,
+  isBranchOperational,
+  isStudentInArchivedScope,
+} from '../services/archiveService.js';
 import { createRouter } from '../utils/createRouter.js';
 import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
 
@@ -36,10 +45,12 @@ router.get(
       allStudentsForEnrollment,
     ] = await Promise.all([
       prisma.student.count({
-        where: { ...branchWhere, isActive: true, status: { not: StudentStatus.LEFT } },
+        where: buildActiveStudentWhere(branchId),
       }),
-      prisma.teacher.count({ where: { ...branchWhere, isActive: true } }),
-      prisma.branch.count({ where: { ...(branchId ? { id: branchId } : {}), isActive: true } }),
+      prisma.teacher.count({
+        where: { ...branchWhere, isActive: true, branch: { isActive: true, isArchived: false } },
+      }),
+      prisma.branch.count({ where: buildActiveBranchWhere(branchId) }),
       prisma.feePayment.findMany({
         where: { ...branchWhere, status: PaymentRecordStatus.VERIFIED },
         select: {
@@ -69,10 +80,11 @@ router.get(
               mobile: true,
               status: true,
               isActive: true,
+              isArchived: true,
               branchId: true,
               batchId: true,
-              branch: { select: { name: true } },
-              batch: { select: { code: true, name: true } },
+              branch: { select: { name: true, isActive: true, isArchived: true } },
+              batch: { select: { code: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
               course: { select: { name: true } },
             },
           },
@@ -80,13 +92,13 @@ router.get(
         orderBy: { dueDate: 'asc' },
       }),
       prisma.student.findMany({
-        where: branchWhere,
+        where: buildActiveStudentWhere(branchId),
         orderBy: { admissionDate: 'desc' },
-        take: 5,
+        take: 10,
         include: {
-          branch: { select: { name: true } },
+          branch: { select: { name: true, isActive: true, isArchived: true } },
           course: { select: { name: true } },
-          batch: { select: { code: true, name: true } },
+          batch: { select: { code: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
         },
       }),
       prisma.feePayment.findMany({
@@ -129,30 +141,54 @@ router.get(
         take: 6,
       }),
       prisma.branch.findMany({
-        where: { isActive: true, ...(branchId ? { id: branchId } : {}) },
-        select: { id: true, name: true, code: true },
+        where: buildActiveBranchWhere(branchId),
+        select: { id: true, name: true, code: true, isActive: true, isArchived: true },
       }),
       prisma.batch.findMany({
-        where: { ...branchWhere, isArchived: false, deletedAt: null },
-        select: { id: true, name: true, code: true, course: { select: { name: true } } },
+        where: buildActiveBatchWhere(branchId),
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          isActive: true,
+          isArchived: true,
+          deletedAt: true,
+          branch: { select: { isActive: true, isArchived: true } },
+          course: { select: { name: true } },
+        },
       }),
       prisma.student.findMany({
-        where: branchWhere,
-        select: { admissionDate: true },
+        where: buildActiveStudentWhere(branchId),
+        select: {
+          admissionDate: true,
+          isArchived: true,
+          isActive: true,
+          status: true,
+          branch: { select: { isActive: true, isArchived: true } },
+          batch: { select: { isArchived: true, deletedAt: true } },
+        },
       }),
     ]);
 
-    const isActiveLedger = (a: (typeof feeAssignments)[number]) =>
-      a.status !== FeeStatus.CANCELLED &&
-      a.student.status !== StudentStatus.LEFT &&
-      a.student.isActive !== false;
+    const activeBranchesList = branches.filter((b) => isBranchOperational(b));
+    const activeBatchesList = batches.filter((b) => isBatchOperational(b));
+    const operationalAdmissions = recentAdmissions
+      .filter((s) => !isStudentInArchivedScope(s))
+      .slice(0, 5);
+    const activeEnrollmentStudents = allStudentsForEnrollment.filter(
+      (s) => !isStudentInArchivedScope(s)
+    );
 
-    const activeFeeAssignments = feeAssignments.filter(isActiveLedger);
-    const cancelledFeeAssignments = feeAssignments.filter((a) => !isActiveLedger(a));
+    const activeFeeAssignments = feeAssignments.filter(
+      (a) => classifyFeeAssignmentForActiveMetrics(a) === 'ACTIVE'
+    );
+    const withdrawnSettledAssignments = feeAssignments.filter(
+      (a) => classifyFeeAssignmentForActiveMetrics(a) === 'WITHDRAWN_SETTLED'
+    );
 
     const totalFeesExpected =
       activeFeeAssignments.reduce((s, a) => s + Number(a.totalPayable), 0) +
-      cancelledFeeAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
+      withdrawnSettledAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
     const totalFeeCollection = verifiedPayments.reduce((s, p) => s + Number(p.amount), 0);
     const monthlyCollection = verifiedPayments
       .filter((p) => p.paymentDate >= startOfMonth)
@@ -187,7 +223,7 @@ router.get(
       }
     }
 
-    for (const st of allStudentsForEnrollment) {
+    for (const st of activeEnrollmentStudents) {
       const d = new Date(st.admissionDate);
       if (d.getFullYear() === now.getFullYear()) {
         const mLabel = monthNames[d.getMonth()];
@@ -212,7 +248,7 @@ router.get(
       { name: 'Pending', value: totalPendingFees },
     ];
 
-    const branchCollection = branches.map((b) => ({
+    const branchCollection = activeBranchesList.map((b) => ({
       branchId: b.id,
       branchName: b.name,
       code: b.code,
@@ -224,7 +260,7 @@ router.get(
         .reduce((s, a) => s + Number(a.remainingAmount), 0),
     }));
 
-    const batchCollection = batches
+    const batchCollection = activeBatchesList
       .map((batch) => {
         const collected = verifiedPayments
           .filter((p) => p.student.batchId === batch.id)
@@ -236,7 +272,7 @@ router.get(
           activeFeeAssignments
             .filter((a) => a.student.batchId === batch.id)
             .reduce((s, a) => s + Number(a.totalPayable), 0) +
-          cancelledFeeAssignments
+          withdrawnSettledAssignments
             .filter((a) => a.student.batchId === batch.id)
             .reduce((s, a) => s + Number(a.paidAmount), 0);
         return {
@@ -289,7 +325,7 @@ router.get(
       },
     }));
 
-    const mappedRecentAdmissions = recentAdmissions.map((s) => ({
+    const mappedRecentAdmissions = operationalAdmissions.map((s) => ({
       ...s,
       studentReference: buildStudentReferenceFromRelations(s),
     }));
@@ -360,7 +396,13 @@ router.get('/teacher', authenticate, requireRoles(RoleType.TEACHER), async (req,
     include: {
       branch: true,
       batches: {
-        where: { batch: { deletedAt: null } },
+        where: {
+          batch: {
+            deletedAt: null,
+            isArchived: false,
+            branch: { isActive: true, isArchived: false },
+          },
+        },
         include: {
           batch: {
             include: {
@@ -368,9 +410,7 @@ router.get('/teacher', authenticate, requireRoles(RoleType.TEACHER), async (req,
               academicClass: true,
               _count: {
                 select: {
-                  students: {
-                    where: { isActive: true, status: { not: StudentStatus.LEFT } },
-                  },
+                  students: { where: { isArchived: false, isActive: true, status: { not: StudentStatus.LEFT } } },
                 },
               },
             },
@@ -387,7 +427,14 @@ router.get('/teacher', authenticate, requireRoles(RoleType.TEACHER), async (req,
 
   const batchIds = teacher.batches.map((tb) => tb.batchId);
   const students = await prisma.student.findMany({
-    where: { batchId: { in: batchIds }, isActive: true, status: { not: StudentStatus.LEFT } },
+    where: {
+      batchId: { in: batchIds },
+      isArchived: false,
+      isActive: true,
+      status: { not: StudentStatus.LEFT },
+      branch: { isActive: true, isArchived: false },
+      batch: { isArchived: false, deletedAt: null },
+    },
     include: {
       branch: { select: { name: true } },
       course: { select: { name: true } },

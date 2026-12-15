@@ -22,8 +22,13 @@ export function invalidateAcademicQueries(queryClient: ReturnType<typeof useQuer
   void queryClient.invalidateQueries({ queryKey: ['courses'] });
   void queryClient.invalidateQueries({ queryKey: ['classes'] });
   void queryClient.invalidateQueries({ queryKey: ['batches'] });
+  void queryClient.invalidateQueries({ queryKey: ['batch-summary'] });
   void queryClient.invalidateQueries({ queryKey: ['academic-years'] });
+  void queryClient.invalidateQueries({ queryKey: ['students'] });
+  void queryClient.invalidateQueries({ queryKey: ['fee-assignments'] });
   void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+  void queryClient.invalidateQueries({ queryKey: ['reports-summary'] });
+  void queryClient.invalidateQueries({ queryKey: ['archive'] });
 }
 
 interface BranchFormModalProps {

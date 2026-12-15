@@ -9,8 +9,8 @@ export function buildDeleteBatchConfirmMessage(batchName: string, enrolledCount:
   return (
     `Are you sure you want to delete '${batchName}'? ` +
     `This batch currently has ${safeCount} ${studentLabel}. ` +
-    `Its student records, payments, receipts, and fee history will be preserved. ` +
-    `You can undo this action within 1 minute.`
+    `Its active students will be safely archived, while student records, payments, receipts, and fee history remain preserved. ` +
+    `You can undo within 1 minute or restore anytime from More → Archive.`
   );
 }
 
@@ -35,13 +35,49 @@ export async function invalidateBatchLifecycleQueries(
     queryClient.invalidateQueries({ queryKey: ['branches'] }),
     queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
     queryClient.invalidateQueries({ queryKey: ['reports'] }),
+    queryClient.invalidateQueries({ queryKey: ['reports-summary'] }),
     queryClient.invalidateQueries({ queryKey: ['students'] }),
     queryClient.invalidateQueries({ queryKey: ['fee-assignments'] }),
+    queryClient.invalidateQueries({ queryKey: ['payments'] }),
+    queryClient.invalidateQueries({ queryKey: ['archive'] }),
     queryClient.invalidateQueries({ queryKey: ['activity-logs'] }),
   ];
 
   if (options?.restoredBatchId) {
     tasks.push(queryClient.invalidateQueries({ queryKey: ['batch', options.restoredBatchId] }));
+  }
+
+  await Promise.all(tasks);
+}
+
+/**
+ * Refreshes all React Query caches impacted when a branch, batch, or student
+ * is archived or restored so active screens, dashboard metrics, and Archive list stay synchronized.
+ */
+export async function invalidateArchiveLifecycleQueries(
+  queryClient: QueryClient,
+  options?: { studentId?: string; batchId?: string }
+): Promise<void> {
+  const tasks: Promise<unknown>[] = [
+    queryClient.invalidateQueries({ queryKey: ['archive'] }),
+    queryClient.invalidateQueries({ queryKey: ['branches'] }),
+    queryClient.invalidateQueries({ queryKey: ['batches'] }),
+    queryClient.invalidateQueries({ queryKey: ['batch-summary'] }),
+    queryClient.invalidateQueries({ queryKey: ['students'] }),
+    queryClient.invalidateQueries({ queryKey: ['fee-assignments'] }),
+    queryClient.invalidateQueries({ queryKey: ['payments'] }),
+    queryClient.invalidateQueries({ queryKey: ['receipts'] }),
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+    queryClient.invalidateQueries({ queryKey: ['reports'] }),
+    queryClient.invalidateQueries({ queryKey: ['reports-summary'] }),
+    queryClient.invalidateQueries({ queryKey: ['activity-logs'] }),
+  ];
+
+  if (options?.studentId) {
+    tasks.push(queryClient.invalidateQueries({ queryKey: ['student', options.studentId] }));
+  }
+  if (options?.batchId) {
+    tasks.push(queryClient.invalidateQueries({ queryKey: ['batch', options.batchId] }));
   }
 
   await Promise.all(tasks);

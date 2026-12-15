@@ -80,7 +80,7 @@ export interface LockedBatchContext {
   isArchived: boolean;
   deletedAt?: Date | null;
   defaultFee: unknown;
-  branch: { id: string; code: string; name: string };
+  branch: { id: string; code: string; name: string; isActive?: boolean; isArchived?: boolean };
   course?: { id: string; code: string; name: string; defaultFee: unknown } | null;
   academicClass?: { id: string; name: string; level: string | null } | null;
   academicYear?: { id: string; name: string } | null;
@@ -1179,6 +1179,12 @@ export async function commitBatchStudentImport(params: {
   if (batch.deletedAt) {
     throw new SpreadsheetValidationError('Cannot import into a deleted batch.', 409);
   }
+  if (batch.branch && (batch.branch.isArchived === true || batch.branch.isActive === false)) {
+    throw new SpreadsheetValidationError(
+      'Cannot import into an archived or inactive branch.',
+      409
+    );
+  }
   if (!batch.isActive || batch.isArchived) {
     throw new SpreadsheetValidationError('Cannot import into an archived or inactive batch.', 400);
   }
@@ -1314,10 +1320,25 @@ export async function commitBatchStudentImport(params: {
         if (typeof (tx as { batch?: { findUnique?: unknown } }).batch?.findUnique === 'function') {
           const liveBatch = await tx.batch.findUnique({
             where: { id: batch.id },
-            select: { deletedAt: true, isActive: true, isArchived: true },
+            select: {
+              deletedAt: true,
+              isActive: true,
+              isArchived: true,
+              branch: { select: { isActive: true, isArchived: true } },
+            },
           });
           if (!liveBatch || liveBatch.deletedAt) {
             throw new SpreadsheetValidationError('Cannot import into a deleted batch.', 409);
+          }
+          if (
+            (liveBatch as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch &&
+            ((liveBatch as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch!.isArchived === true ||
+              (liveBatch as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch!.isActive === false)
+          ) {
+            throw new SpreadsheetValidationError(
+              'Cannot import into an archived or inactive branch.',
+              409
+            );
           }
           if (!liveBatch.isActive || liveBatch.isArchived) {
             throw new SpreadsheetValidationError('Cannot import into an archived or inactive batch.', 400);

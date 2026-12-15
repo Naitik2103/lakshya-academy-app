@@ -330,7 +330,9 @@ router.get(
         user: { select: { id: true, fullName: true, email: true, mobile: true, isActive: true, staffPermissions: true } },
         branch: { select: { id: true, name: true, code: true } },
         batches: {
-          where: { batch: { deletedAt: null } },
+          where: {
+            batch: { deletedAt: null, isArchived: false, branch: { isActive: true, isArchived: false } },
+          },
           include: {
             batch: {
               select: {
@@ -338,7 +340,7 @@ router.get(
                 name: true,
                 code: true,
                 timing: true,
-                _count: { select: { students: true } },
+                _count: { select: { students: { where: { isArchived: false } } } },
               },
             },
             academicClass: { select: { id: true, name: true } },
@@ -361,13 +363,30 @@ async function validateTeacherBatchAssignments(
   }
   const batchIds = Array.from(new Set(batchAssignments.map((b) => b.batchId)));
   const found = await prisma.batch.findMany({
-    where: { id: { in: batchIds }, deletedAt: null },
-    select: { id: true, branchId: true },
+    where: {
+      id: { in: batchIds },
+      deletedAt: null,
+      isArchived: false,
+      branch: { isActive: true, isArchived: false },
+    },
+    select: {
+      id: true,
+      branchId: true,
+      isArchived: true,
+      deletedAt: true,
+      branch: { select: { isActive: true, isArchived: true } },
+    },
   });
-  if (found.length !== batchIds.length) {
-    return 'One or more selected batches are deleted or unavailable.';
+  const operationalFound = found.filter(
+    (b) =>
+      !b.deletedAt &&
+      !b.isArchived &&
+      (!b.branch || (b.branch.isActive !== false && b.branch.isArchived !== true))
+  );
+  if (operationalFound.length !== batchIds.length) {
+    return 'One or more selected batches are deleted, archived, or unavailable.';
   }
-  if (found.some((b) => b.branchId !== branchId)) {
+  if (operationalFound.some((b) => b.branchId !== branchId)) {
     return 'Cannot assign batches from a different branch.';
   }
   return null;

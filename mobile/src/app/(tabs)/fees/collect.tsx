@@ -119,6 +119,18 @@ export default function CollectFeeScreen() {
       setErrorMsg('This student has been withdrawn from active enrollment. New fee payments are blocked.');
       return;
     }
+    if (
+      studentDetailQuery.data?.isArchived ||
+      studentDetailQuery.data?.branch?.isArchived ||
+      studentDetailQuery.data?.branch?.isActive === false ||
+      studentDetailQuery.data?.batch?.isArchived ||
+      studentDetailQuery.data?.batch?.deletedAt
+    ) {
+      setErrorMsg(
+        'Cannot collect payment for an archived student, batch, or branch. Restore the archived record from More → Archive first.'
+      );
+      return;
+    }
     if (!studentId || !assignmentId) {
       setErrorMsg('Select a student and pending fee ledger.');
       return;
