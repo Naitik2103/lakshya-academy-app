@@ -168,12 +168,20 @@ async function queryReportData(params: {
     }),
   ]);
 
+  const batchesWithHistory = new Set<string>([
+    ...payments.map((p) => p.student.batch.id),
+    ...assignments.map((a) => a.student.batch.id),
+  ]);
+  const relevantBatches = batches.filter(
+    (b) => !b.deletedAt || batchesWithHistory.has(b.id)
+  );
+
   return {
     payments,
     periodPayments: unclippedPayments ?? payments,
     assignments,
     branches,
-    batches,
+    batches: relevantBatches,
   };
 }
 

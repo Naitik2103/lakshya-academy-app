@@ -51,7 +51,7 @@ router.get('/', authenticate, async (req, res) => {
         select: {
           students: { where: { isActive: true, status: { not: StudentStatus.LEFT } } },
           teachers: true,
-          batches: true,
+          batches: { where: { deletedAt: null } },
         },
       },
     },
@@ -129,6 +129,7 @@ router.get('/:id', authenticate, async (req, res) => {
         },
       },
       batches: {
+        where: { deletedAt: null },
         include: { course: { select: { name: true } }, academicClass: { select: { name: true } } },
       },
     },

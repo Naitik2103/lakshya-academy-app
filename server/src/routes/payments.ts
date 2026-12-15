@@ -4,6 +4,7 @@ import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission, requireRoles, resolveBranchFilter } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
+import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import { recalculateAssignmentTx, roundMoney } from '../services/feeCalculator.js';
 import { notifyStudentAndParents } from '../services/notificationService.js';
@@ -218,6 +219,13 @@ router.post(
       return;
     }
 
+    if (assignment.student.batch?.deletedAt) {
+      res.status(409).json({
+        error: 'Cannot record payment because this student belongs to a deleted batch. Restore the batch first.',
+      });
+      return;
+    }
+
     const previousBalance = Number(assignment.remainingAmount);
     const previouslyPaid = Number(assignment.paidAmount);
     if (previousBalance <= 0) {
@@ -232,6 +240,19 @@ router.post(
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      if (typeof (tx as { batch?: { findUnique?: unknown } }).batch?.findUnique === 'function') {
+        const liveBatch = await tx.batch.findUnique({
+          where: { id: assignment.student.batchId },
+          select: { deletedAt: true },
+        });
+        if (!liveBatch || liveBatch.deletedAt) {
+          throw new AppError(
+            409,
+            'Cannot record payment because this batch has been deleted. Restore the batch first.'
+          );
+        }
+      }
+
       const paymentDate = body.paymentDate ? new Date(body.paymentDate) : new Date();
       const modePrefix = isCashPaymentMethod(body.paymentMethod) ? 'CASH' : 'ONLINE';
       const modeLabel = formatPaymentMethodLabel(body.paymentMethod);
@@ -327,7 +348,11 @@ router.post(
     const body = req.body as z.infer<typeof correctionSchema>;
     const original = await prisma.feePayment.findUnique({
       where: { id: body.originalPaymentId },
-      include: { student: true },
+      include: {
+        student: {
+          include: { batch: { select: { deletedAt: true } } },
+        },
+      },
     });
 
     if (!original) {
@@ -336,6 +361,12 @@ router.post(
     }
     if (req.user!.roleType === RoleType.BRANCH_ADMIN && original.branchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    if (original.student.batch?.deletedAt) {
+      res.status(409).json({
+        error: 'Cannot record payment correction for a deleted batch. Restore the batch first.',
+      });
       return;
     }
 
@@ -392,7 +423,12 @@ router.post(
     const body = req.body as z.infer<typeof refundSchema>;
     const original = await prisma.feePayment.findUnique({
       where: { id: body.originalPaymentId },
-      include: { student: true, transaction: true },
+      include: {
+        student: {
+          include: { batch: { select: { deletedAt: true } } },
+        },
+        transaction: true,
+      },
     });
 
     if (!original) {
@@ -405,6 +441,12 @@ router.post(
     }
     if (req.user!.roleType === RoleType.BRANCH_ADMIN && original.branchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    if (original.student.batch?.deletedAt) {
+      res.status(409).json({
+        error: 'Cannot issue fee refund for a deleted batch. Restore the batch first.',
+      });
       return;
     }
 

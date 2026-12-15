@@ -133,7 +133,7 @@ router.get(
         select: { id: true, name: true, code: true },
       }),
       prisma.batch.findMany({
-        where: { ...branchWhere, isArchived: false },
+        where: { ...branchWhere, isArchived: false, deletedAt: null },
         select: { id: true, name: true, code: true, course: { select: { name: true } } },
       }),
       prisma.student.findMany({
@@ -360,6 +360,7 @@ router.get('/teacher', authenticate, requireRoles(RoleType.TEACHER), async (req,
     include: {
       branch: true,
       batches: {
+        where: { batch: { deletedAt: null } },
         include: {
           batch: {
             include: {

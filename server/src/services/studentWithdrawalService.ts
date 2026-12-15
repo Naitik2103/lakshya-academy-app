@@ -96,8 +96,12 @@ export async function withdrawStudentFromBatch(params: {
         branch: { select: { id: true, name: true, code: true } },
       },
     });
-    if (!batch) {
-      throw new WithdrawalError(404, 'BATCH_NOT_FOUND', 'Batch not found.');
+    if (!batch || batch.deletedAt) {
+      throw new WithdrawalError(
+        batch?.deletedAt ? 409 : 404,
+        batch?.deletedAt ? 'BATCH_DELETED' : 'BATCH_NOT_FOUND',
+        batch?.deletedAt ? 'Cannot withdraw a student from a deleted batch.' : 'Batch not found.'
+      );
     }
 
     if (

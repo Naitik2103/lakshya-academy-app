@@ -191,6 +191,7 @@ model Batch {
   isActive       Boolean        @default(true)
   createdAt      DateTime       @default(now())
   archivedAt     DateTime?
+  deletedAt      DateTime?
   defaultFee     Decimal?       @db.Decimal(12, 2)
   endDate        DateTime?
   isArchived     Boolean        @default(false)
@@ -204,6 +205,7 @@ model Batch {
 
   @@index([branchId])
   @@index([courseId])
+  @@index([deletedAt])
   @@map("batches")
 }
 

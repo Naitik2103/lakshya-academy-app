@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { canAccessStudent, requirePermission, resolveBranchFilter } from '../middleware/rbac.js';
+import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import {
@@ -128,6 +129,12 @@ async function resolveLockedBatchForImport(req: Request, batchId: string): Promi
   });
   if (!batch) {
     return null;
+  }
+  if (batch.deletedAt) {
+    throw new SpreadsheetValidationError(
+      'Cannot access or import students into a deleted batch. Restore the batch first.',
+      409
+    );
   }
   if (
     req.user!.roleType !== RoleType.SUPER_ADMIN &&
@@ -736,6 +743,7 @@ router.get(
             ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
             isActive: true,
             isArchived: false,
+            deletedAt: null,
           },
           include: {
             branch: { select: { id: true, code: true, name: true } },
@@ -993,8 +1001,8 @@ router.post(
 
     const [courses, batches, defaultBatch] = await Promise.all([
       prisma.course.findMany(),
-      prisma.batch.findMany({ where: { branchId: scopedBranchId } }),
-      prisma.batch.findFirst({ where: { branchId: scopedBranchId, isArchived: false } }),
+      prisma.batch.findMany({ where: { branchId: scopedBranchId, deletedAt: null } }),
+      prisma.batch.findFirst({ where: { branchId: scopedBranchId, isArchived: false, deletedAt: null } }),
     ]);
 
     if (!defaultBatch) {
@@ -1291,7 +1299,7 @@ router.post(
         ? req.user!.branchId!
         : (req.body.branchId as string) || (await prisma.branch.findFirst())?.id;
     const defaultBatch = await prisma.batch.findFirst({
-      where: defaultBranchId ? { branchId: defaultBranchId } : {},
+      where: defaultBranchId ? { branchId: defaultBranchId, deletedAt: null } : { deletedAt: null },
     });
 
     if (!defaultBranchId || !defaultBatch) {
@@ -1620,12 +1628,31 @@ router.post(
   validateBody(createStudentSchema),
   async (req, res) => {
     const body = req.body as z.infer<typeof createStudentSchema>;
-    const batch = await prisma.batch.findUniqueOrThrow({
-      where: { id: body.batchId },
-      include: {
-        academicYear: { select: { id: true, name: true } },
-      },
-    });
+    const batch = await (typeof prisma.batch.findUnique === 'function'
+      ? prisma.batch.findUnique({
+          where: { id: body.batchId },
+          include: {
+            academicYear: { select: { id: true, name: true } },
+          },
+        })
+      : prisma.batch.findUniqueOrThrow({
+          where: { id: body.batchId },
+          include: {
+            academicYear: { select: { id: true, name: true } },
+          },
+        }));
+
+    if (!batch) {
+      res.status(404).json({ error: 'Selected batch not found' });
+      return;
+    }
+
+    if (batch.deletedAt) {
+      res.status(409).json({
+        error: 'Cannot admit student into a deleted batch. Restore the batch first.',
+      });
+      return;
+    }
 
     if (
       (req.user!.roleType === RoleType.BRANCH_ADMIN || (req.user!.roleType === RoleType.STAFF && req.user!.branchId)) &&
@@ -1751,6 +1778,19 @@ router.post(
     let created;
     try {
       created = await prisma.$transaction(async (tx) => {
+        if (typeof (tx as { batch?: { findUnique?: unknown } }).batch?.findUnique === 'function') {
+          const liveBatch = await tx.batch.findUnique({
+            where: { id: body.batchId },
+            select: { deletedAt: true },
+          });
+          if (!liveBatch || liveBatch.deletedAt) {
+            throw new AppError(
+              409,
+              'Cannot admit student into a deleted batch. Restore the batch first.'
+            );
+          }
+        }
+
         const studentCode = await nextStudentCode(tx, {
           branchId,
           year: Number.isFinite(admissionYear) ? admissionYear : new Date().getFullYear(),
@@ -2236,6 +2276,32 @@ router.put(
       }
     } else if (body.fullName !== undefined) {
       resolvedFullName = resolveStudentFullName({ fullName: body.fullName }) ?? undefined;
+    }
+
+    if (body.batchId !== undefined && body.batchId !== existing.batchId) {
+      const targetBatch = await (typeof prisma.batch.findUnique === 'function'
+        ? prisma.batch.findUnique({
+            where: { id: body.batchId },
+            select: { id: true, branchId: true, deletedAt: true },
+          })
+        : prisma.batch.findUniqueOrThrow({
+            where: { id: body.batchId },
+            select: { id: true, branchId: true, deletedAt: true },
+          }));
+      if (!targetBatch) {
+        res.status(404).json({ error: 'Selected batch not found' });
+        return;
+      }
+      if (targetBatch.deletedAt) {
+        res.status(409).json({
+          error: 'Cannot transfer student into a deleted batch. Restore the batch first.',
+        });
+        return;
+      }
+      if (targetBatch.branchId !== existing.branchId) {
+        res.status(400).json({ error: 'Selected batch belongs to a different branch.' });
+        return;
+      }
     }
 
     let normalizedRoll: string | null | undefined = undefined;

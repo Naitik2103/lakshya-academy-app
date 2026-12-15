@@ -68,7 +68,7 @@ router.get('/courses', authenticate, async (req, res) => {
     where: branchId ? { OR: [{ branchId }, { branchId: null }] } : {},
     include: {
       branch: { select: { id: true, name: true } },
-      _count: { select: { students: true, batches: true, classes: true } },
+      _count: { select: { students: true, batches: { where: { deletedAt: null } }, classes: true } },
     },
     orderBy: { createdAt: 'desc' },
   });
@@ -238,7 +238,7 @@ router.get('/classes', authenticate, async (req, res) => {
     include: {
       course: { select: { id: true, name: true } },
       branch: { select: { id: true, name: true } },
-      _count: { select: { batches: true, students: true } },
+      _count: { select: { batches: { where: { deletedAt: null } }, students: true } },
     },
     orderBy: { name: 'asc' },
   });
@@ -284,7 +284,7 @@ router.post(
       include: {
         course: { select: { id: true, name: true } },
         branch: { select: { id: true, name: true } },
-        _count: { select: { batches: true, students: true } },
+        _count: { select: { batches: { where: { deletedAt: null } }, students: true } },
       },
     });
 
@@ -361,7 +361,7 @@ router.put(
       include: {
         course: { select: { id: true, name: true } },
         branch: { select: { id: true, name: true } },
-        _count: { select: { batches: true, students: true } },
+        _count: { select: { batches: { where: { deletedAt: null } }, students: true } },
       },
     });
 
@@ -407,7 +407,7 @@ router.patch(
       include: {
         course: { select: { id: true, name: true } },
         branch: { select: { id: true, name: true } },
-        _count: { select: { batches: true, students: true } },
+        _count: { select: { batches: { where: { deletedAt: null } }, students: true } },
       },
     });
 
@@ -431,7 +431,9 @@ router.get('/batches', authenticate, async (req, res) => {
   const branchId = resolveBranchFilter(req.user!, req.query.branchId as string | undefined);
   const includeArchived = req.query.includeArchived === 'true';
 
-  const where: Record<string, unknown> = {};
+  const where: Record<string, unknown> = {
+    deletedAt: null,
+  };
   if (branchId) where.branchId = branchId;
   if (!includeArchived) where.isArchived = false;
 
@@ -581,7 +583,7 @@ async function fetchBatchRegisterForUser(
     },
   });
 
-  if (!batch) {
+  if (!batch || batch.deletedAt) {
     return { status: 404 as const, error: 'Batch not found' };
   }
 
@@ -752,7 +754,7 @@ router.get(
       },
     });
 
-    if (!batch) {
+    if (!batch || batch.deletedAt) {
       res.status(404).json({ error: 'Batch not found' });
       return;
     }
@@ -1226,7 +1228,7 @@ router.put(
     const id = String(req.params.id);
     const body = req.body as Partial<z.infer<typeof batchSchema>>;
     const existing = await prisma.batch.findUnique({ where: { id } });
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       res.status(404).json({ error: 'Batch not found' });
       return;
     }
@@ -1295,7 +1297,7 @@ router.patch(
   async (req, res) => {
     const id = String(req.params.id);
     const existing = await prisma.batch.findUnique({ where: { id } });
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       res.status(404).json({ error: 'Batch not found' });
       return;
     }
@@ -1336,7 +1338,7 @@ router.patch(
   async (req, res) => {
     const id = String(req.params.id);
     const existing = await prisma.batch.findUnique({ where: { id } });
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       res.status(404).json({ error: 'Batch not found' });
       return;
     }
@@ -1371,6 +1373,16 @@ router.patch(
   }
 );
 
+function canManageTargetBatch(
+  user: { roleType: RoleType; branchId: string | null },
+  batch: { branchId: string }
+): boolean {
+  if (user.roleType === RoleType.SUPER_ADMIN) {
+    return true;
+  }
+  return Boolean(user.branchId) && batch.branchId === user.branchId;
+}
+
 router.delete(
   '/batches/:id',
   authenticate,
@@ -1378,133 +1390,203 @@ router.delete(
   async (req, res) => {
     const id = String(req.params.id);
 
-    try {
-      const outcome = await prisma.$transaction(async (tx) => {
-        const batch = await tx.batch.findUnique({
+    const outcome = await prisma.$transaction(async (tx) => {
+      const batch = await tx.batch.findUnique({
+        where: { id },
+        include: {
+          _count: { select: { students: true } },
+        },
+      });
+      if (!batch) {
+        return {
+          status: 404 as const,
+          body: { error: 'Batch not found', code: 'BATCH_NOT_FOUND' },
+        };
+      }
+
+      if (!canManageTargetBatch(req.user!, batch)) {
+        return {
+          status: 403 as const,
+          body: { error: 'Cannot delete batch outside your branch', code: 'FORBIDDEN' },
+        };
+      }
+
+      if (batch.deletedAt) {
+        return {
+          status: 409 as const,
+          body: { error: 'Batch is already deleted', code: 'BATCH_ALREADY_DELETED' },
+        };
+      }
+
+      const deletedAt = new Date();
+      if (typeof (tx.batch as { updateMany?: unknown }).updateMany === 'function') {
+        const updated = await tx.batch.updateMany({
+          where: { id, deletedAt: null },
+          data: { deletedAt },
+        });
+        if (updated.count === 0) {
+          return {
+            status: 409 as const,
+            body: {
+              error: 'Batch was already deleted by another request.',
+              code: 'BATCH_ALREADY_DELETED',
+            },
+          };
+        }
+      } else {
+        await tx.batch.update({
           where: { id },
-          include: {
-            _count: { select: { students: true } },
+          data: { deletedAt },
+        });
+      }
+
+      const activeStudentCount =
+        typeof (tx as { student?: { count?: (args: unknown) => Promise<number> } }).student?.count === 'function'
+          ? await (tx as unknown as { student: { count: (args: unknown) => Promise<number> } }).student.count({
+              where: { batchId: id, status: { not: StudentStatus.LEFT } },
+            })
+          : batch._count?.students ?? 0;
+
+      const preservedStudentCount =
+        activeStudentCount > 0 ? activeStudentCount : batch._count?.students ?? 0;
+
+      await recordAuditLog(
+        {
+          userId: req.user!.id,
+          userName: req.user!.fullName,
+          userRole: req.user!.roleType,
+          branchId: batch.branchId,
+          action: 'BATCH_DELETED',
+          entityType: 'Batch',
+          entityId: batch.id,
+          description: `Soft-deleted batch ${batch.name} (${batch.code}) with ${preservedStudentCount} enrolled student(s); student records and financial history preserved`,
+          metadata: {
+            batchId: batch.id,
+            batchCode: batch.code,
+            batchName: batch.name,
+            enrolledStudentCount: preservedStudentCount,
+            deletedAt: deletedAt.toISOString(),
+            undoWindowSeconds: 60,
           },
-        });
-        if (!batch) {
-          return { status: 404 as const, body: { error: 'Batch not found' } };
-        }
+          ipAddress: req.ip,
+        },
+        tx
+      );
 
-        if (
-          req.user!.roleType !== RoleType.SUPER_ADMIN &&
-          req.user!.branchId &&
-          batch.branchId !== req.user!.branchId
-        ) {
-          return { status: 403 as const, body: { error: 'Cannot delete batch outside your branch' } };
-        }
+      return {
+        status: 200 as const,
+        body: {
+          deleted: true,
+          id: batch.id,
+          name: batch.name,
+          code: batch.code,
+          deletedAt: deletedAt.toISOString(),
+          undoWindowSeconds: 60,
+          preservedStudentCount,
+        },
+      };
+    });
 
-        const txStudentCount =
-          typeof (tx as { student?: { count?: (args: unknown) => Promise<number> } }).student?.count === 'function'
-            ? await (tx as unknown as { student: { count: (args: unknown) => Promise<number> } }).student.count({
-                where: { batchId: id },
-              })
-            : 0;
-        const studentCount = Math.max(batch._count?.students ?? 0, txStudentCount);
+    res.status(outcome.status).json(outcome.body);
+  }
+);
 
-        const [feeAssignmentCount, paymentCount, receiptCount, teacherCount] = await Promise.all([
-          tx.studentFeeAssignment.count({
-            where: { student: { batchId: id } },
-          }),
-          tx.feePayment.count({
-            where: { student: { batchId: id } },
-          }),
-          typeof (tx as { receipt?: { count?: (args: unknown) => Promise<number> } }).receipt?.count === 'function'
-            ? (tx as unknown as { receipt: { count: (args: unknown) => Promise<number> } }).receipt.count({
-                where: { student: { batchId: id } },
-              })
-            : Promise.resolve(0),
-          typeof (tx as { teacherBatch?: { count?: (args: unknown) => Promise<number> } }).teacherBatch?.count === 'function'
-            ? (tx as unknown as { teacherBatch: { count: (args: unknown) => Promise<number> } }).teacherBatch.count({
-                where: { batchId: id },
-              })
-            : Promise.resolve(0),
-        ]);
+router.post(
+  '/batches/:id/restore',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
+  async (req, res) => {
+    const id = String(req.params.id);
 
-        if (studentCount > 0) {
-          return {
-            status: 409 as const,
-            body: {
-              error: `Cannot delete "${batch.name}" because ${studentCount} student(s) are assigned to it. Deactivate or archive the batch instead to preserve student records.`,
-              code: 'BATCH_HAS_STUDENTS',
-              canArchive: true,
-              counts: {
-                students: studentCount,
-                feeAssignments: feeAssignmentCount,
-                payments: paymentCount,
-                receipts: receiptCount,
-              },
-            },
-          };
-        }
-
-        if (feeAssignmentCount > 0 || paymentCount > 0 || receiptCount > 0) {
-          return {
-            status: 409 as const,
-            body: {
-              error: `Cannot delete "${batch.name}" because it has linked fee assignments, payments, or receipt records. Deactivate or archive the batch instead to preserve financial history.`,
-              code: 'BATCH_HAS_FINANCIAL_RECORDS',
-              canArchive: true,
-              counts: {
-                students: studentCount,
-                feeAssignments: feeAssignmentCount,
-                payments: paymentCount,
-                receipts: receiptCount,
-              },
-            },
-          };
-        }
-
-        if (teacherCount > 0) {
-          return {
-            status: 409 as const,
-            body: {
-              error: `Cannot delete "${batch.name}" because ${teacherCount} faculty assignment(s) are linked to it. Remove faculty assignments or archive the batch instead.`,
-              code: 'BATCH_HAS_TEACHERS',
-              canArchive: true,
-            },
-          };
-        }
-
-        await tx.batch.delete({ where: { id } });
-        return { status: 200 as const, batch };
-      });
-
-      if (outcome.status !== 200) {
-        res.status(outcome.status).json(outcome.body);
-        return;
+    const outcome = await prisma.$transaction(async (tx) => {
+      const batch = await tx.batch.findUnique({ where: { id } });
+      if (!batch) {
+        return {
+          status: 404 as const,
+          body: { error: 'Batch not found', code: 'BATCH_NOT_FOUND' },
+        };
       }
 
-      const { batch } = outcome;
-      await recordAuditLog({
-        userId: req.user!.id,
-        userName: req.user!.fullName,
-        userRole: req.user!.roleType,
-        branchId: batch.branchId,
-        action: 'BATCH_DELETED',
-        entityType: 'Batch',
-        entityId: batch.id,
-        description: `Deleted empty batch ${batch.name} (${batch.code})`,
-        ipAddress: req.ip,
-      });
-
-      res.json({ deleted: true, id: batch.id, name: batch.name });
-    } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') {
-        res.status(409).json({
-          error:
-            'Cannot delete this batch because dependent historical records exist. Deactivate or archive the batch instead.',
-          code: 'BATCH_HAS_DEPENDENCIES',
-          canArchive: true,
-        });
-        return;
+      if (!canManageTargetBatch(req.user!, batch)) {
+        return {
+          status: 403 as const,
+          body: { error: 'Cannot restore batch outside your branch', code: 'FORBIDDEN' },
+        };
       }
-      throw err;
-    }
+
+      if (!batch.deletedAt) {
+        return {
+          status: 409 as const,
+          body: {
+            error: 'Batch is already active or has already been restored.',
+            code: 'BATCH_NOT_DELETED',
+          },
+        };
+      }
+
+      if (typeof (tx.batch as { updateMany?: unknown }).updateMany === 'function') {
+        const updated = await tx.batch.updateMany({
+          where: { id, deletedAt: batch.deletedAt },
+          data: { deletedAt: null },
+        });
+        if (updated.count === 0) {
+          return {
+            status: 409 as const,
+            body: {
+              error: 'Batch restoration conflicted with another request. Please refresh.',
+              code: 'BATCH_RESTORE_CONFLICT',
+            },
+          };
+        }
+      } else {
+        await tx.batch.update({
+          where: { id },
+          data: { deletedAt: null },
+        });
+      }
+
+      const restoredAt = new Date();
+      const restoredBatch = await tx.batch.findUnique({ where: { id } });
+
+      await recordAuditLog(
+        {
+          userId: req.user!.id,
+          userName: req.user!.fullName,
+          userRole: req.user!.roleType,
+          branchId: batch.branchId,
+          action: 'BATCH_DELETE_UNDONE',
+          entityType: 'Batch',
+          entityId: batch.id,
+          description: `Restored batch ${batch.name} (${batch.code}) from soft delete via undo`,
+          metadata: {
+            batchId: batch.id,
+            batchCode: batch.code,
+            batchName: batch.name,
+            previousDeletedAt:
+              batch.deletedAt instanceof Date
+                ? batch.deletedAt.toISOString()
+                : String(batch.deletedAt),
+            restoredAt: restoredAt.toISOString(),
+          },
+          ipAddress: req.ip,
+        },
+        tx
+      );
+
+      return {
+        status: 200 as const,
+        body: {
+          restored: true,
+          id: batch.id,
+          name: batch.name,
+          code: batch.code,
+          restoredAt: restoredAt.toISOString(),
+          batch: restoredBatch,
+        },
+      };
+    });
+
+    res.status(outcome.status).json(outcome.body);
   }
 );
 

@@ -330,6 +330,7 @@ router.get(
         user: { select: { id: true, fullName: true, email: true, mobile: true, isActive: true, staffPermissions: true } },
         branch: { select: { id: true, name: true, code: true } },
         batches: {
+          where: { batch: { deletedAt: null } },
           include: {
             batch: {
               select: {
@@ -351,6 +352,27 @@ router.get(
   }
 );
 
+async function validateTeacherBatchAssignments(
+  batchAssignments: Array<{ batchId: string }> | undefined,
+  branchId: string
+): Promise<string | null> {
+  if (!batchAssignments?.length || typeof prisma.batch?.findMany !== 'function') {
+    return null;
+  }
+  const batchIds = Array.from(new Set(batchAssignments.map((b) => b.batchId)));
+  const found = await prisma.batch.findMany({
+    where: { id: { in: batchIds }, deletedAt: null },
+    select: { id: true, branchId: true },
+  });
+  if (found.length !== batchIds.length) {
+    return 'One or more selected batches are deleted or unavailable.';
+  }
+  if (found.some((b) => b.branchId !== branchId)) {
+    return 'Cannot assign batches from a different branch.';
+  }
+  return null;
+}
+
 router.post(
   '/',
   authenticate,
@@ -359,6 +381,12 @@ router.post(
   async (req, res) => {
     const body = req.body as z.infer<typeof teacherSchema>;
     const branchId = req.user!.roleType === RoleType.BRANCH_ADMIN ? req.user!.branchId! : body.branchId;
+
+    const batchErr = await validateTeacherBatchAssignments(body.batchAssignments, branchId);
+    if (batchErr) {
+      res.status(409).json({ error: batchErr });
+      return;
+    }
 
     const existing = await prisma.user.findFirst({
       where: { OR: [{ email: body.email }, { mobile: body.mobile }] },
@@ -444,6 +472,14 @@ router.put(
 
     if (req.user!.roleType === RoleType.BRANCH_ADMIN && existing.branchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Cannot edit teacher outside your branch' });
+      return;
+    }
+
+    const nextBranchId =
+      req.user!.roleType === RoleType.SUPER_ADMIN && body.branchId ? body.branchId : existing.branchId;
+    const batchErr = await validateTeacherBatchAssignments(body.batchAssignments, nextBranchId);
+    if (batchErr) {
+      res.status(409).json({ error: batchErr });
       return;
     }
 

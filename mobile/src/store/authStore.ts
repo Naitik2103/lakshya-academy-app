@@ -2,6 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 import { apiRequest, registerApiAuthHooks } from '@/api/client';
+import { useBatchUndoStore } from '@/store/batchUndoStore';
 import type { AuthUser, StaffPermissions } from '@/types/api';
 
 const TOKEN_STORAGE_KEY = 'lakshya_academy_jwt';
@@ -85,6 +86,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (currentToken) {
       await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     }
+    useBatchUndoStore.getState().clearToast();
     await deleteStoredToken().catch(() => undefined);
     set({ token: null, user: null, isHydrated: true });
   },

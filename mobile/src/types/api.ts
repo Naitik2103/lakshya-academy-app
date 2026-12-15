@@ -118,6 +118,7 @@ export interface BatchItem {
   isActive: boolean;
   isArchived: boolean;
   archivedAt: string | null;
+  deletedAt?: string | null;
   course?: { id: string; name: string } | null;
   academicClass?: { id: string; name: string } | null;
   branch: { id: string; name: string; code: string };
@@ -640,4 +641,23 @@ export interface ParentDashboardResponse {
     pendingFees: number;
   }[];
   activeChild: StudentPortalData | null;
+}
+
+export interface DeleteBatchResponse {
+  deleted: boolean;
+  id: string;
+  name: string;
+  code: string;
+  deletedAt: string;
+  undoWindowSeconds: number;
+  preservedStudentCount: number;
+}
+
+export interface RestoreBatchResponse {
+  restored: boolean;
+  id: string;
+  name: string;
+  code: string;
+  restoredAt: string;
+  batch?: BatchItem | null;
 }

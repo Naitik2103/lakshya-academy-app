@@ -78,6 +78,7 @@ export interface LockedBatchContext {
   academicYearId: string | null;
   isActive: boolean;
   isArchived: boolean;
+  deletedAt?: Date | null;
   defaultFee: unknown;
   branch: { id: string; code: string; name: string };
   course?: { id: string; code: string; name: string; defaultFee: unknown } | null;
@@ -1175,6 +1176,9 @@ export async function commitBatchStudentImport(params: {
 }) {
   const { prisma, batch, rows, importIdempotencyKey, actor } = params;
 
+  if (batch.deletedAt) {
+    throw new SpreadsheetValidationError('Cannot import into a deleted batch.', 409);
+  }
   if (!batch.isActive || batch.isArchived) {
     throw new SpreadsheetValidationError('Cannot import into an archived or inactive batch.', 400);
   }
@@ -1307,6 +1311,19 @@ export async function commitBatchStudentImport(params: {
   try {
     result = await prisma.$transaction(
       async (tx) => {
+        if (typeof (tx as { batch?: { findUnique?: unknown } }).batch?.findUnique === 'function') {
+          const liveBatch = await tx.batch.findUnique({
+            where: { id: batch.id },
+            select: { deletedAt: true, isActive: true, isArchived: true },
+          });
+          if (!liveBatch || liveBatch.deletedAt) {
+            throw new SpreadsheetValidationError('Cannot import into a deleted batch.', 409);
+          }
+          if (!liveBatch.isActive || liveBatch.isArchived) {
+            throw new SpreadsheetValidationError('Cannot import into an archived or inactive batch.', 400);
+          }
+        }
+
         const currentBatchStudents = await tx.student.findMany({
           where: {
             branchId: batch.branchId,

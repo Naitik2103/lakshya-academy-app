@@ -56,6 +56,7 @@ interface MemBatch {
   isActive: boolean;
   isArchived: boolean;
   archivedAt: Date | null;
+  deletedAt: Date | null;
   createdAt: Date;
 }
 
@@ -220,11 +221,12 @@ vi.mock('../config/prisma.js', () => {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mem.years.get(where.id) ?? null),
     },
     batch: {
-      findMany: vi.fn(async ({ where }: { where?: { branchId?: string; isArchived?: boolean; isActive?: boolean } } = {}) => {
+      findMany: vi.fn(async ({ where }: { where?: { branchId?: string; isArchived?: boolean; isActive?: boolean; deletedAt?: Date | null } } = {}) => {
         const all = Array.from(mem.batches.values()).filter((b) => {
           if (where?.branchId && b.branchId !== where.branchId) return false;
           if (where?.isArchived !== undefined && b.isArchived !== where.isArchived) return false;
           if (where?.isActive !== undefined && b.isActive !== where.isActive) return false;
+          if (where?.deletedAt === null && b.deletedAt !== null) return false;
           return true;
         });
         return all.map((b) => {
@@ -289,12 +291,13 @@ vi.mock('../config/prisma.js', () => {
         }
         return null;
       }),
-      create: vi.fn(async ({ data }: { data: Omit<MemBatch, 'id' | 'isArchived' | 'archivedAt' | 'createdAt'> }) => {
+      create: vi.fn(async ({ data }: { data: Omit<MemBatch, 'id' | 'isArchived' | 'archivedAt' | 'deletedAt' | 'createdAt'> }) => {
         const created: MemBatch = {
           ...data,
           id: nextId('bat'),
           isArchived: false,
           archivedAt: null,
+          deletedAt: null,
           createdAt: new Date(),
         };
         mem.batches.set(created.id, created);
@@ -305,6 +308,23 @@ vi.mock('../config/prisma.js', () => {
         const next = { ...curr, ...data };
         mem.batches.set(where.id, next);
         return next;
+      }),
+      updateMany: vi.fn(async ({ where, data }: { where: { id?: string; deletedAt?: Date | null }; data: Partial<MemBatch> }) => {
+        let count = 0;
+        for (const [id, curr] of mem.batches.entries()) {
+          if (where.id && curr.id !== where.id) continue;
+          if (where.deletedAt !== undefined) {
+            if (where.deletedAt === null && curr.deletedAt !== null) continue;
+            if (where.deletedAt !== null) {
+              const targetMs = where.deletedAt instanceof Date ? where.deletedAt.getTime() : null;
+              const currMs = curr.deletedAt instanceof Date ? curr.deletedAt.getTime() : null;
+              if (targetMs !== currMs) continue;
+            }
+          }
+          mem.batches.set(id, { ...curr, ...data });
+          count += 1;
+        }
+        return { count };
       }),
       delete: vi.fn(async ({ where }: { where: { id: string } }) => {
         mem.batches.delete(where.id);
@@ -628,12 +648,19 @@ describe('Academic Setup Master Data CRUD & Validation (Mocked Prisma)', () => {
     expect(batToggle.status).toBe(200);
     expect(batToggle.body.isActive).toBe(false);
 
-    // Simulate linked student and confirm delete is blocked (409)
+    // Simulate linked student: batch still soft-deletes safely and can be restored cleanly
     mem.batchStudentCounts.set(batchId, 1);
     const delInUse = await request(app)
       .delete(`/api/academics/batches/${batchId}`)
       .set('Authorization', `Bearer ${superToken}`);
-    expect(delInUse.status).toBe(409);
+    expect(delInUse.status).toBe(200);
+    expect(delInUse.body.deleted).toBe(true);
+    expect(delInUse.body.preservedStudentCount).toBe(1);
+    const restoreAfterDel = await request(app)
+      .post(`/api/academics/batches/${batchId}/restore`)
+      .set('Authorization', `Bearer ${superToken}`);
+    expect(restoreAfterDel.status).toBe(200);
+    expect(restoreAfterDel.body.restored).toBe(true);
 
     // Toggle course status
     const c1Toggle = await request(app)
@@ -759,7 +786,7 @@ describe('Academic Setup Master Data CRUD & Validation (Mocked Prisma)', () => {
     expect(editRes.body.code).toBe('NR-01');
   });
 
-  it('safely deletes only empty batches and blocks deletion when students, fees, payments, receipts, or unauthorized callers exist', async () => {
+  it('soft-deletes empty and populated batches, preserves records, supports undo restore, and enforces RBAC', async () => {
     const branchRes = await request(app)
       .post('/api/branches')
       .set('Authorization', `Bearer ${superToken}`)
@@ -807,77 +834,88 @@ describe('Academic Setup Master Data CRUD & Validation (Mocked Prisma)', () => {
     };
 
     const emptyBatch = await makeBatch('Empty Demo Batch');
-    const otherBranchBatch = await makeBatch('Other Branch Empty Batch', otherBranchId);
+    const otherBranchBatch = await makeBatch('Other Branch Batch', otherBranchId);
     const studentBatch = await makeBatch('Enrolled Student Batch');
-    const feeBatch = await makeBatch('Fee Ledger Batch');
-    const paymentBatch = await makeBatch('Payment Batch');
-    const receiptBatch = await makeBatch('Receipt Batch');
 
-    // Unauthorized role (Student) blocked
+    // Unauthorized role (Student) blocked on delete and restore
     const unauthRes = await request(app)
       .delete(`/api/academics/batches/${emptyBatch.id}`)
       .set('Authorization', `Bearer ${studentToken}`);
     expect(unauthRes.status).toBe(403);
-    expect(mem.batches.has(emptyBatch.id)).toBe(true);
+    expect(mem.batches.get(emptyBatch.id)?.deletedAt).toBeNull();
 
-    // Branch Admin from branch br_1 trying to delete a batch in br_2 is blocked
+    // Cross-branch admin blocked on delete and restore
     const crossBranchRes = await request(app)
       .delete(`/api/academics/batches/${otherBranchBatch.id}`)
       .set('Authorization', `Bearer ${branchAdminToken}`);
     expect(crossBranchRes.status).toBe(403);
-    expect(mem.batches.has(otherBranchBatch.id)).toBe(true);
+    expect(mem.batches.get(otherBranchBatch.id)?.deletedAt).toBeNull();
 
-    // Case A: Empty batch deletes cleanly without removing sibling batches
+    // Case A: Empty batch soft-deletes cleanly and disappears from active list
     const deleteEmptyRes = await request(app)
       .delete(`/api/academics/batches/${emptyBatch.id}`)
       .set('Authorization', `Bearer ${superToken}`);
     expect(deleteEmptyRes.status).toBe(200);
-    expect(deleteEmptyRes.body).toEqual({
+    expect(deleteEmptyRes.body).toMatchObject({
       deleted: true,
       id: emptyBatch.id,
       name: 'Empty Demo Batch',
+      undoWindowSeconds: 60,
+      preservedStudentCount: 0,
     });
-    expect(mem.batches.has(emptyBatch.id)).toBe(false);
-    expect(mem.batches.has(studentBatch.id)).toBe(true);
+    expect(mem.batches.get(emptyBatch.id)?.deletedAt).toBeInstanceOf(Date);
+    expect(mem.batches.get(studentBatch.id)?.deletedAt).toBeNull();
 
-    // Case B: Batch with students is blocked with clear student message
+    // Duplicate delete fails safely with 409
+    const duplicateDeleteRes = await request(app)
+      .delete(`/api/academics/batches/${emptyBatch.id}`)
+      .set('Authorization', `Bearer ${superToken}`);
+    expect(duplicateDeleteRes.status).toBe(409);
+
+    // Case B: Batch with students & financials can be soft-deleted safely without deleting linked data
     mem.batchStudentCounts.set(studentBatch.id, 3);
+    mem.batchFeeAssignmentCounts.set(studentBatch.id, 3);
+    mem.batchVerifiedPaymentCounts.set(studentBatch.id, 2);
+    mem.batchReceiptCounts.set(studentBatch.id, 2);
+
     const deleteStudentRes = await request(app)
       .delete(`/api/academics/batches/${studentBatch.id}`)
       .set('Authorization', `Bearer ${superToken}`);
-    expect(deleteStudentRes.status).toBe(409);
-    expect(deleteStudentRes.body.code).toBe('BATCH_HAS_STUDENTS');
-    expect(deleteStudentRes.body.error).toContain('3 student(s)');
-    expect(deleteStudentRes.body.error).toContain('archive');
-    expect(mem.batches.has(studentBatch.id)).toBe(true);
+    expect(deleteStudentRes.status).toBe(200);
+    expect(deleteStudentRes.body).toMatchObject({
+      deleted: true,
+      id: studentBatch.id,
+      name: 'Enrolled Student Batch',
+      preservedStudentCount: 3,
+    });
+    expect(mem.batches.get(studentBatch.id)?.deletedAt).toBeInstanceOf(Date);
 
-    // Case C1: Batch with fee assignments is blocked
-    mem.batchFeeAssignmentCounts.set(feeBatch.id, 2);
-    const deleteFeeRes = await request(app)
-      .delete(`/api/academics/batches/${feeBatch.id}`)
+    // Active batch list hides both soft-deleted batches
+    const activeListRes = await request(app)
+      .get('/api/academics/batches?includeArchived=true')
       .set('Authorization', `Bearer ${superToken}`);
-    expect(deleteFeeRes.status).toBe(409);
-    expect(deleteFeeRes.body.code).toBe('BATCH_HAS_FINANCIAL_RECORDS');
-    expect(deleteFeeRes.body.error).toContain('fee assignments, payments, or receipt records');
-    expect(mem.batches.has(feeBatch.id)).toBe(true);
+    expect(activeListRes.status).toBe(200);
+    const activeIds = (activeListRes.body as Array<{ id: string }>).map((b) => b.id);
+    expect(activeIds).not.toContain(emptyBatch.id);
+    expect(activeIds).not.toContain(studentBatch.id);
 
-    // Case C2: Batch with payments is blocked
-    mem.batchVerifiedPaymentCounts.set(paymentBatch.id, 1);
-    const deletePaymentRes = await request(app)
-      .delete(`/api/academics/batches/${paymentBatch.id}`)
+    // Undo restore brings the populated batch back cleanly
+    const restoreRes = await request(app)
+      .post(`/api/academics/batches/${studentBatch.id}/restore`)
       .set('Authorization', `Bearer ${superToken}`);
-    expect(deletePaymentRes.status).toBe(409);
-    expect(deletePaymentRes.body.code).toBe('BATCH_HAS_FINANCIAL_RECORDS');
-    expect(mem.batches.has(paymentBatch.id)).toBe(true);
+    expect(restoreRes.status).toBe(200);
+    expect(restoreRes.body).toMatchObject({
+      restored: true,
+      id: studentBatch.id,
+      name: 'Enrolled Student Batch',
+    });
+    expect(mem.batches.get(studentBatch.id)?.deletedAt).toBeNull();
 
-    // Case C3: Batch with receipts is blocked
-    mem.batchReceiptCounts.set(receiptBatch.id, 1);
-    const deleteReceiptRes = await request(app)
-      .delete(`/api/academics/batches/${receiptBatch.id}`)
+    // Duplicate restore is rejected cleanly
+    const dupRestoreRes = await request(app)
+      .post(`/api/academics/batches/${studentBatch.id}/restore`)
       .set('Authorization', `Bearer ${superToken}`);
-    expect(deleteReceiptRes.status).toBe(409);
-    expect(deleteReceiptRes.body.code).toBe('BATCH_HAS_FINANCIAL_RECORDS');
-    expect(mem.batches.has(receiptBatch.id)).toBe(true);
+    expect(dupRestoreRes.status).toBe(409);
   });
 
   it('returns Batch Summary student counts, register details, Excel/PDF exports, and enforces RBAC', async () => {

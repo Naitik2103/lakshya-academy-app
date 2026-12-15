@@ -19,14 +19,17 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
+import { useBatchUndoStore } from '@/store/batchUndoStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { BatchItem } from '@/types/api';
+import type { BatchItem, DeleteBatchResponse } from '@/types/api';
+import { buildDeleteBatchConfirmMessage, invalidateBatchLifecycleQueries } from '@/utils/batchActions';
 import { formatINR } from '@/utils/format';
 
 export default function BatchesScreen() {
   const queryClient = useQueryClient();
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isAdmin = useAuthStore((s) => s.isAdmin);
+  const showBatchDeleted = useBatchUndoStore((s) => s.showBatchDeleted);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [search, setSearch] = useState('');
   const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
@@ -39,23 +42,9 @@ export default function BatchesScreen() {
       }),
   });
 
-  const archiveMutation = useMutation({
-    mutationFn: (batchId: string) =>
-      apiRequest(`/api/academics/batches/${batchId}/archive`, { method: 'PATCH' }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['batches'] });
-      void queryClient.invalidateQueries({ queryKey: ['branches'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      Alert.alert('Batch Archived', 'Historical student and financial records remain preserved.');
-    },
-    onError: (err) => {
-      Alert.alert('Archive Failed', err instanceof ApiError ? err.message : 'Unable to archive batch');
-    },
-  });
-
   const deleteMutation = useMutation({
     mutationFn: (batch: BatchItem) =>
-      apiRequest<{ deleted: boolean }>(`/api/academics/batches/${batch.id}`, {
+      apiRequest<DeleteBatchResponse>(`/api/academics/batches/${batch.id}`, {
         method: 'DELETE',
       }),
     onMutate: (batch) => {
@@ -64,37 +53,29 @@ export default function BatchesScreen() {
     onSettled: () => {
       setDeletingBatchId(null);
     },
-    onSuccess: (_res, batch) => {
-      void queryClient.invalidateQueries({ queryKey: ['batches'] });
-      void queryClient.invalidateQueries({ queryKey: ['branches'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      Alert.alert('Batch Deleted', `"${batch.name}" has been permanently deleted.`);
+    onSuccess: (res, batch) => {
+      void invalidateBatchLifecycleQueries(queryClient, { skipDetailId: res.id || batch.id });
+      showBatchDeleted({
+        id: res.id || batch.id,
+        name: res.name || batch.name,
+        code: res.code || batch.code,
+        undoWindowSeconds: res.undoWindowSeconds,
+      });
     },
-    onError: (err, batch) => {
+    onError: (err) => {
       const message =
         err instanceof ApiError
           ? err.message
-          : 'Unable to delete batch. Please archive or deactivate it instead.';
-      Alert.alert(
-        'Cannot Delete Batch',
-        message,
-        batch.isArchived
-          ? [{ text: 'OK' }]
-          : [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Archive Batch Instead',
-                onPress: () => archiveMutation.mutate(batch.id),
-              },
-            ]
-      );
+          : 'Unable to delete batch right now. Please try again.';
+      Alert.alert('Delete Failed', message);
     },
   });
 
   const confirmDeleteBatch = (batch: BatchItem) => {
+    const enrolledCount = batch.financials?.studentCount ?? batch._count?.students ?? 0;
     Alert.alert(
       'Delete Batch?',
-      `Are you sure you want to permanently delete "${batch.name}"?\n\nOnly empty batches with no students, fee assignments, payments, or receipts can be deleted.`,
+      buildDeleteBatchConfirmMessage(batch.name, enrolledCount),
       [
         { text: 'Cancel', style: 'cancel' },
         {

@@ -206,10 +206,20 @@ router.post(
   validateBody(assignFeeSchema),
   async (req, res) => {
     const body = req.body as z.infer<typeof assignFeeSchema>;
-    const student = await prisma.student.findUniqueOrThrow({ where: { id: body.studentId } });
+    const student = await prisma.student.findUniqueOrThrow({
+      where: { id: body.studentId },
+      include: { batch: { select: { id: true, name: true, deletedAt: true } } },
+    });
 
     if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && student.branchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Cannot assign fee to student outside your branch' });
+      return;
+    }
+
+    if (student.batch?.deletedAt) {
+      res.status(409).json({
+        error: 'Cannot assign a fee to a student in a deleted batch. Restore the batch first.',
+      });
       return;
     }
 
@@ -285,11 +295,22 @@ router.patch(
     const body = req.body as z.infer<typeof updateAssignmentAdjustmentsSchema>;
     const existing = await prisma.studentFeeAssignment.findUniqueOrThrow({
       where: { id },
-      include: { student: true },
+      include: {
+        student: {
+          include: { batch: { select: { id: true, name: true, deletedAt: true } } },
+        },
+      },
     });
 
     if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && existing.student.branchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    if (existing.student.batch?.deletedAt) {
+      res.status(409).json({
+        error: 'Cannot adjust fees for a student in a deleted batch. Restore the batch first.',
+      });
       return;
     }
 

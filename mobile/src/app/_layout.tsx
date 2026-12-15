@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Platform, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { apiRequest } from '@/api/client';
+import { BatchUndoSnackbar } from '@/components/ui/BatchUndoSnackbar';
 import { LoadingState } from '@/components/ui/StateViews';
 import { useAuthStore } from '@/store/authStore';
 import { colors } from '@/theme/tokens';
@@ -87,7 +88,12 @@ function AuthGate() {
     );
   }
 
-  return <Slot />;
+  return (
+    <View style={{ flex: 1 }}>
+      <Slot />
+      <BatchUndoSnackbar />
+    </View>
+  );
 }
 
 export default function RootLayout() {

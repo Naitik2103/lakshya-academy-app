@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -23,13 +23,16 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
+import { useBatchUndoStore } from '@/store/batchUndoStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type {
   BatchItem,
   BatchStudentItem,
   BatchStudentsPageResponse,
+  DeleteBatchResponse,
   WithdrawStudentResponse,
 } from '@/types/api';
+import { buildDeleteBatchConfirmMessage, invalidateBatchLifecycleQueries } from '@/utils/batchActions';
 import { formatDate, formatINR, formatStudentType } from '@/utils/format';
 import { formatStudentReference } from '@/utils/studentReference';
 
@@ -47,7 +50,9 @@ export default function BatchDetailScreen() {
   const user = useAuthStore((s) => s.user);
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isAdmin = useAuthStore((s) => s.isAdmin);
+  const showBatchDeleted = useBatchUndoStore((s) => s.showBatchDeleted);
 
+  const isBatchDeletedRef = useRef(false);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [menuStudent, setMenuStudent] = useState<BatchStudentItem | null>(null);
@@ -101,7 +106,7 @@ export default function BatchDetailScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (id) {
+      if (id && !isBatchDeletedRef.current) {
         void queryClient.invalidateQueries({ queryKey: ['batch', id] });
         void queryClient.invalidateQueries({ queryKey: ['batch', id, 'students'] });
       }
@@ -125,35 +130,30 @@ export default function BatchDetailScreen() {
 
   const deleteMutation = useMutation({
     mutationFn: () =>
-      apiRequest<{ deleted: boolean }>(`/api/academics/batches/${id}`, {
+      apiRequest<DeleteBatchResponse>(`/api/academics/batches/${id}`, {
         method: 'DELETE',
       }),
-    onSuccess: () => {
-      const deletedName = detailQuery.data?.name || 'Batch';
-      void queryClient.invalidateQueries({ queryKey: ['batches'] });
-      void queryClient.invalidateQueries({ queryKey: ['branches'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      void queryClient.removeQueries({ queryKey: ['batch', id] });
-      Alert.alert('Batch Deleted', `"${deletedName}" has been permanently deleted.`, [
-        { text: 'OK', onPress: () => router.back() },
-      ]);
+    onSuccess: (res) => {
+      isBatchDeletedRef.current = true;
+      void invalidateBatchLifecycleQueries(queryClient, { skipDetailId: res.id || id });
+      showBatchDeleted({
+        id: res.id || id,
+        name: res.name || detailQuery.data?.name || 'Batch',
+        code: res.code || detailQuery.data?.code,
+        undoWindowSeconds: res.undoWindowSeconds,
+      });
+      if (router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace('/(tabs)/batches');
+      }
     },
     onError: (err) => {
       const message =
         err instanceof ApiError
           ? err.message
-          : 'Unable to delete batch. Please deactivate or archive it instead.';
-      const archived = Boolean(detailQuery.data?.isArchived);
-      Alert.alert(
-        'Cannot Delete Batch',
-        message,
-        archived
-          ? [{ text: 'OK' }]
-          : [
-              { text: 'Cancel', style: 'cancel' },
-              { text: 'Archive Batch Instead', onPress: () => archiveMutation.mutate() },
-            ]
-      );
+          : 'Unable to delete batch right now. Please try again.';
+      Alert.alert('Delete Failed', message);
     },
   });
 
@@ -268,9 +268,10 @@ export default function BatchDetailScreen() {
   };
 
   const confirmDelete = () => {
+    const enrolledCount = b.financials?.studentCount ?? totalMatchingStudents ?? 0;
     Alert.alert(
       'Delete Batch?',
-      `Are you sure you want to permanently delete "${b.name}"?\n\nOnly empty batches with no students, fee assignments, payments, or receipts can be deleted.`,
+      buildDeleteBatchConfirmMessage(b.name, enrolledCount),
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => deleteMutation.mutate() },
