@@ -16,7 +16,6 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { z } from 'zod';
 import { API_BASE_URL, ApiError, apiRequest } from '@/api/client';
-import { GoogleSignInSection } from '@/components/auth/GoogleSignInButton';
 import { Button } from '@/components/ui/Button';
 import { FormField } from '@/components/ui/FormField';
 import { LakshyaLogo } from '@/components/ui/LakshyaLogo';
@@ -237,14 +236,6 @@ export default function LoginScreen() {
               loading={isSubmitting || submitting}
               disabled={isSubmitting || submitting}
               style={styles.signInButton}
-            />
-
-            <GoogleSignInSection
-              onSuccess={async (token, user) => {
-                await setSession(token, user);
-                navigateAfterLogin(user);
-              }}
-              onError={(msg) => setServerError(msg || null)}
             />
           </View>
 

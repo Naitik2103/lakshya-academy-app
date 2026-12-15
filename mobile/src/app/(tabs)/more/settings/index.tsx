@@ -95,7 +95,6 @@ function SettingsForm({
     },
   });
 
-  const integrations = data.integrations;
   const gstConfigured = Boolean(normalizedGst || s?.gstNumber?.trim());
 
   return (
@@ -125,11 +124,6 @@ function SettingsForm({
             label="Academy GSTIN"
             status={gstConfigured ? 'CONFIGURED' : 'NOT CONFIGURED'}
             tone={gstConfigured ? 'paid' : 'partial'}
-          />
-          <StatusRow
-            label="Google Sign-In (OAuth)"
-            status={integrations.googleSignInConfigured ? 'CONFIGURED' : 'NOT CONFIGURED'}
-            tone={integrations.googleSignInConfigured ? 'paid' : 'neutral'}
           />
           <StatusRow
             label="Default Currency"

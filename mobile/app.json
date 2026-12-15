@@ -45,7 +45,6 @@
           "photosPermission": "Allow Lakshya Academy to access your photos to update your profile picture."
         }
       ],
-      "@react-native-google-signin/google-signin",
       "./plugins/withMsg91Proguard.js"
     ],
     "experiments": {
@@ -58,9 +57,9 @@
         }
       },
       "eas": {
-        "projectId": "708c096a-97e8-4294-946a-1458819e469f"
+        "projectId": "9f5d0cbe-9e38-47b4-8e67-e65c736da16b"
       }
     },
-    "owner": "naitik2103"
+    "owner": "naitik2106"
   }
 }
