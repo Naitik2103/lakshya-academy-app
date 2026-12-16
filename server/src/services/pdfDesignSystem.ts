@@ -1,17 +1,71 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AcademySettings } from '@prisma/client';
+import type { AcademySettings, Branch } from '@prisma/client';
 import PDFDocument from 'pdfkit';
 import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
 
 export const INDIAN_GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 export const OFFICIAL_RECEIPT_EMAIL = 'lakshyaacademyonline12@gmail.com';
+export const DEFAULT_ACADEMY_ADDRESS = '18-24, Madhuram Complex, Unai';
+
+export interface OfficialAcademyBranding {
+  academyName: string;
+  tagline: string;
+  address: string;
+  phone: string;
+  email: string;
+  gstNumber: string | null;
+  gstDisplay: string;
+  footerNote: string;
+  authorizedSignatory: string;
+}
 
 export function formatGstinDisplay(gstNumber?: string | null): string {
   const normalized = (gstNumber || '').trim().toUpperCase();
   return normalized ? `GSTIN: ${normalized}` : 'GSTIN: Not Configured';
+}
+
+export function formatBranchAddressFallback(
+  branch?: Pick<Branch, 'name' | 'address' | 'city' | 'pincode'> | null
+): string {
+  if (!branch) return '';
+  return [branch.name, branch.address, branch.city, branch.pincode]
+    .map((part) => (part || '').trim())
+    .filter(Boolean)
+    .join(', ');
+}
+
+/**
+ * Resolves the single authoritative academy branding shown on Official Fee Receipts
+ * and institutional PDFs. AcademySettings (configured via More -> Academy Settings)
+ * takes precedence over legacy branch contact details so updates reflect immediately
+ * without altering historical financial records.
+ */
+export function resolveOfficialAcademyBranding(
+  settings: AcademySettings,
+  branch?: Pick<Branch, 'name' | 'address' | 'city' | 'pincode' | 'phone' | 'email'> | null
+): OfficialAcademyBranding {
+  const academyName = (settings.academyName || '').trim() || 'Lakshya Academy';
+  const tagline = (settings.tagline || '').trim() || 'HERE WE CREATE AWAKENED MINDS';
+  const configuredAddress = (settings.address || '').trim();
+  const address =
+    configuredAddress || formatBranchAddressFallback(branch) || DEFAULT_ACADEMY_ADDRESS;
+  const phone = (settings.phone || '').trim() || (branch?.phone || '').trim();
+  const gstNumber = (settings.gstNumber || '').trim().toUpperCase() || null;
+
+  return {
+    academyName,
+    tagline,
+    address,
+    phone,
+    email: OFFICIAL_RECEIPT_EMAIL,
+    gstNumber,
+    gstDisplay: formatGstinDisplay(gstNumber),
+    footerNote: (settings.receiptFooterNote || '').trim(),
+    authorizedSignatory: (settings.authorizedSignatory || '').trim() || 'Controller of Finance',
+  };
 }
 
 export async function getAcademySettingsOrDefault(): Promise<AcademySettings> {
@@ -32,7 +86,7 @@ export async function getAcademySettingsOrDefault(): Promise<AcademySettings> {
     email: '',
     phone: '',
     website: '',
-    address: '',
+    address: DEFAULT_ACADEMY_ADDRESS,
     gstNumber: envGstin,
     defaultCurrency: 'INR',
     receiptPrefix: 'LA',
@@ -314,7 +368,7 @@ export class LakshyaPdfBuilder {
     });
     infoY = doc.y + 1;
 
-    const tagline = 'HERE WE CREATE AWAKENED MINDS';
+    const tagline = (headerOptions.tagline || 'HERE WE CREATE AWAKENED MINDS').trim() || 'HERE WE CREATE AWAKENED MINDS';
     doc.fillColor(PDF_COLORS.saffronDark).font(fonts.bold).fontSize(7.8).text(tagline, identityX, infoY, {
       width: identityWidth,
     });

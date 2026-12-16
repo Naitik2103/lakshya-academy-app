@@ -1,3 +1,4 @@
+import type { NextFunction, Request, Response } from 'express';
 import { RoleType } from '@prisma/client';
 import { z } from 'zod';
 import { env } from '../config/env.js';
@@ -10,6 +11,8 @@ import { getAcademySettingsOrDefault, INDIAN_GSTIN_REGEX } from '../services/pdf
 import { createRouter } from '../utils/createRouter.js';
 
 const router = createRouter();
+
+const trimOptionalString = (val: unknown) => (typeof val === 'string' ? val.trim() : val);
 
 const gstNumberSchema = z
   .preprocess(
@@ -32,19 +35,30 @@ const gstNumberSchema = z
   .optional();
 
 const settingsSchema = z.object({
-  academyName: z.string().min(2).optional(),
-  tagline: z.string().optional(),
+  academyName: z.preprocess(trimOptionalString, z.string().min(2, 'Academy name must be at least 2 characters')).optional(),
+  tagline: z.preprocess(trimOptionalString, z.string().max(200)).optional(),
   logoUrl: z.string().nullable().optional(),
-  email: z.union([z.string().email(), z.literal('')]).optional(),
-  phone: z.string().optional(),
-  website: z.string().optional(),
-  address: z.string().optional(),
+  email: z.preprocess(
+    trimOptionalString,
+    z.union([z.string().email('Enter a valid email address'), z.literal('')])
+  ).optional(),
+  phone: z.preprocess(trimOptionalString, z.string().max(30)).optional(),
+  website: z.preprocess(trimOptionalString, z.string().max(200)).optional(),
+  address: z
+    .preprocess(
+      trimOptionalString,
+      z.string().min(1, 'Academy address cannot be empty').max(300, 'Academy address is too long')
+    )
+    .optional(),
   gstNumber: gstNumberSchema,
-  defaultCurrency: z.string().min(3).max(6).optional(),
-  receiptPrefix: z.string().min(1).max(15).optional(),
+  defaultCurrency: z.preprocess(
+    (val) => (typeof val === 'string' ? val.trim().toUpperCase() : val),
+    z.string().min(3).max(6)
+  ).optional(),
+  receiptPrefix: z.preprocess(trimOptionalString, z.string().min(1).max(15)).optional(),
   receiptFormat: z.enum(['ACADEMIC_YEAR_SLASH', 'LEGACY_DASH']).optional(),
-  receiptFooterNote: z.string().optional(),
-  authorizedSignatory: z.string().optional(),
+  receiptFooterNote: z.preprocess(trimOptionalString, z.string().max(300)).optional(),
+  authorizedSignatory: z.preprocess(trimOptionalString, z.string().max(150)).optional(),
   defaultLateFee: z.coerce.number().min(0).optional(),
   reminderDaysBefore: z.coerce.number().int().min(0).max(30).optional(),
   reminderOnDueDate: z.boolean().optional(),
@@ -71,6 +85,7 @@ router.get('/', authenticate, async (_req, res) => {
     }),
   ]);
 
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     settings,
     academicYears,
@@ -84,32 +99,43 @@ router.get('/', authenticate, async (_req, res) => {
   });
 });
 
+async function handleSettingsUpdate(req: Request, res: Response, _next: NextFunction) {
+  const body = req.body as z.infer<typeof settingsSchema>;
+  const updated = await prisma.academySettings.upsert({
+    where: { id: 'default' },
+    update: body,
+    create: { id: 'default', ...body },
+  });
+
+  await recordAuditLog({
+    userId: req.user!.id,
+    userName: req.user!.fullName,
+    userRole: req.user!.roleType,
+    action: 'SETTINGS_UPDATED',
+    entityType: 'AcademySettings',
+    entityId: 'default',
+    description: 'Updated Lakshya Academy system settings & receipt preferences',
+    ipAddress: req.ip,
+  });
+
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(updated);
+}
+
 router.put(
   '/',
   authenticate,
   requireRoles(RoleType.SUPER_ADMIN),
   validateBody(settingsSchema),
-  async (req, res) => {
-    const body = req.body as z.infer<typeof settingsSchema>;
-    const updated = await prisma.academySettings.upsert({
-      where: { id: 'default' },
-      update: body,
-      create: { id: 'default', ...body },
-    });
+  handleSettingsUpdate
+);
 
-    await recordAuditLog({
-      userId: req.user!.id,
-      userName: req.user!.fullName,
-      userRole: req.user!.roleType,
-      action: 'SETTINGS_UPDATED',
-      entityType: 'AcademySettings',
-      entityId: 'default',
-      description: 'Updated Lakshya Academy system settings & receipt preferences',
-      ipAddress: req.ip,
-    });
-
-    res.json(updated);
-  }
+router.patch(
+  '/',
+  authenticate,
+  requireRoles(RoleType.SUPER_ADMIN),
+  validateBody(settingsSchema),
+  handleSettingsUpdate
 );
 
 router.post(

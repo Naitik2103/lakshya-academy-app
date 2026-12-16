@@ -747,6 +747,18 @@ export interface TeacherDashboardResponse {
   }[];
 }
 
+export interface OfficialReceiptBranding {
+  academyName: string;
+  tagline: string;
+  address: string;
+  phone: string;
+  email: string;
+  gstNumber: string | null;
+  gstDisplay: string;
+  footerNote: string;
+  authorizedSignatory: string;
+}
+
 export interface AcademySettingsData {
   settings: {
     id: string;
@@ -769,6 +781,7 @@ export interface AcademySettingsData {
     reminderDaysAfter: number;
     enableSmsReminders: boolean;
     enableWhatsappReminders: boolean;
+    updatedAt?: string;
   } | null;
   academicYears: AcademicYearItem[];
   integrations: {

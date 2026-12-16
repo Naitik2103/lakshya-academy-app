@@ -11,6 +11,7 @@ import {
   formatPdfDate,
   LakshyaPdfBuilder,
   PDF_COLORS,
+  resolveOfficialAcademyBranding,
   type PdfKpiCard,
   type PdfMetaItem,
 } from './pdfDesignSystem.js';
@@ -256,13 +257,13 @@ const REPORT_TITLES: Record<SupportedPdfReportType, { title: string; subtitle: s
 };
 
 function buildBranchHeaderLines(settings: AcademySettings, branch?: Branch | null) {
-  const branchLine = branch
-    ? [branch.name, branch.address, branch.city, branch.pincode].filter(Boolean).join(', ')
-    : settings.address || undefined;
+  const branding = resolveOfficialAcademyBranding(settings, branch);
+  const branchLine = branding.address || undefined;
+  const emailVal = (branch?.email || settings.email || '').trim();
   const contactLine = [
-    branch?.phone || settings.phone ? `Phone: ${branch?.phone || settings.phone}` : null,
-    branch?.email || settings.email ? `Email: ${branch?.email || settings.email}` : null,
-    settings.gstNumber ? `GSTIN: ${settings.gstNumber}` : null,
+    branding.phone ? `Phone: ${branding.phone}` : null,
+    emailVal ? `Email: ${emailVal}` : null,
+    branding.gstNumber ? branding.gstDisplay : null,
   ]
     .filter(Boolean)
     .join('  •  ');

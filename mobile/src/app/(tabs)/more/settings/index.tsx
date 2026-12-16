@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useFocusEffect } from 'expo-router';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -20,11 +21,31 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
-import { colors, spacing, typography } from '@/theme/tokens';
+import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type { AcademySettingsData } from '@/types/api';
 import { downloadAndShareBackendFile } from '@/utils/files';
+import { validateAcademySettingsForm } from '@/utils/receiptBranding';
 
-const INDIAN_GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+function buildSettingsSignature(s: AcademySettingsData['settings']): string {
+  if (!s) return 'null';
+  return [
+    s.id,
+    s.updatedAt ?? '',
+    s.academyName,
+    s.tagline,
+    s.email,
+    s.phone,
+    s.address,
+    s.gstNumber ?? '',
+    s.receiptPrefix,
+    s.receiptFormat,
+    s.authorizedSignatory,
+    s.receiptFooterNote,
+    String(s.reminderDaysBefore),
+    String(s.reminderOnDueDate),
+    String(s.reminderDaysAfter),
+  ].join('|');
+}
 
 function SettingsForm({
   data,
@@ -42,7 +63,6 @@ function SettingsForm({
   const [phone, setPhone] = useState(s?.phone || '');
   const [address, setAddress] = useState(s?.address || '');
   const [gstNumber, setGstNumber] = useState((s?.gstNumber || '').trim().toUpperCase());
-  const [gstError, setGstError] = useState<string | null>(null);
   const [receiptPrefix, setReceiptPrefix] = useState(s?.receiptPrefix || 'LA');
   const [receiptFormat, setReceiptFormat] = useState<'ACADEMIC_YEAR_SLASH' | 'LEGACY_DASH'>(
     s?.receiptFormat || 'ACADEMIC_YEAR_SLASH'
@@ -52,50 +72,119 @@ function SettingsForm({
   const [reminderDaysBefore, setReminderDaysBefore] = useState(String(s?.reminderDaysBefore ?? 5));
   const [reminderOnDueDate, setReminderOnDueDate] = useState(s?.reminderOnDueDate ?? true);
   const [reminderDaysAfter, setReminderDaysAfter] = useState(String(s?.reminderDaysAfter ?? 3));
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string | undefined>>({});
+  const [saveFeedback, setSaveFeedback] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [backingUp, setBackingUp] = useState(false);
 
-  const normalizedGst = gstNumber.trim().toUpperCase();
+  const serverSignature = buildSettingsSignature(s);
+  const lastSyncedSignatureRef = useRef(serverSignature);
 
-  const handleSave = () => {
-    if (normalizedGst && !INDIAN_GSTIN_REGEX.test(normalizedGst)) {
-      setGstError('Enter a valid 15-character Indian GSTIN or leave blank.');
-      return;
-    }
-    setGstError(null);
-    saveMutation.mutate();
-  };
+  const syncFromSettings = useCallback((next: AcademySettingsData['settings']) => {
+    setAcademyName(next?.academyName || 'Lakshya Academy');
+    setTagline(next?.tagline || '');
+    setEmail(next?.email || '');
+    setPhone(next?.phone || '');
+    setAddress(next?.address || '');
+    setGstNumber((next?.gstNumber || '').trim().toUpperCase());
+    setReceiptPrefix(next?.receiptPrefix || 'LA');
+    setReceiptFormat(next?.receiptFormat || 'ACADEMIC_YEAR_SLASH');
+    setAuthorizedSignatory(next?.authorizedSignatory || '');
+    setReceiptFooterNote(next?.receiptFooterNote || '');
+    setReminderDaysBefore(String(next?.reminderDaysBefore ?? 5));
+    setReminderOnDueDate(next?.reminderOnDueDate ?? true);
+    setReminderDaysAfter(String(next?.reminderDaysAfter ?? 3));
+  }, []);
 
   const saveMutation = useMutation({
-    mutationFn: () =>
-      apiRequest('/api/settings', {
+    mutationFn: (payload: Record<string, unknown>) =>
+      apiRequest<NonNullable<AcademySettingsData['settings']>>('/api/settings', {
         method: 'PUT',
-        body: JSON.stringify({
-          academyName: academyName.trim(),
-          tagline: tagline.trim(),
-          email: email.trim(),
-          phone: phone.trim(),
-          address: address.trim(),
-          gstNumber: normalizedGst || null,
-          receiptPrefix: receiptPrefix.trim(),
-          receiptFormat,
-          authorizedSignatory: authorizedSignatory.trim(),
-          receiptFooterNote: receiptFooterNote.trim(),
-          reminderDaysBefore: Number(reminderDaysBefore || 5),
-          reminderOnDueDate,
-          reminderDaysAfter: Number(reminderDaysAfter || 3),
-        }),
+        body: JSON.stringify(payload),
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['academy-settings'] });
-      void queryClient.invalidateQueries({ queryKey: ['receipt'] });
+    onSuccess: async (updated) => {
+      syncFromSettings(updated);
+      lastSyncedSignatureRef.current = buildSettingsSignature(updated);
+      queryClient.setQueryData<AcademySettingsData>(['academy-settings'], (prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: updated,
+              integrations: {
+                ...prev.integrations,
+                gstConfigured: Boolean(updated.gstNumber?.trim()),
+              },
+            }
+          : prev
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['academy-settings'] }),
+        queryClient.invalidateQueries({ queryKey: ['receipt'] }),
+        queryClient.invalidateQueries({ queryKey: ['receipts'] }),
+        queryClient.invalidateQueries({ queryKey: ['reports-summary'] }),
+        queryClient.invalidateQueries({ queryKey: ['batch-summary'] }),
+      ]);
+      setFieldErrors({});
+      setSaveFeedback({
+        tone: 'success',
+        message: 'Academy settings updated. Official receipts now use the saved address and branding.',
+      });
       Alert.alert('Settings Saved', 'Lakshya Academy configuration updated.');
     },
     onError: (err) => {
-      Alert.alert('Save Error', err instanceof ApiError ? err.message : 'Unable to update settings');
+      const msg = err instanceof ApiError ? err.message : 'Unable to update settings';
+      setSaveFeedback({ tone: 'error', message: msg });
+      Alert.alert('Save Error', msg);
     },
   });
 
+  useEffect(() => {
+    if (serverSignature !== lastSyncedSignatureRef.current && !saveMutation.isPending) {
+      lastSyncedSignatureRef.current = serverSignature;
+      syncFromSettings(s);
+    }
+  }, [serverSignature, s, saveMutation.isPending, syncFromSettings]);
+
+  const handleSave = () => {
+    if (saveMutation.isPending) return;
+    const validation = validateAcademySettingsForm({
+      academyName,
+      tagline,
+      email,
+      phone,
+      address,
+      gstNumber,
+      receiptPrefix,
+      receiptFormat,
+      authorizedSignatory,
+      receiptFooterNote,
+      reminderDaysBefore,
+      reminderOnDueDate,
+      reminderDaysAfter,
+    });
+
+    if (!validation.ok) {
+      setFieldErrors(validation.fieldErrors);
+      setSaveFeedback({ tone: 'error', message: validation.summaryError });
+      return;
+    }
+
+    setFieldErrors({});
+    setSaveFeedback(null);
+    saveMutation.mutate(validation.payload);
+  };
+
+  const normalizedGst = gstNumber.trim().toUpperCase();
   const gstConfigured = Boolean(normalizedGst || s?.gstNumber?.trim());
+
+  const clearFieldError = (key: string) => {
+    if (fieldErrors[key]) {
+      setFieldErrors((prev) => ({ ...prev, [key]: undefined }));
+    }
+    if (saveFeedback) setSaveFeedback(null);
+  };
 
   return (
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
@@ -104,8 +193,10 @@ function SettingsForm({
           <LakshyaLogo size={68} bordered borderRadius={10} padding={3} />
           <View style={{ flex: 1 }}>
             <Text style={styles.aboutOverline}>ABOUT INSTITUTE</Text>
-            <Text style={styles.aboutTitle}>{academyName}</Text>
-            <Text style={styles.aboutSub}>લક્ષ્ય એકેડમી • Here We Create Awakened Minds</Text>
+            <Text style={styles.aboutTitle}>{academyName || 'Lakshya Academy'}</Text>
+            <Text style={styles.aboutSub}>
+              લક્ષ્ય એકેડમી • {tagline.trim() || 'HERE WE CREATE AWAKENED MINDS'}
+            </Text>
             <Text style={styles.aboutMeta}>Institute Management Portal • v1.0.0</Text>
           </View>
         </View>
@@ -135,47 +226,173 @@ function SettingsForm({
 
       <EditorialCard style={styles.card}>
         <Text style={styles.sectionTitle}>Academy Profile & Receipt Branding</Text>
-        <FormField label="Academy Name" value={academyName} onChangeText={setAcademyName} editable={isSuperAdmin} />
-        <FormField label="Tagline" value={tagline} onChangeText={setTagline} editable={isSuperAdmin} />
-        <FormField label="Official Email" value={email} onChangeText={setEmail} editable={isSuperAdmin} />
-        <FormField label="Phone" value={phone} onChangeText={setPhone} editable={isSuperAdmin} />
-        <FormField label="Address" multiline value={address} onChangeText={setAddress} editable={isSuperAdmin} />
+        <FormField
+          label="Academy Name"
+          value={academyName}
+          onChangeText={(text) => {
+            setAcademyName(text);
+            clearFieldError('academyName');
+          }}
+          error={fieldErrors.academyName}
+          editable={isSuperAdmin}
+        />
+        <FormField
+          label="Tagline"
+          value={tagline}
+          onChangeText={(text) => {
+            setTagline(text);
+            if (saveFeedback) setSaveFeedback(null);
+          }}
+          editable={isSuperAdmin}
+        />
+        <FormField
+          label="Official Email"
+          value={email}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          onChangeText={(text) => {
+            setEmail(text);
+            clearFieldError('email');
+          }}
+          error={fieldErrors.email}
+          editable={isSuperAdmin}
+        />
+        <FormField
+          label="Phone"
+          value={phone}
+          keyboardType="phone-pad"
+          onChangeText={(text) => {
+            setPhone(text);
+            if (saveFeedback) setSaveFeedback(null);
+          }}
+          editable={isSuperAdmin}
+        />
+        <FormField
+          label="Address"
+          multiline
+          value={address}
+          onChangeText={(text) => {
+            setAddress(text);
+            clearFieldError('address');
+          }}
+          hint="Printed on Official Fee Receipts and academy documents."
+          error={fieldErrors.address}
+          editable={isSuperAdmin}
+        />
         <FormField
           label="Academy GSTIN (15 Characters)"
           value={gstNumber}
           onChangeText={(text) => {
             setGstNumber(text.toUpperCase());
-            if (gstError) setGstError(null);
+            clearFieldError('gstNumber');
           }}
           autoCapitalize="characters"
           maxLength={15}
           placeholder="Leave blank until GSTIN is available"
           hint="Printed on every official fee receipt. Blank shows 'GSTIN: Not Configured'."
-          error={gstError ?? undefined}
+          error={fieldErrors.gstNumber}
           editable={isSuperAdmin}
         />
-        <FormField label="Receipt Prefix" value={receiptPrefix} onChangeText={setReceiptPrefix} editable={isSuperAdmin} />
+        <FormField
+          label="Receipt Prefix"
+          value={receiptPrefix}
+          onChangeText={(text) => {
+            setReceiptPrefix(text);
+            clearFieldError('receiptPrefix');
+          }}
+          error={fieldErrors.receiptPrefix}
+          editable={isSuperAdmin}
+        />
         <OptionPicker
           label="Receipt Numbering Format"
           value={receiptFormat}
-          onSelect={(v) => setReceiptFormat(v as 'ACADEMIC_YEAR_SLASH' | 'LEGACY_DASH')}
+          onSelect={(v) => {
+            setReceiptFormat(v as 'ACADEMIC_YEAR_SLASH' | 'LEGACY_DASH');
+            if (saveFeedback) setSaveFeedback(null);
+          }}
           options={[
             { label: 'Branch Academic Year (LA-UNAI-26-27-0001)', value: 'ACADEMIC_YEAR_SLASH' },
             { label: 'Legacy Dash (LA-UNAI-2026-1001)', value: 'LEGACY_DASH' },
           ]}
+          disabled={!isSuperAdmin}
         />
-        <FormField label="Authorized Signatory" value={authorizedSignatory} onChangeText={setAuthorizedSignatory} editable={isSuperAdmin} />
-        <FormField label="Receipt Footer Note" multiline value={receiptFooterNote} onChangeText={setReceiptFooterNote} editable={isSuperAdmin} />
+        <FormField
+          label="Authorized Signatory"
+          value={authorizedSignatory}
+          onChangeText={(text) => {
+            setAuthorizedSignatory(text);
+            if (saveFeedback) setSaveFeedback(null);
+          }}
+          editable={isSuperAdmin}
+        />
+        <FormField
+          label="Receipt Footer Note"
+          multiline
+          value={receiptFooterNote}
+          onChangeText={(text) => {
+            setReceiptFooterNote(text);
+            if (saveFeedback) setSaveFeedback(null);
+          }}
+          editable={isSuperAdmin}
+        />
       </EditorialCard>
 
       <EditorialCard style={styles.card}>
         <Text style={styles.sectionTitle}>Fee Reminder Preferences</Text>
-        <FormField label="Remind Days Before Due Date" keyboardType="numeric" value={reminderDaysBefore} onChangeText={setReminderDaysBefore} editable={isSuperAdmin} />
+        <FormField
+          label="Remind Days Before Due Date"
+          keyboardType="numeric"
+          value={reminderDaysBefore}
+          onChangeText={(text) => {
+            setReminderDaysBefore(text);
+            clearFieldError('reminderDaysBefore');
+          }}
+          error={fieldErrors.reminderDaysBefore}
+          editable={isSuperAdmin}
+        />
         <View style={styles.switchRow}>
           <Text style={styles.switchLabel}>Send Reminder on Due Date</Text>
-          <Switch value={reminderOnDueDate} onValueChange={setReminderOnDueDate} disabled={!isSuperAdmin} trackColor={{ true: colors.primary }} />
+          <Switch
+            value={reminderOnDueDate}
+            onValueChange={(val) => {
+              setReminderOnDueDate(val);
+              if (saveFeedback) setSaveFeedback(null);
+            }}
+            disabled={!isSuperAdmin}
+            trackColor={{ true: colors.primary }}
+          />
         </View>
-        <FormField label="Overdue Reminder After (Days)" keyboardType="numeric" value={reminderDaysAfter} onChangeText={setReminderDaysAfter} editable={isSuperAdmin} />
+        <FormField
+          label="Overdue Reminder After (Days)"
+          keyboardType="numeric"
+          value={reminderDaysAfter}
+          onChangeText={(text) => {
+            setReminderDaysAfter(text);
+            clearFieldError('reminderDaysAfter');
+          }}
+          error={fieldErrors.reminderDaysAfter}
+          editable={isSuperAdmin}
+        />
+
+        {saveFeedback ? (
+          <View
+            style={[
+              styles.feedbackBanner,
+              saveFeedback.tone === 'success' ? styles.feedbackSuccess : styles.feedbackError,
+            ]}
+          >
+            <Text
+              style={[
+                styles.feedbackText,
+                saveFeedback.tone === 'success'
+                  ? styles.feedbackTextSuccess
+                  : styles.feedbackTextError,
+              ]}
+            >
+              {saveFeedback.message}
+            </Text>
+          </View>
+        ) : null}
 
         {isSuperAdmin ? (
           <Button
@@ -219,11 +436,25 @@ function SettingsForm({
 export default function SettingsScreen() {
   const user = useAuthStore((s) => s.user);
   const isSuperAdmin = user?.roleType === 'SUPER_ADMIN';
+  const hasFocusedOnceRef = useRef(false);
 
   const query = useQuery({
     queryKey: ['academy-settings'],
     queryFn: () => apiRequest<AcademySettingsData>('/api/settings'),
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
+  const { refetch } = query;
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!hasFocusedOnceRef.current) {
+        hasFocusedOnceRef.current = true;
+        return;
+      }
+      void refetch();
+    }, [refetch])
+  );
 
   if (query.isLoading) {
     return (
@@ -247,7 +478,6 @@ export default function SettingsScreen() {
     <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScreenHeader title="Academy Settings" subtitle="Branding, receipts & reminders" showBack />
       <SettingsForm
-        key={query.data.settings?.id ?? 'default'}
         data={query.data}
         isSuperAdmin={isSuperAdmin}
       />
@@ -300,4 +530,31 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   switchLabel: { fontSize: 13.5, fontWeight: '600', color: colors.ink },
+  feedbackBanner: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 4,
+    marginBottom: 8,
+  },
+  feedbackSuccess: {
+    backgroundColor: colors.paidBg,
+    borderColor: colors.paidBorder,
+  },
+  feedbackError: {
+    backgroundColor: colors.overdueBg,
+    borderColor: colors.overdueBorder,
+  },
+  feedbackText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    lineHeight: 18,
+  },
+  feedbackTextSuccess: {
+    color: colors.paid,
+  },
+  feedbackTextError: {
+    color: colors.overdue,
+  },
 });

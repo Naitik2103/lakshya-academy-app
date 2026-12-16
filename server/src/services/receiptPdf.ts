@@ -6,14 +6,13 @@ import {
   resolveReceiptStudentReference,
 } from '../utils/studentReference.js';
 import {
-  formatGstinDisplay,
   formatIndianCurrency,
   formatPdfDateTime,
   LakshyaPdfBuilder,
-  OFFICIAL_RECEIPT_EMAIL,
   PDF_COLORS,
   PDF_PAGE,
   resolveFounderSignaturePath,
+  resolveOfficialAcademyBranding,
   type PdfMetaItem,
 } from './pdfDesignSystem.js';
 
@@ -71,17 +70,14 @@ export async function buildReceiptPdfBuffer(params: {
   enrichment?: ReceiptPdfEnrichment;
 }): Promise<Buffer> {
   const { receipt, branch, settings, enrichment } = params;
-  const academyName = settings.academyName || 'Lakshya Academy';
+  const branding = resolveOfficialAcademyBranding(settings, branch);
+  const academyName = branding.academyName;
   const statusInfo = resolveReceiptStatus(receipt, enrichment);
 
-  const branchParts = [branch?.name, branch?.address || settings.address, branch?.city, branch?.pincode]
-    .filter(Boolean)
-    .join(', ');
-  const phoneVal = (branch?.phone || settings.phone || '').trim();
   const contactLines = [
-    phoneVal ? `Phone: ${phoneVal}` : null,
-    `Email: ${OFFICIAL_RECEIPT_EMAIL}`,
-    formatGstinDisplay(settings.gstNumber),
+    branding.phone ? `Phone: ${branding.phone}` : null,
+    `Email: ${branding.email}`,
+    branding.gstDisplay,
   ].filter((line): line is string => Boolean(line));
 
   const paymentModeLabel = formatPaymentMethodLabel(receipt.paymentMethod);
@@ -97,8 +93,8 @@ export async function buildReceiptPdfBuffer(params: {
   const builder = new LakshyaPdfBuilder(
     {
       academyName,
-      tagline: settings.tagline || 'HERE WE CREATE AWAKENED MINDS',
-      branchLine: branchParts || undefined,
+      tagline: branding.tagline,
+      branchLine: branding.address || undefined,
       contactLines,
       documentTitle: 'OFFICIAL FEE RECEIPT',
       documentNumber: receipt.receiptNumber,

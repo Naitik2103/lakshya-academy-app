@@ -76,7 +76,7 @@ async function bootstrapProductionAdmin() {
   const academyEmail = (process.env.ACADEMY_EMAIL || '').trim().toLowerCase();
   const academyPhone = (process.env.ACADEMY_PHONE || '').trim();
   const academyWebsite = (process.env.ACADEMY_WEBSITE || '').trim();
-  const academyAddress = (process.env.ACADEMY_ADDRESS || '').trim();
+  const academyAddress = (process.env.ACADEMY_ADDRESS || '').trim() || '18-24, Madhuram Complex, Unai';
 
   await prisma.academySettings.upsert({
     where: { id: 'default' },

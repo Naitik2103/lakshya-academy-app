@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import * as Print from 'expo-print';
-import { useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Alert, Image, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { Button } from '@/components/ui/Button';
@@ -12,18 +12,19 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { ErrorState, LoadingState } from '@/components/ui/StateViews';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { AcademySettingsData, ReceiptItem } from '@/types/api';
+import type { AcademySettingsData, OfficialReceiptBranding, ReceiptItem } from '@/types/api';
 import { downloadAndShareBackendFile, downloadBackendFileToCache } from '@/utils/files';
 import { formatDateTime, formatINR, formatPaymentMethod, formatStudentType } from '@/utils/format';
+import { resolveReceiptBranding } from '@/utils/receiptBranding';
 import { formatStudentReference } from '@/utils/studentReference';
 
 interface ReceiptDetailResponse {
   receipt: ReceiptItem;
   settings: AcademySettingsData['settings'];
+  branding?: OfficialReceiptBranding;
 }
 
 const FOUNDER_SIGNATURE = require('../../../../../assets/branding/founder-signature.png');
-const OFFICIAL_RECEIPT_EMAIL = 'lakshyaacademyonline12@gmail.com';
 
 function escapeHtml(raw: string): string {
   return raw
@@ -57,12 +58,27 @@ export default function ReceiptDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [sharingPdf, setSharingPdf] = useState(false);
   const [printing, setPrinting] = useState(false);
+  const hasFocusedOnceRef = useRef(false);
 
   const query = useQuery({
     queryKey: ['receipt', id],
     queryFn: () => apiRequest<ReceiptDetailResponse>(`/api/receipts/${id}`),
     enabled: Boolean(id),
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
+  const { refetch } = query;
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!id) return;
+      if (!hasFocusedOnceRef.current) {
+        hasFocusedOnceRef.current = true;
+        return;
+      }
+      void refetch();
+    }, [id, refetch])
+  );
 
   if (query.isLoading) {
     return (
@@ -82,17 +98,14 @@ export default function ReceiptDetailScreen() {
     );
   }
 
-  const { receipt, settings } = query.data;
-  const academyName = settings?.academyName || 'Lakshya Academy';
-  const tagline = settings?.tagline || 'HERE WE CREATE AWAKENED MINDS';
-  const gstDisplay = settings?.gstNumber?.trim()
-    ? `GSTIN: ${settings.gstNumber.trim().toUpperCase()}`
-    : 'GSTIN: Not Configured';
-  const branchAddress = [receipt.branch?.address || settings?.address, receipt.branch?.city]
-    .filter(Boolean)
-    .join(', ');
-  const phoneDisplay = (receipt.branch?.phone || settings?.phone || '').trim();
-  const emailDisplay = `Email: ${OFFICIAL_RECEIPT_EMAIL}`;
+  const { receipt, settings, branding: serverBranding } = query.data;
+  const branding = resolveReceiptBranding(receipt, settings, serverBranding);
+  const academyName = branding.academyName;
+  const tagline = branding.tagline;
+  const gstDisplay = branding.gstDisplay;
+  const academyAddress = branding.address;
+  const phoneDisplay = branding.phone;
+  const emailDisplay = `Email: ${branding.email}`;
 
   const totalCourseFees = Number(receipt.totalCourseFees ?? receipt.previousBalance);
   const previouslyPaid = Number(
@@ -193,7 +206,7 @@ export default function ReceiptDetailScreen() {
                 <div style="font-size:10px; font-weight:700; color:#1A6B57; letter-spacing:0.6px;">ACADEMY DETAILS</div>
                 <h1 style="margin:4px 0 0; color:#1A6B57; font-size:20px;">${escapeHtml(academyName)}</h1>
                 <p style="margin:3px 0 6px; color:#B87400; font-size:10px; font-weight:700;">${escapeHtml(tagline)}</p>
-                ${branchAddress ? `<p style="margin:2px 0; color:#475258; font-size:12px;">${escapeHtml(branchAddress)}</p>` : ''}
+                ${academyAddress ? `<p style="margin:2px 0; color:#475258; font-size:12px;">${escapeHtml(academyAddress)}</p>` : ''}
                 ${phoneDisplay ? `<p style="margin:2px 0; color:#737D83; font-size:12px;">Phone: ${escapeHtml(phoneDisplay)}</p>` : ''}
                 <p style="margin:2px 0; color:#737D83; font-size:12px; white-space:nowrap;">${escapeHtml(emailDisplay)}</p>
                 <p style="margin:3px 0 0; color:#202A32; font-size:12px; font-weight:700;">${escapeHtml(gstDisplay)}</p>
@@ -297,7 +310,7 @@ export default function ReceiptDetailScreen() {
                 {receipt.branch?.name ? (
                   <Text style={styles.academyBranch}>{receipt.branch.name}</Text>
                 ) : null}
-                {branchAddress ? <Text style={styles.academySub}>{branchAddress}</Text> : null}
+                {academyAddress ? <Text style={styles.academySub}>{academyAddress}</Text> : null}
                 {phoneDisplay ? (
                   <Text style={styles.academySub}>Phone: {phoneDisplay}</Text>
                 ) : null}

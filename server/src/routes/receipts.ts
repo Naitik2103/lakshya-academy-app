@@ -3,7 +3,7 @@ import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { canAccessStudent, resolveBranchFilter } from '../middleware/rbac.js';
 import { hasEnrollmentModel } from '../services/archiveService.js';
-import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
+import { getAcademySettingsOrDefault, resolveOfficialAcademyBranding } from '../services/pdfDesignSystem.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
 import { createRouter } from '../utils/createRouter.js';
 import { isOnlinePaymentMethod, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
@@ -257,13 +257,16 @@ router.get('/:id', authenticate, async (req, res) => {
   }
 
   const settings = await getAcademySettingsOrDefault();
+  const branding = resolveOfficialAcademyBranding(settings, receipt.branch);
   const studentReference = resolveReceiptStudentReference(receipt);
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     receipt: {
       ...receipt,
       studentReference,
     },
     settings,
+    branding,
   });
 });
 
@@ -303,6 +306,7 @@ router.get('/:id/pdf', authenticate, async (req, res) => {
   });
 
   const safeFilename = receipt.receiptNumber.replace(/[/\\]/g, '-');
+  res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="Lakshya_Academy_Receipt_${safeFilename}.pdf"`);
   res.send(pdfBuffer);
