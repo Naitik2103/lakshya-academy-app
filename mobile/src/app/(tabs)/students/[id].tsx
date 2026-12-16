@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -24,7 +24,10 @@ import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
 import type {
   ArchiveStudentResponse,
+  BatchItem,
+  EnrollExistingStudentResponse,
   RestoreStudentResponse,
+  StudentBatchEnrollmentItem,
   StudentDetailResponse,
   StudentStatus,
   StudentType,
@@ -36,13 +39,14 @@ import { getStudentDisplayReference } from '@/utils/studentReference';
 import {
   type EditStudentFormState,
   evaluateEditStudentForm,
+  normalizeRollNumber,
   splitStudentFullName,
 } from '@/utils/studentValidation';
 
 export default function StudentProfileScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const queryClient = useQueryClient();
-  const { hasPermission, isAdmin } = useAuthStore();
+  const { user, hasPermission, isAdmin } = useAuthStore();
   const [exportingPdf, setExportingPdf] = useState(false);
   const [retryFeedback, setRetryFeedback] = useState<{
     type: 'ok' | 'err';
@@ -87,11 +91,45 @@ export default function StudentProfileScreen() {
   const [archiveModalOpen, setArchiveModalOpen] = useState(false);
   const [archiveReason, setArchiveReason] = useState('');
 
+  const [enrollModalOpen, setEnrollModalOpen] = useState(false);
+  const [enrollMode, setEnrollMode] = useState<'PROMOTE' | 'TRANSFER' | 'ENROLL_NEW_BATCH'>('PROMOTE');
+  const [enrollTargetBatchId, setEnrollTargetBatchId] = useState('');
+  const [enrollRollNumber, setEnrollRollNumber] = useState('');
+  const [enrollAdmissionDate, setEnrollAdmissionDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [enrollFees, setEnrollFees] = useState('0');
+  const [enrollDiscount, setEnrollDiscount] = useState('0');
+  const [enrollReason, setEnrollReason] = useState('');
+  const [enrollError, setEnrollError] = useState<string | null>(null);
+
+  const canManageEnrollments =
+    isAdmin() || hasPermission('canRegisterStudents') || hasPermission('canEditStudents');
+
   const profileQuery = useQuery({
     queryKey: ['student', id],
     queryFn: () => apiRequest<StudentDetailResponse>(`/api/students/${id}`),
     enabled: Boolean(id),
   });
+
+  const batchesQuery = useQuery({
+    queryKey: ['batches', 'for-enrollment'],
+    queryFn: () => apiRequest<BatchItem[]>('/api/academics/batches'),
+    enabled: Boolean(id) && canManageEnrollments,
+  });
+
+  const availableEnrollBatches = useMemo(() => {
+    const activeOpsIds = new Set(
+      (profileQuery.data?.enrollments ?? [])
+        .filter((e) => e.isOperational)
+        .map((e) => e.batchId)
+    );
+    return (batchesQuery.data ?? []).filter(
+      (b) =>
+        b.isActive &&
+        !b.isArchived &&
+        !activeOpsIds.has(b.id) &&
+        (user?.roleType === 'SUPER_ADMIN' || !user?.branch?.id || b.branchId === user.branch.id)
+    );
+  }, [batchesQuery.data, profileQuery.data?.enrollments, user]);
 
   const editEvaluation = evaluateEditStudentForm(
     {
@@ -247,6 +285,58 @@ export default function StudentProfileScreen() {
       );
     },
   });
+
+  const enrollMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<EnrollExistingStudentResponse>(`/api/students/${id}/enrollments`, {
+        method: 'POST',
+        body: JSON.stringify({
+          batchId: enrollTargetBatchId,
+          rollNumber: normalizeRollNumber(enrollRollNumber),
+          admissionDate: enrollAdmissionDate.trim(),
+          totalCourseFees: Number(enrollFees || 0),
+          discount: Number(enrollDiscount || 0),
+          mode: enrollMode,
+          reason: enrollReason.trim() || undefined,
+        }),
+      }),
+    onSuccess: async (res) => {
+      setEnrollModalOpen(false);
+      setEnrollError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['student', id] }),
+        queryClient.invalidateQueries({ queryKey: ['students'] }),
+        queryClient.invalidateQueries({ queryKey: ['batches'] }),
+        queryClient.invalidateQueries({ queryKey: ['fees'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+        queryClient.invalidateQueries({ queryKey: ['reports'] }),
+      ]);
+      Alert.alert(
+        enrollMode === 'PROMOTE'
+          ? 'Student Promoted'
+          : enrollMode === 'TRANSFER'
+          ? 'Student Transferred'
+          : 'Enrolled in New Batch',
+        `${profileQuery.data?.fullName ?? 'Student'} enrolled successfully (${res.studentReference}) with independent fee ledger.`
+      );
+    },
+    onError: (err) => {
+      setEnrollError(err instanceof ApiError ? err.message : 'Unable to enroll student in batch');
+    },
+  });
+
+  const openEnrollModal = (mode: 'PROMOTE' | 'TRANSFER' | 'ENROLL_NEW_BATCH') => {
+    const firstBatch = availableEnrollBatches[0];
+    setEnrollMode(mode);
+    setEnrollTargetBatchId(firstBatch?.id ?? '');
+    setEnrollRollNumber(profileQuery.data?.rollNumber || '');
+    setEnrollAdmissionDate(new Date().toISOString().slice(0, 10));
+    setEnrollFees(firstBatch ? String(firstBatch.defaultFee ?? 0) : '0');
+    setEnrollDiscount('0');
+    setEnrollReason('');
+    setEnrollError(null);
+    setEnrollModalOpen(true);
+  };
 
   if (profileQuery.isLoading) {
     return (
@@ -501,8 +591,9 @@ export default function StudentProfileScreen() {
         {/* Personal & Academic Info */}
         <EditorialCard style={styles.card}>
           <Text style={styles.sectionTitle}>Student & Guardian Details</Text>
-          <InfoRow label="Student Reference" value={studentReference} />
-          <InfoRow label="Roll Number" value={s.rollNumber || 'Not Assigned'} />
+          <InfoRow label="Permanent Student ID" value={s.studentCode} />
+          <InfoRow label="Current Reference" value={studentReference} />
+          <InfoRow label="Current Roll Number" value={s.rollNumber || 'Not Assigned'} />
           <InfoRow label="Full Display Name" value={s.fullName} />
           {s.firstName ? <InfoRow label="Student Name" value={s.firstName} /> : null}
           <InfoRow label="Father's Name" value={s.fatherName || s.parents[0]?.parent.fullName || '—'} />
@@ -518,6 +609,77 @@ export default function StudentProfileScreen() {
           <InfoRow label="Email" value={s.email || '—'} />
           <InfoRow label="Admission Date" value={formatDate(s.admissionDate)} />
           <InfoRow label="Address" value={s.address || '—'} />
+        </EditorialCard>
+
+        {/* Batch Enrollments & Promotion History */}
+        <EditorialCard style={styles.card}>
+          <View style={styles.onboardingHeader}>
+            <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
+              Batch Enrollments ({s.enrollments?.length ?? 1})
+            </Text>
+            <Text style={styles.muted}>Permanent ID: {s.studentCode}</Text>
+          </View>
+          {canManageEnrollments ? (
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10, marginBottom: 4 }}>
+              <Button
+                title="Promote / Transfer"
+                variant="secondary"
+                compact
+                icon={<Ionicons name="arrow-up-circle-outline" size={16} color={colors.primaryDark} />}
+                onPress={() => openEnrollModal('PROMOTE')}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Enroll New Batch"
+                compact
+                icon={<Ionicons name="add-circle-outline" size={16} color={colors.white} />}
+                onPress={() => openEnrollModal('ENROLL_NEW_BATCH')}
+                style={{ flex: 1 }}
+              />
+            </View>
+          ) : null}
+
+          {(s.enrollments && s.enrollments.length > 0 ? s.enrollments : []).map((enr: StudentBatchEnrollmentItem) => {
+            const enrBadge = enr.isArchived || enr.isArchivedScope
+              ? 'ARCHIVED'
+              : enr.status === 'LEFT'
+              ? 'WITHDRAWN'
+              : enr.isOperational
+              ? 'ACTIVE'
+              : 'COMPLETED';
+            const enrTone =
+              enrBadge === 'ACTIVE'
+                ? 'paid'
+                : enrBadge === 'ARCHIVED'
+                ? 'partial'
+                : enrBadge === 'WITHDRAWN'
+                ? 'overdue'
+                : 'neutral';
+            return (
+              <View key={enr.id} style={styles.itemBlock}>
+                <View style={styles.itemHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.itemTitle}>
+                      {enr.batch.name} ({enr.branch.name})
+                    </Text>
+                    <Text style={styles.itemSub}>
+                      {enr.studentReference} • Roll: {enr.rollNumber || 'N/A'} • Admitted {formatDate(enr.admissionDate)}
+                    </Text>
+                  </View>
+                  <StatusBadge label={enrBadge} tone={enrTone} />
+                </View>
+                {enr.feeSummary ? (
+                  <View style={styles.ledgerGrid}>
+                    <Text style={styles.ledgerMeta}>Payable: {formatINR(enr.feeSummary.totalPayable)}</Text>
+                    <Text style={styles.ledgerMeta}>Paid: {formatINR(enr.feeSummary.totalPaid)}</Text>
+                    <Text style={[styles.ledgerMeta, { fontWeight: '700', color: colors.ink }]}>
+                      Remaining: {formatINR(enr.feeSummary.totalRemaining)}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
         </EditorialCard>
 
         {isAdmin() && (showAdminRetryOnboarding || retryFeedback) ? (
@@ -579,12 +741,29 @@ export default function StudentProfileScreen() {
           {s.feeAssignments.length === 0 ? (
             <Text style={styles.muted}>No fee assignments configured.</Text>
           ) : (
-            s.feeAssignments.map((fa) => (
+            s.feeAssignments.map((fa) => {
+              const faBlocked = fa.enrollment
+                ? Boolean(
+                    fa.enrollment.isArchived ||
+                      fa.enrollment.status === 'LEFT' ||
+                      fa.enrollment.batch?.isArchived ||
+                      fa.enrollment.batch?.deletedAt ||
+                      fa.enrollment.branch?.isArchived ||
+                      fa.enrollment.branch?.isActive === false
+                  )
+                : isLifecycleBlocked;
+              return (
               <View key={fa.id} style={styles.itemBlock}>
                 <View style={styles.itemHeader}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.itemTitle}>{fa.title}</Text>
-                    <Text style={styles.itemSub}>Due {formatDate(fa.dueDate)}</Text>
+                    <Text style={styles.itemTitle}>
+                      {fa.title}
+                      {fa.enrollment?.batch?.name ? ` • ${fa.enrollment.batch.name}` : ''}
+                    </Text>
+                    <Text style={styles.itemSub}>
+                      Due {formatDate(fa.dueDate)}
+                      {faBlocked ? ' • Historical / Closed Batch' : ''}
+                    </Text>
                   </View>
                   <StatusBadge label={fa.status} />
                 </View>
@@ -600,7 +779,7 @@ export default function StudentProfileScreen() {
                 </View>
 
                 <View style={styles.itemActions}>
-                  {hasPermission('canApplyDiscounts') && fa.status !== 'CANCELLED' && !isLifecycleBlocked ? (
+                  {hasPermission('canApplyDiscounts') && fa.status !== 'CANCELLED' && !faBlocked ? (
                     <Button
                       title="Adjust Fee"
                       variant="secondary"
@@ -614,7 +793,7 @@ export default function StudentProfileScreen() {
                       }}
                     />
                   ) : null}
-                  {hasPermission('canCollectFees') && Number(fa.remainingAmount) > 0 && fa.status !== 'CANCELLED' && !isLifecycleBlocked ? (
+                  {hasPermission('canCollectFees') && Number(fa.remainingAmount) > 0 && fa.status !== 'CANCELLED' && !faBlocked ? (
                     <Button
                       title="Collect"
                       compact
@@ -628,7 +807,8 @@ export default function StudentProfileScreen() {
                   ) : null}
                 </View>
               </View>
-            ))
+            );
+            })
           )}
         </EditorialCard>
 
@@ -951,6 +1131,129 @@ export default function StudentProfileScreen() {
                 loading={archiveStudentMutation.isPending}
                 disabled={archiveStudentMutation.isPending}
                 onPress={() => archiveStudentMutation.mutate()}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Enroll / Promote Student Modal */}
+      <Modal
+        visible={enrollModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          if (!enrollMutation.isPending) setEnrollModalOpen(false);
+        }}
+      >
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => {
+            if (!enrollMutation.isPending) setEnrollModalOpen(false);
+          }}
+        >
+          <Pressable style={[styles.modalCard, { maxHeight: '88%' }]} onPress={() => undefined}>
+            <Text style={typography.h2}>
+              {enrollMode === 'PROMOTE'
+                ? 'Promote Student to New Batch'
+                : enrollMode === 'TRANSFER'
+                ? 'Transfer Student Batch / Branch'
+                : 'Enroll in New Batch'}
+            </Text>
+            <Text style={[styles.muted, { marginTop: 4 }]}>
+              Permanent ID {s.studentCode} and all previous ledgers & receipts remain preserved.
+            </Text>
+            {enrollError ? (
+              <View style={[styles.onboardingAlert, styles.onboardingErrBox]}>
+                <Text style={[styles.onboardingAlertText, { color: colors.overdue }]}>
+                  {enrollError}
+                </Text>
+              </View>
+            ) : null}
+
+            <ScrollView style={{ marginTop: 12 }} keyboardShouldPersistTaps="handled">
+              <OptionPicker
+                label="Enrollment Action"
+                value={enrollMode}
+                onSelect={(val) => setEnrollMode(val as 'PROMOTE' | 'TRANSFER' | 'ENROLL_NEW_BATCH')}
+                options={[
+                  { label: 'Promote to Next Batch (Close Current Batch)', value: 'PROMOTE' },
+                  { label: 'Transfer to Another Batch / Branch', value: 'TRANSFER' },
+                  { label: 'Add Parallel Batch (Keep Current Active)', value: 'ENROLL_NEW_BATCH' },
+                ]}
+              />
+              <OptionPicker
+                label="Target Batch"
+                required
+                value={enrollTargetBatchId}
+                onSelect={(batchIdVal) => {
+                  setEnrollTargetBatchId(batchIdVal);
+                  const picked = availableEnrollBatches.find((b) => b.id === batchIdVal);
+                  if (picked) {
+                    setEnrollFees(String(picked.defaultFee ?? 0));
+                  }
+                }}
+                options={availableEnrollBatches.map((b) => ({
+                  label: `${b.name} (${b.code})`,
+                  subtitle: `${b.branch.name} • ${b.timing} • Default Fee ${formatINR(b.defaultFee)}`,
+                  value: b.id,
+                }))}
+                emptyMessage="No eligible active batches available for new enrollment."
+              />
+              <FormField
+                label="New Batch Roll Number"
+                required
+                autoCapitalize="characters"
+                placeholder="e.g. A-01"
+                value={enrollRollNumber}
+                onChangeText={setEnrollRollNumber}
+              />
+              <FormField
+                label="Admission Date (YYYY-MM-DD)"
+                required
+                value={enrollAdmissionDate}
+                onChangeText={setEnrollAdmissionDate}
+              />
+              <FormField
+                label="Total Course Fees (INR)"
+                required
+                keyboardType="numeric"
+                value={enrollFees}
+                onChangeText={setEnrollFees}
+              />
+              <FormField
+                label="Approved Discount (INR)"
+                keyboardType="numeric"
+                value={enrollDiscount}
+                onChangeText={setEnrollDiscount}
+              />
+              <FormField
+                label="Promotion / Enrollment Note (Optional)"
+                placeholder="e.g. Promoted from 2026 to 2027 session"
+                value={enrollReason}
+                onChangeText={setEnrollReason}
+              />
+            </ScrollView>
+
+            <View style={styles.modalBtns}>
+              <Button
+                title="Cancel"
+                variant="secondary"
+                compact
+                disabled={enrollMutation.isPending}
+                onPress={() => setEnrollModalOpen(false)}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title={enrollMode === 'PROMOTE' ? 'Confirm Promotion' : 'Save Enrollment'}
+                compact
+                loading={enrollMutation.isPending}
+                disabled={enrollMutation.isPending || !enrollTargetBatchId || !enrollRollNumber.trim()}
+                onPress={() => {
+                  setEnrollError(null);
+                  enrollMutation.mutate();
+                }}
                 style={{ flex: 1 }}
               />
             </View>

@@ -65,3 +65,56 @@ export function buildStudentReferenceFromRelations(student: {
     studentCode: student.studentCode,
   });
 }
+
+export interface ReceiptReferenceSource {
+  studentCode: string;
+  batchName?: string | null;
+  rollNumberSnapshot?: string | null;
+  studentReferenceSnapshot?: string | null;
+  branch?: { name?: string | null } | null;
+  enrollmentId?: string | null;
+  enrollment?: {
+    rollNumber?: string | null;
+    studentReferenceSnapshot?: string | null;
+    branch?: { name?: string | null } | null;
+    batch?: { code?: string | null; name?: string | null } | null;
+  } | null;
+  student?: {
+    rollNumber?: string | null;
+    studentCode?: string;
+    branch?: { name?: string | null } | null;
+    batch?: { code?: string | null; name?: string | null } | null;
+  } | null;
+}
+
+export function resolveReceiptRollNumber(r: ReceiptReferenceSource): string | null {
+  const legacySameBatch =
+    !r.enrollmentId && (!r.batchName || r.student?.batch?.name === r.batchName);
+  return (
+    r.rollNumberSnapshot ??
+    r.enrollment?.rollNumber ??
+    (legacySameBatch ? r.student?.rollNumber : undefined) ??
+    null
+  );
+}
+
+/**
+ * Resolves the canonical historical Student Reference for a receipt without
+ * reconstructing fields from the student's newer post-promotion enrollment.
+ */
+export function resolveReceiptStudentReference(r: ReceiptReferenceSource): string {
+  if (r.studentReferenceSnapshot) return r.studentReferenceSnapshot;
+  if (r.enrollment?.studentReferenceSnapshot) return r.enrollment.studentReferenceSnapshot;
+  const legacySameBatch =
+    !r.enrollmentId && (!r.batchName || r.student?.batch?.name === r.batchName);
+  return formatStudentReference({
+    batchCode: r.enrollment?.batch?.code ?? (legacySameBatch ? r.student?.batch?.code : undefined),
+    batchName: r.enrollment?.batch?.name ?? r.batchName ?? (legacySameBatch ? r.student?.batch?.name : undefined),
+    branchName:
+      r.enrollment?.branch?.name ??
+      r.branch?.name ??
+      (legacySameBatch ? r.student?.branch?.name : undefined),
+    rollNumber: resolveReceiptRollNumber(r),
+    studentCode: r.studentCode,
+  });
+}

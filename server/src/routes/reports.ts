@@ -3,7 +3,10 @@ import * as XLSX from 'xlsx';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission, resolveBranchFilter } from '../middleware/rbac.js';
-import { classifyFeeAssignmentForActiveMetrics } from '../services/archiveService.js';
+import {
+  classifyFeeAssignmentForActiveMetrics,
+  hasEnrollmentModel,
+} from '../services/archiveService.js';
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import {
   aggregateMonthWiseCollections,
@@ -21,7 +24,7 @@ import {
   normalizeStudentTypeFilter,
   summarizePaymentsCashOnline,
 } from '../utils/feeClassification.js';
-import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
+import { buildStudentReferenceFromRelations, formatStudentReference } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -62,15 +65,54 @@ async function queryReportData(params: {
   const dateRange = buildDateFilter(params.fromDate, params.toDate, params.month);
   const parsedMethod = buildPaymentMethodPrismaFilter(params.paymentMethod);
   const parsedStudentType = normalizeStudentTypeFilter(params.studentType);
+  const enrollmentAware = hasEnrollmentModel(prisma);
+
+  const assignmentAndClauses: Record<string, unknown>[] = [];
+  const paymentAndClauses: Record<string, unknown>[] = [];
+
+  if (enrollmentAware) {
+    if (scopedBranchId) {
+      assignmentAndClauses.push({
+        OR: [{ enrollment: { branchId: scopedBranchId } }, { enrollmentId: null, student: { branchId: scopedBranchId } }],
+      });
+    }
+    if (params.academicYearId && params.academicYearId !== 'ALL') {
+      paymentAndClauses.push({
+        OR: [{ enrollment: { academicYearId: params.academicYearId } }, { enrollmentId: null, student: { academicYearId: params.academicYearId } }],
+      });
+    }
+    if (params.classId && params.classId !== 'ALL') {
+      assignmentAndClauses.push({
+        OR: [{ enrollment: { classId: params.classId } }, { enrollmentId: null, student: { classId: params.classId } }],
+      });
+      paymentAndClauses.push({
+        OR: [{ enrollment: { classId: params.classId } }, { enrollmentId: null, student: { classId: params.classId } }],
+      });
+    }
+    if (params.batchId && params.batchId !== 'ALL') {
+      assignmentAndClauses.push({
+        OR: [{ enrollment: { batchId: params.batchId } }, { enrollmentId: null, student: { batchId: params.batchId } }],
+      });
+      paymentAndClauses.push({
+        OR: [{ enrollment: { batchId: params.batchId } }, { enrollmentId: null, student: { batchId: params.batchId } }],
+      });
+    }
+    if (parsedStudentType !== undefined) {
+      assignmentAndClauses.push({ student: { studentType: parsedStudentType } });
+      paymentAndClauses.push({ student: { studentType: parsedStudentType } });
+    }
+  }
 
   const studentFilter: Record<string, unknown> = {};
-  if (scopedBranchId) studentFilter.branchId = scopedBranchId;
-  if (params.academicYearId && params.academicYearId !== 'ALL') {
-    studentFilter.academicYearId = params.academicYearId;
+  if (!enrollmentAware) {
+    if (scopedBranchId) studentFilter.branchId = scopedBranchId;
+    if (params.academicYearId && params.academicYearId !== 'ALL') {
+      studentFilter.academicYearId = params.academicYearId;
+    }
+    if (params.classId && params.classId !== 'ALL') studentFilter.classId = params.classId;
+    if (params.batchId && params.batchId !== 'ALL') studentFilter.batchId = params.batchId;
+    if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
   }
-  if (params.classId && params.classId !== 'ALL') studentFilter.classId = params.classId;
-  if (params.batchId && params.batchId !== 'ALL') studentFilter.batchId = params.batchId;
-  if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
 
   const basePaymentWhere: Record<string, unknown> = {
     status: { in: [PaymentRecordStatus.VERIFIED, PaymentRecordStatus.REFUNDED] },
@@ -78,14 +120,18 @@ async function queryReportData(params: {
   if (scopedBranchId) basePaymentWhere.branchId = scopedBranchId;
   if (parsedMethod) basePaymentWhere.paymentMethod = parsedMethod;
 
-  const paymentStudentFilter: Record<string, unknown> = {};
-  if (params.academicYearId && params.academicYearId !== 'ALL') {
-    paymentStudentFilter.academicYearId = params.academicYearId;
+  if (!enrollmentAware) {
+    const paymentStudentFilter: Record<string, unknown> = {};
+    if (params.academicYearId && params.academicYearId !== 'ALL') {
+      paymentStudentFilter.academicYearId = params.academicYearId;
+    }
+    if (params.classId && params.classId !== 'ALL') paymentStudentFilter.classId = params.classId;
+    if (params.batchId && params.batchId !== 'ALL') paymentStudentFilter.batchId = params.batchId;
+    if (parsedStudentType !== undefined) paymentStudentFilter.studentType = parsedStudentType;
+    if (Object.keys(paymentStudentFilter).length > 0) basePaymentWhere.student = paymentStudentFilter;
+  } else if (paymentAndClauses.length > 0) {
+    basePaymentWhere.AND = paymentAndClauses;
   }
-  if (params.classId && params.classId !== 'ALL') paymentStudentFilter.classId = params.classId;
-  if (params.batchId && params.batchId !== 'ALL') paymentStudentFilter.batchId = params.batchId;
-  if (parsedStudentType !== undefined) paymentStudentFilter.studentType = parsedStudentType;
-  if (Object.keys(paymentStudentFilter).length > 0) basePaymentWhere.student = paymentStudentFilter;
 
   const paymentWhere: Record<string, unknown> = {
     ...basePaymentWhere,
@@ -96,7 +142,11 @@ async function queryReportData(params: {
   if (params.academicYearId && params.academicYearId !== 'ALL') {
     assignmentWhere.academicYearId = params.academicYearId;
   }
-  if (Object.keys(studentFilter).length > 0) assignmentWhere.student = studentFilter;
+  if (!enrollmentAware && Object.keys(studentFilter).length > 0) {
+    assignmentWhere.student = studentFilter;
+  } else if (assignmentAndClauses.length > 0) {
+    assignmentWhere.AND = assignmentAndClauses;
+  }
 
   const paymentInclude = {
     student: {
@@ -114,11 +164,22 @@ async function queryReportData(params: {
         batch: { select: { id: true, name: true, code: true } },
       },
     },
+    enrollment: {
+      select: {
+        id: true,
+        batchId: true,
+        branchId: true,
+        rollNumber: true,
+        studentReferenceSnapshot: true,
+        branch: { select: { id: true, name: true } },
+        batch: { select: { id: true, name: true, code: true } },
+      },
+    },
     branch: { select: { id: true, name: true, code: true } },
-    receipt: { select: { id: true, receiptNumber: true } },
+    receipt: { select: { id: true, receiptNumber: true, studentReferenceSnapshot: true } },
   };
 
-  const [payments, unclippedPayments, assignments, branches, batches] = await Promise.all([
+  const [rawPayments, rawUnclippedPayments, rawAssignments, branches, batches] = await Promise.all([
     prisma.feePayment.findMany({
       where: paymentWhere,
       include: paymentInclude,
@@ -134,6 +195,20 @@ async function queryReportData(params: {
     prisma.studentFeeAssignment.findMany({
       where: assignmentWhere,
       include: {
+        enrollment: {
+          select: {
+            id: true,
+            batchId: true,
+            branchId: true,
+            rollNumber: true,
+            studentReferenceSnapshot: true,
+            status: true,
+            isActive: true,
+            isArchived: true,
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
+            batch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true, deletedAt: true } },
+          },
+        },
         student: {
           select: {
             id: true,
@@ -169,6 +244,58 @@ async function queryReportData(params: {
       include: { course: { select: { name: true } } },
     }),
   ]);
+
+  const normalizePaymentRow = (p: (typeof rawPayments)[number]) => {
+    const enr = p.enrollment;
+    if (!enr) return p;
+    const effectiveBranch = enr.branch ?? p.branch;
+    const effectiveBatch = enr.batch;
+    const effectiveRoll = enr.rollNumber ?? p.student.rollNumber;
+    const studentReference =
+      enr.studentReferenceSnapshot ||
+      p.receipt?.studentReferenceSnapshot ||
+      buildStudentReferenceFromRelations({
+        studentCode: p.student.studentCode,
+        rollNumber: effectiveRoll,
+        branch: effectiveBranch,
+        batch: effectiveBatch,
+      });
+    return {
+      ...p,
+      student: {
+        ...p.student,
+        rollNumber: effectiveRoll,
+        batch: effectiveBatch,
+        studentReference,
+      },
+    };
+  };
+
+  const payments = rawPayments.map(normalizePaymentRow);
+  const unclippedPayments = rawUnclippedPayments ? rawUnclippedPayments.map(normalizePaymentRow) : null;
+  const assignments = rawAssignments.map((a) => {
+    const enr = a.enrollment;
+    if (!enr) return a;
+    const effectiveRoll = enr.rollNumber ?? a.student.rollNumber;
+    const studentReference =
+      enr.studentReferenceSnapshot ||
+      buildStudentReferenceFromRelations({
+        studentCode: a.student.studentCode,
+        rollNumber: effectiveRoll,
+        branch: enr.branch,
+        batch: enr.batch,
+      });
+    return {
+      ...a,
+      student: {
+        ...a.student,
+        rollNumber: effectiveRoll,
+        branch: enr.branch,
+        batch: enr.batch,
+        studentReference,
+      },
+    };
+  });
 
   const branchesWithPayments = new Set<string>(payments.map((p) => p.branchId));
   const relevantBranches = branches.filter(
@@ -369,7 +496,9 @@ router.get(
       assignmentId: a.id,
       studentId: a.student.id,
       studentCode: a.student.studentCode,
-      studentReference: buildStudentReferenceFromRelations(a.student),
+      studentReference:
+        (a.student as { studentReference?: string }).studentReference ||
+        buildStudentReferenceFromRelations(a.student),
       rollNumber: a.student.rollNumber,
       studentName: a.student.fullName,
       mobile: a.student.mobile,
@@ -392,7 +521,9 @@ router.get(
       assignmentId: a.id,
       studentId: a.student.id,
       studentCode: a.student.studentCode,
-      studentReference: buildStudentReferenceFromRelations(a.student),
+      studentReference:
+        (a.student as { studentReference?: string }).studentReference ||
+        buildStudentReferenceFromRelations(a.student),
       rollNumber: a.student.rollNumber,
       studentName: a.student.fullName,
       mobile: a.student.mobile,
@@ -406,14 +537,18 @@ router.get(
       ...p,
       student: {
         ...p.student,
-        studentReference: buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
+        studentReference:
+          (p.student as { studentReference?: string }).studentReference ||
+          buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
       },
     }));
     const enrichedRefunds = refundPayments.map((p) => ({
       ...p,
       student: {
         ...p.student,
-        studentReference: buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
+        studentReference:
+          (p.student as { studentReference?: string }).studentReference ||
+          buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
       },
     }));
 
@@ -509,7 +644,9 @@ router.get(
       });
       sheetName = reportType === 'overdue' ? 'Overdue Fees' : 'Pending Fees';
       rows = filtered.map((a) => ({
-        'Student Reference': buildStudentReferenceFromRelations(a.student),
+        'Student Reference':
+          (a.student as { studentReference?: string }).studentReference ||
+          buildStudentReferenceFromRelations(a.student),
         'Roll Number': a.student.rollNumber || '',
         'Student Name': a.student.fullName,
         Mobile: a.student.mobile,
@@ -577,7 +714,9 @@ router.get(
       rows = assignments
         .filter((a) => Number(a.discountAmount) + Number(a.scholarshipAmount) > 0)
         .map((a) => ({
-          'Student Reference': buildStudentReferenceFromRelations(a.student),
+          'Student Reference':
+            (a.student as { studentReference?: string }).studentReference ||
+            buildStudentReferenceFromRelations(a.student),
           'Roll Number': a.student.rollNumber || '',
           'Student Name': a.student.fullName,
           Batch: a.student.batch.name,
@@ -605,7 +744,9 @@ router.get(
       rows = payments.map((p) => ({
         Date: p.paymentDate.toISOString().slice(0, 10),
         'Receipt Number': p.receipt?.receiptNumber || '-',
-        'Student Reference': buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
+        'Student Reference':
+          (p.student as { studentReference?: string }).studentReference ||
+          buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
         'Roll Number': p.student.rollNumber || '',
         'Student Name': p.student.fullName,
         Batch: p.student.batch.name,

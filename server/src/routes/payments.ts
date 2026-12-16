@@ -6,8 +6,11 @@ import { requirePermission, requireRoles, resolveBranchFilter } from '../middlew
 import { validateBody } from '../middleware/validate.js';
 import { AppError } from '../middleware/errorHandler.js';
 import {
+  hasEnrollmentModel,
   isBatchOperational,
   isBranchOperational,
+  isEnrollmentInArchivedScope,
+  isEnrollmentOperational,
   isStudentInArchivedScope,
 } from '../services/archiveService.js';
 import { recordAuditLog } from '../services/auditLog.js';
@@ -23,7 +26,7 @@ import {
   normalizeStudentTypeFilter,
 } from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
-import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
+import { buildStudentReferenceFromRelations, formatStudentReference } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -57,6 +60,7 @@ router.get('/', authenticate, async (req, res) => {
     academicYearId,
     classId,
     batchId,
+    enrollmentId,
     studentType,
     method,
     paymentMethod,
@@ -66,7 +70,9 @@ router.get('/', authenticate, async (req, res) => {
     fromDate,
     toDate,
   } = req.query as Record<string, string | undefined>;
+  const enrollmentAware = hasEnrollmentModel(prisma);
   const where: Record<string, unknown> = {};
+  const andClauses: Record<string, unknown>[] = [];
 
   if (req.user!.roleType === RoleType.STUDENT) {
     where.studentId = req.user!.studentId;
@@ -96,17 +102,50 @@ router.get('/', authenticate, async (req, res) => {
     if (studentId && studentId !== 'ALL') where.studentId = studentId;
   }
 
+  if (enrollmentId && enrollmentId !== 'ALL') where.enrollmentId = enrollmentId;
+
   const parsedMethod = buildPaymentMethodPrismaFilter(paymentMethod ?? method);
   if (parsedMethod) where.paymentMethod = parsedMethod;
   if (status && status !== 'ALL') where.status = status;
 
-  const studentFilter: Record<string, unknown> = {};
-  if (academicYearId && academicYearId !== 'ALL') studentFilter.academicYearId = academicYearId;
-  if (classId && classId !== 'ALL') studentFilter.classId = classId;
-  if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
   const parsedStudentType = normalizeStudentTypeFilter(studentType);
-  if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
-  if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+  if (parsedStudentType !== undefined) {
+    where.student = { studentType: parsedStudentType };
+  }
+
+  if (enrollmentAware) {
+    if (academicYearId && academicYearId !== 'ALL') {
+      andClauses.push({
+        OR: [
+          { enrollment: { academicYearId } },
+          { enrollmentId: null, student: { academicYearId } },
+        ],
+      });
+    }
+    if (classId && classId !== 'ALL') {
+      andClauses.push({
+        OR: [
+          { enrollment: { classId } },
+          { enrollmentId: null, student: { classId } },
+        ],
+      });
+    }
+    if (batchId && batchId !== 'ALL') {
+      andClauses.push({
+        OR: [
+          { enrollment: { batchId } },
+          { enrollmentId: null, student: { batchId } },
+        ],
+      });
+    }
+  } else {
+    const studentFilter: Record<string, unknown> = {};
+    if (academicYearId && academicYearId !== 'ALL') studentFilter.academicYearId = academicYearId;
+    if (classId && classId !== 'ALL') studentFilter.classId = classId;
+    if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
+    if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
+    if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+  }
 
   if (fromDate || toDate) {
     const range: { gte?: Date; lte?: Date } = {};
@@ -116,14 +155,27 @@ router.get('/', authenticate, async (req, res) => {
   }
 
   if (search) {
-    where.OR = [
-      { referenceNumber: { contains: search, mode: 'insensitive' } },
-      { receipt: { receiptNumber: { contains: search, mode: 'insensitive' } } },
-      { student: { fullName: { contains: search, mode: 'insensitive' } } },
-      { student: { rollNumber: { contains: search, mode: 'insensitive' } } },
-      { student: { studentCode: { contains: search, mode: 'insensitive' } } },
-      { student: { batch: { name: { contains: search, mode: 'insensitive' } } } },
-    ];
+    andClauses.push({
+      OR: [
+        { referenceNumber: { contains: search, mode: 'insensitive' } },
+        { receipt: { receiptNumber: { contains: search, mode: 'insensitive' } } },
+        ...(enrollmentAware
+          ? [
+              { enrollment: { rollNumber: { contains: search, mode: 'insensitive' } } },
+              { enrollment: { studentReferenceSnapshot: { contains: search, mode: 'insensitive' } } },
+              { enrollment: { batch: { name: { contains: search, mode: 'insensitive' } } } },
+            ]
+          : []),
+        { student: { fullName: { contains: search, mode: 'insensitive' } } },
+        { student: { rollNumber: { contains: search, mode: 'insensitive' } } },
+        { student: { studentCode: { contains: search, mode: 'insensitive' } } },
+        { student: { batch: { name: { contains: search, mode: 'insensitive' } } } },
+      ],
+    });
+  }
+
+  if (andClauses.length > 0) {
+    where.AND = andClauses;
   }
 
   const payments = await prisma.feePayment.findMany({
@@ -144,6 +196,21 @@ router.get('/', authenticate, async (req, res) => {
           batch: { select: { id: true, code: true, name: true } },
         },
       },
+      ...(enrollmentAware
+        ? {
+            enrollment: {
+              select: {
+                id: true,
+                batchId: true,
+                branchId: true,
+                rollNumber: true,
+                studentReferenceSnapshot: true,
+                branch: { select: { id: true, name: true } },
+                batch: { select: { id: true, code: true, name: true } },
+              },
+            },
+          }
+        : {}),
       branch: { select: { id: true, name: true, code: true } },
       feeAssignment: { select: { id: true, title: true, remainingAmount: true, totalPayable: true, status: true } },
       recordedBy: { select: { fullName: true } },
@@ -152,13 +219,42 @@ router.get('/', authenticate, async (req, res) => {
   });
 
   res.json(
-    payments.map((p) => ({
-      ...p,
-      student: {
-        ...p.student,
-        studentReference: buildStudentReferenceFromRelations({ ...p.student, branch: p.branch }),
-      },
-    }))
+    payments.map((p) => {
+      const enr = (
+        p as {
+          enrollment?: {
+            id: string;
+            batchId: string;
+            branchId: string;
+            rollNumber: string | null;
+            studentReferenceSnapshot: string | null;
+            branch?: { id: string; name: string } | null;
+            batch?: { id: string; code: string; name: string } | null;
+          } | null;
+        }
+      ).enrollment;
+      const effectiveBatch = enr?.batch ?? p.student.batch;
+      const effectiveBranch = enr?.branch ?? p.branch;
+      const effectiveRoll = enr?.rollNumber ?? p.student.rollNumber;
+      const studentReference =
+        enr?.studentReferenceSnapshot ||
+        p.receipt?.studentReferenceSnapshot ||
+        buildStudentReferenceFromRelations({
+          studentCode: p.student.studentCode,
+          rollNumber: effectiveRoll,
+          branch: effectiveBranch,
+          batch: effectiveBatch,
+        });
+      return {
+        ...p,
+        student: {
+          ...p.student,
+          rollNumber: effectiveRoll,
+          batch: effectiveBatch,
+          studentReference,
+        },
+      };
+    })
   );
 });
 
@@ -186,6 +282,7 @@ router.post(
       }
     }
 
+    const enrollmentAware = hasEnrollmentModel(prisma);
     const assignment = await prisma.studentFeeAssignment.findUnique({
       where: { id: body.feeAssignmentId },
       include: {
@@ -197,6 +294,18 @@ router.post(
             batch: true,
           },
         },
+        ...(enrollmentAware
+          ? {
+              enrollment: {
+                include: {
+                  branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
+                  course: true,
+                  academicClass: true,
+                  batch: true,
+                },
+              },
+            }
+          : {}),
       },
     });
 
@@ -205,51 +314,85 @@ router.post(
       return;
     }
 
+    const assignmentEnrollment = (
+      assignment as {
+        enrollment?: {
+          id: string;
+          branchId: string;
+          batchId: string;
+          rollNumber: string | null;
+          studentReferenceSnapshot: string | null;
+          status: StudentStatus;
+          isActive: boolean;
+          isArchived: boolean;
+          deletedAt: Date | null;
+          branch?: { id: string; name: string; isActive: boolean; isArchived: boolean } | null;
+          course?: { name: string } | null;
+          academicClass?: { name: string } | null;
+          batch: { id: string; code: string; name: string; isActive: boolean; isArchived: boolean; deletedAt: Date | null };
+        } | null;
+      }
+    ).enrollment;
+
+    const effectiveBranchId = assignmentEnrollment?.branchId ?? assignment.student.branchId;
+    const effectiveBranch = assignmentEnrollment?.branch ?? assignment.student.branch;
+    const effectiveBatchId = assignmentEnrollment?.batchId ?? assignment.student.batchId;
+    const effectiveBatch = assignmentEnrollment?.batch ?? assignment.student.batch;
+    const effectiveCourseName = assignmentEnrollment?.course?.name ?? assignment.student.course?.name ?? '';
+    const effectiveClassName = assignmentEnrollment?.academicClass?.name ?? assignment.student.academicClass?.name ?? '';
+    const effectiveRollNumber = assignmentEnrollment?.rollNumber ?? assignment.student.rollNumber;
+    const effectiveReferenceSnapshot =
+      assignmentEnrollment?.studentReferenceSnapshot ||
+      formatStudentReference({
+        batchCode: effectiveBatch?.code,
+        batchName: effectiveBatch?.name,
+        branchName: effectiveBranch?.name,
+        rollNumber: effectiveRollNumber,
+        studentCode: assignment.student.studentCode,
+      });
+
     if (
       req.user!.roleType !== RoleType.SUPER_ADMIN &&
       req.user!.branchId &&
-      assignment.student.branchId !== req.user!.branchId
+      effectiveBranchId !== req.user!.branchId
     ) {
       res.status(403).json({ error: 'Cannot record payment outside your branch' });
       return;
     }
 
-    if (
-      (assignment.student as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch &&
-      !isBranchOperational(
-        (assignment.student as { branch?: { isActive?: boolean; isArchived?: boolean } | null }).branch
-      )
-    ) {
+    if (effectiveBranch && !isBranchOperational(effectiveBranch)) {
       res.status(409).json({
         error: 'Cannot record payment because this student belongs to an archived or inactive branch. Restore the branch first.',
       });
       return;
     }
 
-    if (
-      assignment.student.batch?.deletedAt ||
-      (assignment.student.batch && !isBatchOperational(assignment.student.batch))
-    ) {
+    if (effectiveBatch?.deletedAt || (effectiveBatch && !isBatchOperational(effectiveBatch))) {
       res.status(409).json({
         error: 'Cannot record payment because this student belongs to a deleted or archived batch. Restore the batch first.',
       });
       return;
     }
 
-    if ((assignment.student as { isArchived?: boolean | null }).isArchived) {
+    if (
+      assignmentEnrollment
+        ? assignmentEnrollment.isArchived || Boolean(assignmentEnrollment.deletedAt)
+        : (assignment.student as { isArchived?: boolean | null }).isArchived
+    ) {
       res.status(409).json({
-        error: 'Cannot record payment because this student is archived. Restore the student first.',
+        error: 'Cannot record payment because this enrollment or student is archived. Restore it first.',
       });
       return;
     }
 
     if (
       assignment.status === FeeStatus.CANCELLED ||
-      assignment.student.status === StudentStatus.LEFT ||
-      assignment.student.isActive === false
+      (assignmentEnrollment
+        ? !isEnrollmentOperational(assignmentEnrollment)
+        : assignment.student.status === StudentStatus.LEFT || assignment.student.isActive === false)
     ) {
       res.status(409).json({
-        error: 'Cannot record payment because this student has been withdrawn or the fee assignment is closed.',
+        error: 'Cannot record payment because this enrollment is closed or the student has been withdrawn.',
       });
       return;
     }
@@ -270,7 +413,7 @@ router.post(
     const result = await prisma.$transaction(async (tx) => {
       if (typeof (tx as { batch?: { findUnique?: unknown } }).batch?.findUnique === 'function') {
         const liveBatch = await tx.batch.findUnique({
-          where: { id: assignment.student.batchId },
+          where: { id: effectiveBatchId },
           select: {
             deletedAt: true,
             isArchived: true,
@@ -293,8 +436,9 @@ router.post(
       const payment = await tx.feePayment.create({
         data: {
           studentId: assignment.studentId,
+          ...(assignmentEnrollment ? { enrollmentId: assignmentEnrollment.id } : {}),
           feeAssignmentId: assignment.id,
-          branchId: assignment.student.branchId,
+          branchId: effectiveBranchId,
           amount: roundMoney(body.amount),
           paymentDate,
           paymentMethod: body.paymentMethod,
@@ -308,7 +452,7 @@ router.post(
 
       const updatedAssignment = await recalculateAssignmentTx(tx, assignment.id);
       const receiptNumber = await nextReceiptNumber(tx, {
-        branchId: assignment.student.branchId,
+        branchId: effectiveBranchId,
         academicYearId: assignment.academicYearId,
         paymentDate,
       });
@@ -318,12 +462,19 @@ router.post(
           receiptNumber,
           feePaymentId: payment.id,
           studentId: assignment.studentId,
-          branchId: assignment.student.branchId,
+          ...(assignmentEnrollment ? { enrollmentId: assignmentEnrollment.id } : {}),
+          branchId: effectiveBranchId,
           studentName: assignment.student.fullName,
           studentCode: assignment.student.studentCode,
-          className: assignment.student.academicClass?.name || '',
-          courseName: assignment.student.course?.name || '',
-          batchName: assignment.student.batch.name,
+          className: effectiveClassName,
+          courseName: effectiveCourseName,
+          batchName: effectiveBatch.name,
+          ...(assignmentEnrollment || effectiveRollNumber || effectiveReferenceSnapshot
+            ? {
+                rollNumberSnapshot: effectiveRollNumber ?? null,
+                studentReferenceSnapshot: effectiveReferenceSnapshot,
+              }
+            : {}),
           totalCourseFees: Number(assignment.totalPayable),
           previouslyPaid,
           amountPaid: roundMoney(body.amount),
@@ -342,10 +493,10 @@ router.post(
           studentId: assignment.studentId,
           type: NotificationType.PAYMENT_SUCCESS,
           title: `${modeLabel} Fee Payment Recorded`,
-          message: `${modeLabel} payment of INR ${body.amount.toLocaleString('en-IN')} received. Receipt ${receiptNumber} issued.`,
+          message: `${modeLabel} payment of INR ${body.amount.toLocaleString('en-IN')} received for ${effectiveBatch.name}. Receipt ${receiptNumber} issued.`,
           dedupeKeyBase: `pay:${payment.id}`,
           includeAdmins: true,
-          metadata: { receiptId: receipt.id, receiptNumber },
+          metadata: { receiptId: receipt.id, receiptNumber, enrollmentId: assignmentEnrollment?.id },
         },
         tx
       );
@@ -355,11 +506,11 @@ router.post(
           userId: req.user!.id,
           userName: req.user!.fullName,
           userRole: req.user!.roleType,
-          branchId: assignment.student.branchId,
+          branchId: effectiveBranchId,
           action: 'PAYMENT_RECORDED',
           entityType: 'FeePayment',
           entityId: payment.id,
-          description: `Recorded ${modeLabel.toUpperCase()} payment of INR ${body.amount} for ${assignment.student.fullName} (Receipt ${receiptNumber})`,
+          description: `Recorded ${modeLabel.toUpperCase()} payment of INR ${body.amount} for ${assignment.student.fullName} (${effectiveBatch.name}, Receipt ${receiptNumber})`,
           ipAddress: req.ip,
         },
         tx
@@ -379,6 +530,7 @@ router.post(
   validateBody(correctionSchema),
   async (req, res) => {
     const body = req.body as z.infer<typeof correctionSchema>;
+    const enrollmentAware = hasEnrollmentModel(prisma);
     const original = await prisma.feePayment.findUnique({
       where: { id: body.originalPaymentId },
       include: {
@@ -388,6 +540,16 @@ router.post(
             batch: { select: { deletedAt: true, isArchived: true, isActive: true } },
           },
         },
+        ...(enrollmentAware
+          ? {
+              enrollment: {
+                include: {
+                  branch: { select: { isActive: true, isArchived: true } },
+                  batch: { select: { deletedAt: true, isArchived: true, isActive: true } },
+                },
+              },
+            }
+          : {}),
       },
     });
 
@@ -399,9 +561,10 @@ router.post(
       res.status(403).json({ error: 'Access denied' });
       return;
     }
-    if (isStudentInArchivedScope(original.student)) {
+    const origEnrollment = (original as { enrollment?: Parameters<typeof isEnrollmentInArchivedScope>[0] | null }).enrollment;
+    if (origEnrollment ? isEnrollmentInArchivedScope(origEnrollment) : isStudentInArchivedScope(original.student)) {
       res.status(409).json({
-        error: 'Cannot record payment correction for an archived student, batch, or branch. Restore it first.',
+        error: 'Cannot record payment correction for an archived enrollment, batch, or branch. Restore it first.',
       });
       return;
     }
@@ -410,6 +573,7 @@ router.post(
       const correction = await tx.feePayment.create({
         data: {
           studentId: original.studentId,
+          ...(original.enrollmentId ? { enrollmentId: original.enrollmentId } : {}),
           feeAssignmentId: original.feeAssignmentId,
           branchId: original.branchId,
           amount: roundMoney(body.adjustmentAmount),
@@ -457,6 +621,7 @@ router.post(
   validateBody(refundSchema),
   async (req, res) => {
     const body = req.body as z.infer<typeof refundSchema>;
+    const enrollmentAware = hasEnrollmentModel(prisma);
     const original = await prisma.feePayment.findUnique({
       where: { id: body.originalPaymentId },
       include: {
@@ -466,6 +631,16 @@ router.post(
             batch: { select: { deletedAt: true, isArchived: true, isActive: true } },
           },
         },
+        ...(enrollmentAware
+          ? {
+              enrollment: {
+                include: {
+                  branch: { select: { isActive: true, isArchived: true } },
+                  batch: { select: { deletedAt: true, isArchived: true, isActive: true } },
+                },
+              },
+            }
+          : {}),
         transaction: true,
       },
     });
@@ -482,9 +657,10 @@ router.post(
       res.status(403).json({ error: 'Access denied' });
       return;
     }
-    if (isStudentInArchivedScope(original.student)) {
+    const refundEnrollment = (original as { enrollment?: Parameters<typeof isEnrollmentInArchivedScope>[0] | null }).enrollment;
+    if (refundEnrollment ? isEnrollmentInArchivedScope(refundEnrollment) : isStudentInArchivedScope(original.student)) {
       res.status(409).json({
-        error: 'Cannot issue fee refund for an archived student, batch, or branch. Restore it first.',
+        error: 'Cannot issue fee refund for an archived enrollment, batch, or branch. Restore it first.',
       });
       return;
     }
@@ -507,6 +683,7 @@ router.post(
       const refundEntry = await tx.feePayment.create({
         data: {
           studentId: original.studentId,
+          ...(original.enrollmentId ? { enrollmentId: original.enrollmentId } : {}),
           feeAssignmentId: original.feeAssignmentId,
           branchId: original.branchId,
           amount: -roundMoney(body.refundAmount),

@@ -141,6 +141,7 @@ export interface BatchItem {
 export interface FeeAssignmentItem {
   id: string;
   studentId: string;
+  enrollmentId?: string | null;
   title: string;
   feeType: string;
   frequency: string;
@@ -155,6 +156,18 @@ export interface FeeAssignmentItem {
   status: FeeStatus;
   dueDate: string;
   notes: string | null;
+  enrollment?: {
+    id: string;
+    batchId: string;
+    branchId: string;
+    rollNumber?: string | null;
+    studentReferenceSnapshot?: string | null;
+    status?: StudentStatus;
+    isActive?: boolean;
+    isArchived?: boolean;
+    branch?: { id: string; name: string; isActive?: boolean; isArchived?: boolean } | null;
+    batch?: { id: string; code?: string; name: string; isActive?: boolean; isArchived?: boolean; deletedAt?: string | null } | null;
+  } | null;
   student?: {
     id: string;
     studentCode: string;
@@ -178,10 +191,13 @@ export interface ReceiptItem {
   receiptNumber: string;
   feePaymentId: string;
   studentId: string;
+  enrollmentId?: string | null;
   branchId: string;
   studentName: string;
   studentCode: string;
   studentReference?: string;
+  rollNumberSnapshot?: string | null;
+  studentReferenceSnapshot?: string | null;
   className?: string;
   courseName?: string;
   batchName: string | null;
@@ -196,6 +212,15 @@ export interface ReceiptItem {
   paymentDate: string;
   issuedBy: string;
   branch?: BranchItem;
+  enrollment?: {
+    id: string;
+    batchId: string;
+    branchId?: string;
+    rollNumber?: string | null;
+    studentReferenceSnapshot?: string | null;
+    branch?: { id?: string; name: string } | null;
+    batch?: { id?: string; code?: string; name: string } | null;
+  } | null;
   student?: {
     id?: string;
     studentCode?: string;
@@ -230,6 +255,7 @@ export interface ReceiptItem {
 export interface PaymentItem {
   id: string;
   studentId: string;
+  enrollmentId?: string | null;
   feeAssignmentId: string;
   amount: number | string;
   paymentDate: string;
@@ -241,6 +267,14 @@ export interface PaymentItem {
   isRefund: boolean;
   correctionReason: string | null;
   recordedBy?: { fullName: string } | null;
+  enrollment?: {
+    id: string;
+    batchId: string;
+    rollNumber?: string | null;
+    studentReferenceSnapshot?: string | null;
+    batch?: { id?: string; code?: string; name: string } | null;
+    branch?: { id?: string; name: string } | null;
+  } | null;
   student?: {
     id: string;
     studentCode: string;
@@ -257,6 +291,111 @@ export interface PaymentItem {
   branch?: { id?: string; name: string; code?: string };
   feeAssignment?: { id: string; title: string; remainingAmount: number | string; status: FeeStatus };
   receipt?: ReceiptItem | null;
+}
+
+export interface StudentBatchEnrollmentItem {
+  id: string;
+  studentId: string;
+  branchId: string;
+  batchId: string;
+  rollNumber?: string | null;
+  studentReferenceSnapshot?: string | null;
+  studentReference: string;
+  admissionDate: string;
+  totalCourseFees: number | string;
+  discount: number | string;
+  feeFrequency: string;
+  status: StudentStatus;
+  isActive: boolean;
+  isPrimary: boolean;
+  isArchived: boolean;
+  isArchivedScope?: boolean;
+  isOperational?: boolean;
+  archivedAt?: string | null;
+  archiveSource?: ArchiveSource | null;
+  archiveReason?: string | null;
+  withdrawnAt?: string | null;
+  withdrawnReason?: string | null;
+  completedAt?: string | null;
+  promotedFromEnrollmentId?: string | null;
+  branch: { id: string; name: string; code: string; isActive?: boolean; isArchived?: boolean };
+  batch: {
+    id: string;
+    name: string;
+    code: string;
+    timing?: string;
+    isActive?: boolean;
+    isArchived?: boolean;
+    deletedAt?: string | null;
+  };
+  academicYear?: AcademicYearItem | null;
+  feeSummary?: {
+    totalPayable: number;
+    totalPaid: number;
+    totalRemaining: number;
+    rawRemaining?: number;
+    status: FeeStatus;
+  };
+}
+
+export interface StudentMatchEnrollmentSummary {
+  id: string;
+  batchId: string;
+  batchName: string;
+  batchCode: string;
+  branchId: string;
+  branchName: string;
+  academicYearName: string | null;
+  rollNumber: string | null;
+  studentReference: string;
+  admissionDate: string;
+  status: StudentStatus;
+  isActive: boolean;
+  isArchived: boolean;
+  isOperational: boolean;
+}
+
+export interface StudentMatchItem {
+  id: string;
+  studentCode: string;
+  fullName: string;
+  firstName: string | null;
+  fatherName: string | null;
+  surname: string | null;
+  mobile: string;
+  alternateMobile: string | null;
+  email: string | null;
+  branchId: string;
+  branchName: string;
+  currentBatchId: string;
+  currentBatchName: string;
+  currentBatchCode: string;
+  currentRollNumber: string | null;
+  status: StudentStatus;
+  isActive: boolean;
+  isArchived: boolean;
+  alreadyEnrolledInTargetBatch: boolean;
+  targetBatchEnrollmentStatus: string | null;
+  matchReasons: string[];
+  recommendedAction:
+    | 'BLOCK_DUPLICATE_BATCH'
+    | 'PROMOTE_OR_ENROLL'
+    | 'ENROLL_NEW_BATCH'
+    | 'SEPARATE_SIBLING_ALLOWED';
+  enrollments: StudentMatchEnrollmentSummary[];
+}
+
+export interface StudentMatchCheckResponse {
+  hasMatches: boolean;
+  matches: StudentMatchItem[];
+}
+
+export interface EnrollExistingStudentResponse {
+  student: StudentListItem | null;
+  enrollment: StudentBatchEnrollmentItem;
+  studentReference: string;
+  feeAssignment: FeeAssignmentItem;
+  initialReceipt?: { id: string; receiptNumber: string } | null;
 }
 
 export interface StudentListItem {
@@ -306,6 +445,18 @@ export interface StudentListItem {
   };
 }
 
+export type BatchImportMatchStatus =
+  | 'NEW_STUDENT'
+  | 'EXISTING_STUDENT_MATCH'
+  | 'ALREADY_ENROLLED_IN_TARGET_BATCH'
+  | 'ROLL_NUMBER_CONFLICT';
+
+export type BatchImportResolutionAction =
+  | 'NEW_STUDENT'
+  | 'ENROLL_EXISTING'
+  | 'CREATE_NEW_STUDENT'
+  | 'SKIP';
+
 export interface BatchImportPreviewRow {
   rowNumber: number;
   firstName: string;
@@ -328,6 +479,10 @@ export interface BatchImportPreviewRow {
   isValid: boolean;
   isDuplicate: boolean;
   duplicateReason?: string;
+  matchStatus?: BatchImportMatchStatus;
+  needsResolution?: boolean;
+  suggestedAction?: BatchImportResolutionAction;
+  matchedStudents?: StudentMatchItem[];
   errors: string[];
 }
 
@@ -351,6 +506,8 @@ export interface BatchImportPreviewResponse {
   validCount: number;
   invalidCount: number;
   duplicateCount: number;
+  matchedExistingCount?: number;
+  needsResolutionCount?: number;
   importableCount: number;
   capacityExceeded: boolean;
   capacityMessage?: string;
@@ -359,6 +516,9 @@ export interface BatchImportPreviewResponse {
 
 export interface BatchImportCommitResponse {
   importedCount: number;
+  createdNewCount?: number;
+  enrolledExistingCount?: number;
+  skippedCount?: number;
   failedCount: number;
   failedRows: { rowNumber: number; fullName: string; reason: string }[];
   batch: {
@@ -381,6 +541,8 @@ export interface BatchImportCommitResponse {
     fullName: string;
     mobile: string;
     studentType: StudentType;
+    action?: 'CREATED' | 'CREATED_SHARED_CONTACT' | 'ENROLLED_EXISTING';
+    enrollmentId?: string;
   }[];
 }
 
@@ -461,10 +623,16 @@ export interface StudentDetailResponse extends Omit<StudentListItem, 'feeSummary
     relation: string;
     parent: { id: string; fullName: string; mobile: string; email: string | null };
   }[];
+  enrollments?: StudentBatchEnrollmentItem[];
   feeAssignments: FeeAssignmentItem[];
   payments: PaymentItem[];
   receipts: ReceiptItem[];
   feeSummary?: {
+    totalPayable: number;
+    totalPaid: number;
+    totalRemaining: number;
+  };
+  historicalFeeSummary?: {
     totalPayable: number;
     totalPaid: number;
     totalRemaining: number;
@@ -696,6 +864,7 @@ export interface ArchivedBranchRecord {
 
 export interface ArchivedStudentRecord {
   id: string;
+  enrollmentId?: string;
   studentCode: string;
   studentReference: string;
   rollNumber: string | null;

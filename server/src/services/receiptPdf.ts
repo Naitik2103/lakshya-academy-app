@@ -1,7 +1,10 @@
 import type { AcademySettings, Branch, PaymentRecordStatus, Receipt, StudentType } from '@prisma/client';
 import { formatPaymentMethodLabel, formatStudentTypeLabel } from '../utils/feeClassification.js';
 import { amountToIndianWords } from '../utils/numberToWords.js';
-import { formatStudentReference } from '../utils/studentReference.js';
+import {
+  resolveReceiptRollNumber,
+  resolveReceiptStudentReference,
+} from '../utils/studentReference.js';
 import {
   formatGstinDisplay,
   formatIndianCurrency,
@@ -33,6 +36,12 @@ export interface ReceiptPdfEnrichment {
     branch?: { name?: string | null } | null;
     academicYear?: { name: string } | null;
     parents?: { parent: { fullName: string; mobile: string } }[];
+  } | null;
+  enrollment?: {
+    rollNumber?: string | null;
+    studentReferenceSnapshot?: string | null;
+    branch?: { name?: string | null } | null;
+    batch?: { code?: string | null; name?: string | null } | null;
   } | null;
 }
 
@@ -113,22 +122,35 @@ export async function buildReceiptPdfBuffer(params: {
     enrichment?.student?.parents?.[0]?.parent.mobile ||
     undefined;
 
-  const studentReference = formatStudentReference({
-    batchCode: enrichment?.student?.batch?.code,
-    batchName: enrichment?.student?.batch?.name ?? receipt.batchName,
-    branchName: enrichment?.student?.branch?.name ?? branch?.name,
-    rollNumber: enrichment?.student?.rollNumber,
+  const receiptWithSnapshots = receipt as Receipt & {
+    rollNumberSnapshot?: string | null;
+    studentReferenceSnapshot?: string | null;
+    enrollmentId?: string | null;
+  };
+  const refSource = {
     studentCode: receipt.studentCode,
-  });
+    batchName: receipt.batchName,
+    rollNumberSnapshot: receiptWithSnapshots.rollNumberSnapshot ?? null,
+    studentReferenceSnapshot: receiptWithSnapshots.studentReferenceSnapshot ?? null,
+    enrollmentId: receiptWithSnapshots.enrollmentId ?? null,
+    branch,
+    enrollment: enrichment?.enrollment ?? null,
+    student: enrichment?.student ?? null,
+  };
+  const resolvedRollNumber = resolveReceiptRollNumber(refSource);
+  const studentReference = resolveReceiptStudentReference(refSource);
 
   const studentMeta: PdfMetaItem[] = [
     { label: 'Student Name', value: receipt.studentName },
     { label: 'Student Reference', value: studentReference },
   ];
-  if (enrichment?.student?.rollNumber) {
-    studentMeta.push({ label: 'Roll Number', value: enrichment.student.rollNumber });
+  if (resolvedRollNumber) {
+    studentMeta.push({ label: 'Roll Number', value: resolvedRollNumber });
   }
-  if (branch?.name) studentMeta.push({ label: 'Branch', value: branch.name });
+  const receiptBranchName = enrichment?.enrollment?.branch?.name || branch?.name;
+  if (receiptBranchName) {
+    studentMeta.push({ label: 'Branch', value: receiptBranchName });
+  }
   if (receipt.batchName) studentMeta.push({ label: 'Batch', value: receipt.batchName });
   if (enrichment?.student?.studentType) {
     studentMeta.push({ label: 'Student Type', value: formatStudentTypeLabel(enrichment.student.studentType) });

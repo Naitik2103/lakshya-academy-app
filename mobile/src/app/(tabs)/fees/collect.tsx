@@ -56,9 +56,22 @@ export default function CollectFeeScreen() {
 
   const assignments = useMemo(
     () =>
-      (studentDetailQuery.data?.feeAssignments ?? []).filter(
-        (a) => Number(a.remainingAmount) > 0 && a.status !== 'CANCELLED'
-      ),
+      (studentDetailQuery.data?.feeAssignments ?? []).filter((a) => {
+        if (Number(a.remainingAmount) <= 0 || a.status === 'CANCELLED') return false;
+        if (a.enrollment) {
+          if (
+            a.enrollment.isArchived ||
+            a.enrollment.status === 'LEFT' ||
+            a.enrollment.branch?.isArchived ||
+            a.enrollment.branch?.isActive === false ||
+            a.enrollment.batch?.isArchived ||
+            a.enrollment.batch?.deletedAt
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }),
     [studentDetailQuery.data]
   );
 
@@ -115,21 +128,41 @@ export default function CollectFeeScreen() {
   const handleSubmit = () => {
     if (collectMutation.isPending) return;
     setErrorMsg(null);
-    if (studentDetailQuery.data?.status === 'LEFT') {
-      setErrorMsg('This student has been withdrawn from active enrollment. New fee payments are blocked.');
-      return;
-    }
-    if (
-      studentDetailQuery.data?.isArchived ||
-      studentDetailQuery.data?.branch?.isArchived ||
-      studentDetailQuery.data?.branch?.isActive === false ||
-      studentDetailQuery.data?.batch?.isArchived ||
-      studentDetailQuery.data?.batch?.deletedAt
-    ) {
-      setErrorMsg(
-        'Cannot collect payment for an archived student, batch, or branch. Restore the archived record from More → Archive first.'
-      );
-      return;
+    const enr = selectedAssignment?.enrollment;
+    if (enr) {
+      if (enr.status === 'LEFT') {
+        setErrorMsg('This student has been withdrawn from the selected batch. New fee payments are blocked.');
+        return;
+      }
+      if (
+        enr.isArchived ||
+        enr.branch?.isArchived ||
+        enr.branch?.isActive === false ||
+        enr.batch?.isArchived ||
+        enr.batch?.deletedAt
+      ) {
+        setErrorMsg(
+          'Cannot collect payment for an archived enrollment, batch, or branch. Restore the archived record from More → Archive first.'
+        );
+        return;
+      }
+    } else {
+      if (studentDetailQuery.data?.status === 'LEFT') {
+        setErrorMsg('This student has been withdrawn from active enrollment. New fee payments are blocked.');
+        return;
+      }
+      if (
+        studentDetailQuery.data?.isArchived ||
+        studentDetailQuery.data?.branch?.isArchived ||
+        studentDetailQuery.data?.branch?.isActive === false ||
+        studentDetailQuery.data?.batch?.isArchived ||
+        studentDetailQuery.data?.batch?.deletedAt
+      ) {
+        setErrorMsg(
+          'Cannot collect payment for an archived student, batch, or branch. Restore the archived record from More → Archive first.'
+        );
+        return;
+      }
     }
     if (!studentId || !assignmentId) {
       setErrorMsg('Select a student and pending fee ledger.');
@@ -232,7 +265,7 @@ export default function CollectFeeScreen() {
               setAmountDraft(found ? String(found.remainingAmount) : null);
             }}
             options={assignments.map((a) => ({
-              label: a.title,
+              label: a.enrollment?.batch?.name ? `${a.title} (${a.enrollment.batch.name})` : a.title,
               subtitle: `Pending: ${formatINR(a.remainingAmount)}`,
               value: a.id,
             }))}

@@ -89,16 +89,190 @@ export function isStudentInArchivedScope(student?: {
   return false;
 }
 
+export interface EnrollmentOperationalLike {
+  id?: string;
+  branchId?: string;
+  batchId?: string;
+  academicYearId?: string | null;
+  courseId?: string | null;
+  classId?: string | null;
+  rollNumber?: string | null;
+  isArchived?: boolean | null;
+  isActive?: boolean | null;
+  isPrimary?: boolean | null;
+  status?: StudentStatus | null;
+  admissionDate?: Date;
+  createdAt?: Date;
+  archivedAt?: Date | null;
+  archiveSource?: ArchiveSource | null;
+  archiveReason?: string | null;
+  archivedByUserId?: string | null;
+  archivedByBranchId?: string | null;
+  archivedByBatchId?: string | null;
+  preArchiveStatus?: StudentStatus | null;
+  branch?: { isActive?: boolean | null; isArchived?: boolean | null } | null;
+  batch?: {
+    isActive?: boolean | null;
+    isArchived?: boolean | null;
+    deletedAt?: Date | null;
+  } | null;
+}
+
+export function hasEnrollmentModel(client: unknown): boolean {
+  const candidate = client as { studentBatchEnrollment?: { findMany?: unknown; create?: unknown } } | null;
+  return Boolean(
+    candidate?.studentBatchEnrollment &&
+      typeof candidate.studentBatchEnrollment.findMany === 'function'
+  );
+}
+
+export function isEnrollmentOperational(enrollment?: EnrollmentOperationalLike | null): boolean {
+  if (!enrollment) return false;
+  if (enrollment.isArchived === true) return false;
+  if (enrollment.isActive === false) return false;
+  if (enrollment.status === StudentStatus.LEFT) return false;
+  if (enrollment.branch && !isBranchOperational(enrollment.branch)) return false;
+  if (enrollment.batch && !isBatchOperational(enrollment.batch)) return false;
+  return true;
+}
+
+export function isEnrollmentInArchivedScope(enrollment?: EnrollmentOperationalLike | null): boolean {
+  if (!enrollment) return true;
+  if (enrollment.isArchived === true) return true;
+  if (enrollment.branch && !isBranchOperational(enrollment.branch)) return true;
+  if (enrollment.batch && (enrollment.batch.isArchived === true || enrollment.batch.deletedAt != null)) {
+    return true;
+  }
+  return false;
+}
+
+export function pickPrimaryEnrollment<T extends EnrollmentOperationalLike>(enrollments: T[]): T | null {
+  if (!enrollments.length) return null;
+  const rank = (e: T): number => {
+    const activeOp = isEnrollmentOperational(e) && e.status === StudentStatus.ACTIVE;
+    if (activeOp) return e.isPrimary ? 5 : 4;
+    if (isEnrollmentOperational(e)) return 3;
+    if (!isEnrollmentInArchivedScope(e)) return 2;
+    return e.isArchived ? 0 : 1;
+  };
+  return [...enrollments].sort((a, b) => {
+    const rDiff = rank(b) - rank(a);
+    if (rDiff !== 0) return rDiff;
+    const admDiff = (b.admissionDate?.getTime() ?? 0) - (a.admissionDate?.getTime() ?? 0);
+    if (admDiff !== 0) return admDiff;
+    return (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0);
+  })[0];
+}
+
+export async function syncStudentPrimaryProjectionTx(
+  tx: Prisma.TransactionClient,
+  studentId: string
+) {
+  if (!hasEnrollmentModel(tx)) {
+    return null;
+  }
+
+  const enrollments = await tx.studentBatchEnrollment.findMany({
+    where: { studentId },
+    include: {
+      branch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true } },
+      batch: {
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          isActive: true,
+          isArchived: true,
+          deletedAt: true,
+        },
+      },
+    },
+    orderBy: [{ isPrimary: 'desc' }, { admissionDate: 'desc' }, { createdAt: 'desc' }],
+  });
+
+  if (!enrollments.length) {
+    return null;
+  }
+
+  const primary = pickPrimaryEnrollment(enrollments)!;
+  const anyActiveOperational = enrollments.some(
+    (e) => isEnrollmentOperational(e) && e.status === StudentStatus.ACTIVE
+  );
+  const anyOperationalNonLeft = enrollments.some((e) => isEnrollmentOperational(e));
+  const anyNonArchived = enrollments.some((e) => !isEnrollmentInArchivedScope(e));
+
+  for (const enr of enrollments) {
+    const shouldBePrimary = enr.id === primary.id;
+    if (enr.isPrimary !== shouldBePrimary) {
+      await tx.studentBatchEnrollment.update({
+        where: { id: enr.id },
+        data: { isPrimary: shouldBePrimary },
+      });
+    }
+  }
+
+  const nextStatus = anyActiveOperational ? StudentStatus.ACTIVE : primary.status;
+  const nextIsActive = anyActiveOperational
+    ? true
+    : anyOperationalNonLeft
+      ? primary.isActive
+      : false;
+  const allArchived = !anyNonArchived;
+
+  await tx.student.update({
+    where: { id: studentId },
+    data: {
+      branchId: primary.branchId,
+      batchId: primary.batchId,
+      academicYearId: primary.academicYearId ?? null,
+      courseId: primary.courseId ?? null,
+      classId: primary.classId ?? null,
+      rollNumber: primary.rollNumber ?? null,
+      status: nextStatus,
+      isActive: nextIsActive,
+      isArchived: allArchived,
+      ...(allArchived
+        ? {
+            archivedAt: primary.archivedAt ?? new Date(),
+            archiveSource: primary.archiveSource ?? ArchiveSource.MANUAL,
+            archiveReason: primary.archiveReason ?? null,
+            archivedByUserId: primary.archivedByUserId ?? null,
+            archivedByBranchId: primary.archivedByBranchId ?? null,
+            archivedByBatchId: primary.archivedByBatchId ?? null,
+            preArchiveStatus: primary.preArchiveStatus ?? primary.status,
+          }
+        : {
+            archivedAt: null,
+            archiveSource: null,
+            archiveReason: null,
+            archivedByUserId: null,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: null,
+          }),
+    },
+  });
+
+  return {
+    primary,
+    enrollments,
+    anyActiveOperational,
+    anyOperationalNonLeft,
+    anyNonArchived,
+  };
+}
+
 /**
  * Classifies a fee assignment for active dashboard and reporting totals:
  * - ACTIVE: contributes to expected, pending, and overdue dues.
  * - WITHDRAWN_SETTLED: permanently withdrawn (LEFT) or CANCELLED within an active branch & batch;
  *   contributes settled paidAmount to expected totals and zero to pending/overdue.
- * - ARCHIVED_EXCLUDED: belongs to an archived branch, archived/deleted batch, or archived student;
+ * - ARCHIVED_EXCLUDED: belongs to an archived branch, archived/deleted batch, or archived enrollment/student;
  *   excluded from all active expected, pending, and overdue totals while FeePayment rows stay preserved.
  */
 export function classifyFeeAssignmentForActiveMetrics(assignment: {
   status: FeeStatus;
+  enrollment?: EnrollmentOperationalLike | null;
   student: {
     isArchived?: boolean | null;
     isActive?: boolean | null;
@@ -111,6 +285,24 @@ export function classifyFeeAssignmentForActiveMetrics(assignment: {
     } | null;
   };
 }): 'ACTIVE' | 'WITHDRAWN_SETTLED' | 'ARCHIVED_EXCLUDED' {
+  if (assignment.enrollment) {
+    const enrollmentWithBranch: EnrollmentOperationalLike = {
+      ...assignment.enrollment,
+      branch: assignment.enrollment.branch ?? assignment.student.branch,
+    };
+    if (isEnrollmentInArchivedScope(enrollmentWithBranch)) {
+      return 'ARCHIVED_EXCLUDED';
+    }
+    if (
+      assignment.status === FeeStatus.CANCELLED ||
+      assignment.enrollment.status === StudentStatus.LEFT ||
+      assignment.enrollment.isActive === false
+    ) {
+      return 'WITHDRAWN_SETTLED';
+    }
+    return 'ACTIVE';
+  }
+
   if (isStudentInArchivedScope(assignment.student)) {
     return 'ARCHIVED_EXCLUDED';
   }
@@ -206,17 +398,36 @@ async function restoreStudentPortalsTx(tx: Prisma.TransactionClient, userIds: st
 
 async function revokeActivePaymentLinksForStudentsTx(
   tx: Prisma.TransactionClient,
-  studentIds: string[]
+  studentIds: string[],
+  enrollmentIds?: string[]
 ) {
+  if (typeof tx.paymentLink?.updateMany !== 'function') return;
+
+  if (enrollmentIds && enrollmentIds.length > 0) {
+    const uniqueEnrollmentIds = Array.from(new Set(enrollmentIds.filter(Boolean)));
+    if (uniqueEnrollmentIds.length > 0 && typeof tx.studentFeeAssignment?.findMany === 'function') {
+      const targetAssignments = await tx.studentFeeAssignment.findMany({
+        where: { enrollmentId: { in: uniqueEnrollmentIds } },
+        select: { id: true },
+      });
+      const assignmentIds = targetAssignments.map((a) => a.id);
+      if (assignmentIds.length > 0) {
+        await tx.paymentLink.updateMany({
+          where: { feeAssignmentId: { in: assignmentIds }, status: PaymentLinkStatus.ACTIVE },
+          data: { status: PaymentLinkStatus.REVOKED },
+        });
+      }
+      return;
+    }
+  }
+
   const uniqueIds = Array.from(new Set(studentIds.filter(Boolean)));
   if (uniqueIds.length === 0) return;
 
-  if (typeof tx.paymentLink?.updateMany === 'function') {
-    await tx.paymentLink.updateMany({
-      where: { studentId: { in: uniqueIds }, status: PaymentLinkStatus.ACTIVE },
-      data: { status: PaymentLinkStatus.REVOKED },
-    });
-  }
+  await tx.paymentLink.updateMany({
+    where: { studentId: { in: uniqueIds }, status: PaymentLinkStatus.ACTIVE },
+    data: { status: PaymentLinkStatus.REVOKED },
+  });
 }
 
 export async function archiveBranchSafely(params: {
@@ -317,13 +528,72 @@ export async function archiveBranchSafely(params: {
       }
     }
 
-    // Cascade only currently non-archived, non-LEFT students in this branch.
-    // Individually archived, batch-archived, or LEFT students retain their original archive status & reason.
+    // Cascade only currently non-archived, non-LEFT students/enrollments in this branch.
+    // Individually archived, batch-archived, or LEFT records retain their original archive status & reason.
     let cascadedStudentCount = 0;
     const studentPortalUserIds: string[] = [];
     const cascadedStudentIds: string[] = [];
+    const cascadedEnrollmentIds: string[] = [];
 
-    if (typeof tx.student?.findMany === 'function') {
+    if (hasEnrollmentModel(tx)) {
+      const candidateEnrollments = await tx.studentBatchEnrollment.findMany({
+        where: {
+          branchId: branch.id,
+          isArchived: false,
+          status: { not: StudentStatus.LEFT },
+        },
+        select: {
+          id: true,
+          studentId: true,
+          status: true,
+          student: {
+            select: {
+              id: true,
+              userId: true,
+              user: { select: { isActive: true } },
+            },
+          },
+        },
+      });
+
+      const affectedStudents = new Map<string, { userId: string | null; portalActive: boolean }>();
+      for (const enr of candidateEnrollments) {
+        cascadedEnrollmentIds.push(enr.id);
+        await tx.studentBatchEnrollment.update({
+          where: { id: enr.id },
+          data: {
+            isArchived: true,
+            isActive: false,
+            archivedAt: now,
+            archiveSource: ArchiveSource.BRANCH_CASCADE,
+            archiveReason: `Branch "${branch.name}" archived: ${cleanReason}`,
+            archivedByUserId: actor.id,
+            archivedByBranchId: branch.id,
+            archivedByBatchId: null,
+            preArchiveStatus: enr.status,
+          },
+        });
+        if (!affectedStudents.has(enr.studentId)) {
+          affectedStudents.set(enr.studentId, {
+            userId: enr.student.userId ?? null,
+            portalActive: Boolean(enr.student.userId && enr.student.user?.isActive !== false),
+          });
+        }
+      }
+
+      for (const [stId, meta] of affectedStudents.entries()) {
+        cascadedStudentIds.push(stId);
+        cascadedStudentCount += 1;
+        const sync = await syncStudentPrimaryProjectionTx(tx, stId);
+        if (!sync?.anyOperationalNonLeft && meta.portalActive && meta.userId) {
+          await tx.student.update({
+            where: { id: stId },
+            data: { preArchivePortalActive: true },
+          });
+          studentPortalUserIds.push(meta.userId);
+        }
+      }
+    } else if (typeof tx.student?.findMany === 'function') {
       const candidateStudents = await tx.student.findMany({
         where: {
           branchId: branch.id,
@@ -365,7 +635,11 @@ export async function archiveBranchSafely(params: {
     }
 
     await disableStudentPortalsAndRevokeSessionsTx(tx, studentPortalUserIds, now);
-    await revokeActivePaymentLinksForStudentsTx(tx, cascadedStudentIds);
+    await revokeActivePaymentLinksForStudentsTx(
+      tx,
+      cascadedStudentIds,
+      cascadedEnrollmentIds.length > 0 ? cascadedEnrollmentIds : undefined
+    );
 
     await recordAuditLog(
       {
@@ -511,7 +785,71 @@ export async function restoreBranchSafely(params: {
     let restoredStudentCount = 0;
     const portalUserIdsToRestore: string[] = [];
 
-    if (typeof tx.student?.findMany === 'function') {
+    if (hasEnrollmentModel(tx)) {
+      const branchCascadedEnrollments = await tx.studentBatchEnrollment.findMany({
+        where: {
+          branchId: branch.id,
+          isArchived: true,
+          archiveSource: ArchiveSource.BRANCH_CASCADE,
+          archivedByBranchId: branch.id,
+          status: { not: StudentStatus.LEFT },
+        },
+        select: {
+          id: true,
+          studentId: true,
+          batchId: true,
+          preArchiveStatus: true,
+          student: {
+            select: {
+              id: true,
+              userId: true,
+              preArchivePortalActive: true,
+            },
+          },
+        },
+      });
+
+      const restoredStudentIds = new Set<string>();
+      for (const enr of branchCascadedEnrollments) {
+        if (activeBatchIdSet.size > 0 && !activeBatchIdSet.has(enr.batchId)) {
+          continue;
+        }
+        const restoredStatus =
+          enr.preArchiveStatus && enr.preArchiveStatus !== StudentStatus.LEFT
+            ? enr.preArchiveStatus
+            : StudentStatus.ACTIVE;
+        await tx.studentBatchEnrollment.update({
+          where: { id: enr.id },
+          data: {
+            isArchived: false,
+            status: restoredStatus,
+            isActive: restoredStatus !== StudentStatus.INACTIVE,
+            archivedAt: null,
+            archiveSource: null,
+            archiveReason: null,
+            archivedByUserId: null,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: null,
+          },
+        });
+        if (enr.student.preArchivePortalActive && enr.student.userId) {
+          portalUserIdsToRestore.push(enr.student.userId);
+        }
+        restoredStudentIds.add(enr.studentId);
+      }
+
+      for (const stId of restoredStudentIds) {
+        await syncStudentPrimaryProjectionTx(tx, stId);
+        restoredStudentCount += 1;
+      }
+      if (restoredStudentIds.size > 0 && typeof tx.student?.updateMany === 'function') {
+        await tx.student.updateMany({
+          where: { id: { in: Array.from(restoredStudentIds) }, preArchivePortalActive: true },
+          data: { preArchivePortalActive: null },
+        });
+      }
+    } else if (typeof tx.student?.findMany === 'function') {
       const branchCascadedStudents = await tx.student.findMany({
         where: {
           branchId: branch.id,
@@ -705,8 +1043,61 @@ export async function archiveOrDeleteBatchSafely(params: {
     let cascadedStudentCount = 0;
     const studentPortalUserIds: string[] = [];
     const cascadedStudentIds: string[] = [];
+    const cascadedEnrollmentIds: string[] = [];
 
-    if (typeof tx.student?.findMany === 'function') {
+    if (hasEnrollmentModel(tx)) {
+      const activeEnrollments = await tx.studentBatchEnrollment.findMany({
+        where: {
+          batchId: batch.id,
+          isArchived: false,
+          status: { not: StudentStatus.LEFT },
+        },
+        select: {
+          id: true,
+          studentId: true,
+          status: true,
+          student: {
+            select: {
+              id: true,
+              userId: true,
+              user: { select: { isActive: true } },
+            },
+          },
+        },
+      });
+
+      for (const enr of activeEnrollments) {
+        cascadedEnrollmentIds.push(enr.id);
+        cascadedStudentIds.push(enr.studentId);
+        await tx.studentBatchEnrollment.update({
+          where: { id: enr.id },
+          data: {
+            isArchived: true,
+            isActive: false,
+            archivedAt: now,
+            archiveSource: ArchiveSource.BATCH_CASCADE,
+            archiveReason:
+              mode === 'SOFT_DELETE'
+                ? `Batch "${batch.name}" deleted: ${cleanReason}`
+                : `Batch "${batch.name}" archived: ${cleanReason}`,
+            archivedByUserId: actor.id,
+            archivedByBranchId: batch.branchId,
+            archivedByBatchId: batch.id,
+            preArchiveStatus: enr.status,
+          },
+        });
+        const sync = await syncStudentPrimaryProjectionTx(tx, enr.studentId);
+        const portalActive = Boolean(enr.student.userId && enr.student.user?.isActive !== false);
+        if (!sync?.anyOperationalNonLeft && portalActive && enr.student.userId) {
+          await tx.student.update({
+            where: { id: enr.studentId },
+            data: { preArchivePortalActive: true },
+          });
+          studentPortalUserIds.push(enr.student.userId);
+        }
+        cascadedStudentCount += 1;
+      }
+    } else if (typeof tx.student?.findMany === 'function') {
       const activeStudents = await tx.student.findMany({
         where: {
           batchId: batch.id,
@@ -750,7 +1141,11 @@ export async function archiveOrDeleteBatchSafely(params: {
     }
 
     await disableStudentPortalsAndRevokeSessionsTx(tx, studentPortalUserIds, now);
-    await revokeActivePaymentLinksForStudentsTx(tx, cascadedStudentIds);
+    await revokeActivePaymentLinksForStudentsTx(
+      tx,
+      cascadedStudentIds,
+      cascadedEnrollmentIds.length > 0 ? cascadedEnrollmentIds : undefined
+    );
 
     const preservedStudentCount =
       cascadedStudentCount > 0 ? cascadedStudentCount : batch._count?.students ?? 0;
@@ -905,7 +1300,67 @@ export async function restoreBatchSafely(params: {
     let restoredStudentCount = 0;
     const portalUserIdsToRestore: string[] = [];
 
-    if (typeof tx.student?.findMany === 'function') {
+    if (hasEnrollmentModel(tx)) {
+      const batchCascadedEnrollments = await tx.studentBatchEnrollment.findMany({
+        where: {
+          batchId: batch.id,
+          isArchived: true,
+          archiveSource: ArchiveSource.BATCH_CASCADE,
+          archivedByBatchId: batch.id,
+          status: { not: StudentStatus.LEFT },
+        },
+        select: {
+          id: true,
+          studentId: true,
+          preArchiveStatus: true,
+          student: {
+            select: {
+              id: true,
+              userId: true,
+              preArchivePortalActive: true,
+            },
+          },
+        },
+      });
+
+      const restoredStudentIds = new Set<string>();
+      for (const enr of batchCascadedEnrollments) {
+        const restoredStatus =
+          enr.preArchiveStatus && enr.preArchiveStatus !== StudentStatus.LEFT
+            ? enr.preArchiveStatus
+            : StudentStatus.ACTIVE;
+        await tx.studentBatchEnrollment.update({
+          where: { id: enr.id },
+          data: {
+            isArchived: false,
+            status: restoredStatus,
+            isActive: restoredStatus !== StudentStatus.INACTIVE,
+            archivedAt: null,
+            archiveSource: null,
+            archiveReason: null,
+            archivedByUserId: null,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: null,
+          },
+        });
+        if (enr.student.preArchivePortalActive && enr.student.userId) {
+          portalUserIdsToRestore.push(enr.student.userId);
+        }
+        restoredStudentIds.add(enr.studentId);
+      }
+
+      for (const stId of restoredStudentIds) {
+        await syncStudentPrimaryProjectionTx(tx, stId);
+        restoredStudentCount += 1;
+      }
+      if (restoredStudentIds.size > 0 && typeof tx.student?.updateMany === 'function') {
+        await tx.student.updateMany({
+          where: { id: { in: Array.from(restoredStudentIds) }, preArchivePortalActive: true },
+          data: { preArchivePortalActive: null },
+        });
+      }
+    } else if (typeof tx.student?.findMany === 'function') {
       const batchCascadedStudents = await tx.student.findMany({
         where: {
           batchId: batch.id,
@@ -1001,11 +1456,12 @@ export async function restoreBatchSafely(params: {
 export async function archiveStudentIndividually(params: {
   prisma?: typeof defaultPrisma;
   studentId: string;
+  enrollmentId?: string;
   reason?: string;
   actor: ArchiveActor;
 }) {
   const client = params.prisma ?? defaultPrisma;
-  const { studentId, actor } = params;
+  const { studentId, enrollmentId, actor } = params;
 
   if (actor.roleType !== RoleType.SUPER_ADMIN && actor.roleType !== RoleType.BRANCH_ADMIN) {
     throw new ArchiveError(
@@ -1027,13 +1483,13 @@ export async function archiveStudentIndividually(params: {
         batch: { select: { id: true, code: true, name: true } },
         user: { select: { id: true, isActive: true } },
         feeAssignments: {
-          select: { remainingAmount: true, paidAmount: true, status: true },
+          select: { id: true, enrollmentId: true, remainingAmount: true, paidAmount: true, status: true },
         },
         payments: {
           where: { status: { in: [PaymentRecordStatus.VERIFIED, PaymentRecordStatus.REFUNDED] } },
-          select: { id: true, amount: true },
+          select: { id: true, enrollmentId: true, amount: true },
         },
-        receipts: { select: { id: true } },
+        receipts: { select: { id: true, enrollmentId: true } },
       },
     });
 
@@ -1049,7 +1505,7 @@ export async function archiveStudentIndividually(params: {
       );
     }
 
-    if (student.isArchived) {
+    if (student.isArchived && !enrollmentId) {
       throw new ArchiveError(
         409,
         'ALREADY_ARCHIVED',
@@ -1057,7 +1513,7 @@ export async function archiveStudentIndividually(params: {
       );
     }
 
-    if (student.status === StudentStatus.LEFT) {
+    if (student.status === StudentStatus.LEFT && !enrollmentId) {
       throw new ArchiveError(
         409,
         'ALREADY_WITHDRAWN',
@@ -1066,62 +1522,149 @@ export async function archiveStudentIndividually(params: {
     }
 
     const portalActive = Boolean(student.userId && student.user?.isActive !== false);
+    const archivedEnrollmentIds: string[] = [];
 
-    if (typeof tx.student.updateMany === 'function') {
-      const cas = await tx.student.updateMany({
+    if (hasEnrollmentModel(tx)) {
+      const targetEnrollments = await tx.studentBatchEnrollment.findMany({
         where: {
-          id: student.id,
-          isArchived: false,
-          status: { not: StudentStatus.LEFT },
+          studentId: student.id,
+          ...(enrollmentId ? { id: enrollmentId } : {}),
         },
-        data: {
-          isArchived: true,
-          isActive: false,
-          archivedAt: now,
-          archiveSource: ArchiveSource.MANUAL,
-          archiveReason: cleanReason,
-          archivedByUserId: actor.id,
-          archivedByBranchId: null,
-          archivedByBatchId: null,
-          preArchiveStatus: student.status,
-          preArchivePortalActive: portalActive,
+        include: {
+          branch: { select: { id: true, name: true, code: true } },
+          batch: { select: { id: true, code: true, name: true } },
         },
       });
-      if (cas.count === 0) {
+
+      if (enrollmentId && targetEnrollments.length === 0) {
+        throw new ArchiveError(404, 'ENROLLMENT_NOT_FOUND', 'Enrollment not found for this student.');
+      }
+
+      const eligible = targetEnrollments.filter(
+        (e) => !e.isArchived && e.status !== StudentStatus.LEFT
+      );
+
+      if (eligible.length === 0) {
+        if (targetEnrollments.some((e) => e.isArchived)) {
+          throw new ArchiveError(409, 'ALREADY_ARCHIVED', `${student.fullName} is already archived.`);
+        }
         throw new ArchiveError(
           409,
-          'ALREADY_ARCHIVED',
-          `${student.fullName} was already archived.`
+          'ALREADY_WITHDRAWN',
+          `${student.fullName} has already been withdrawn (LEFT); historical records are preserved.`
         );
       }
+
+      for (const enr of eligible) {
+        if (!canManageBranchScopedRecord(actor, enr.branchId)) {
+          throw new ArchiveError(
+            403,
+            'CROSS_BRANCH_FORBIDDEN',
+            'Access denied: cannot archive an enrollment outside your assigned branch.'
+          );
+        }
+        await tx.studentBatchEnrollment.update({
+          where: { id: enr.id },
+          data: {
+            isArchived: true,
+            isActive: false,
+            archivedAt: now,
+            archiveSource: ArchiveSource.MANUAL,
+            archiveReason: cleanReason,
+            archivedByUserId: actor.id,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: enr.status,
+          },
+        });
+        archivedEnrollmentIds.push(enr.id);
+      }
+
+      const sync = await syncStudentPrimaryProjectionTx(tx, student.id);
+      if (!sync?.anyOperationalNonLeft && portalActive && student.userId) {
+        await tx.student.update({
+          where: { id: student.id },
+          data: { preArchivePortalActive: true },
+        });
+        await disableStudentPortalsAndRevokeSessionsTx(tx, [student.userId], now);
+      }
+      await revokeActivePaymentLinksForStudentsTx(tx, [student.id], archivedEnrollmentIds);
     } else {
-      await tx.student.update({
-        where: { id: student.id },
-        data: {
-          isArchived: true,
-          isActive: false,
-          archivedAt: now,
-          archiveSource: ArchiveSource.MANUAL,
-          archiveReason: cleanReason,
-          archivedByUserId: actor.id,
-          archivedByBranchId: null,
-          archivedByBatchId: null,
-          preArchiveStatus: student.status,
-          preArchivePortalActive: portalActive,
-        },
-      });
+      if (typeof tx.student.updateMany === 'function') {
+        const cas = await tx.student.updateMany({
+          where: {
+            id: student.id,
+            isArchived: false,
+            status: { not: StudentStatus.LEFT },
+          },
+          data: {
+            isArchived: true,
+            isActive: false,
+            archivedAt: now,
+            archiveSource: ArchiveSource.MANUAL,
+            archiveReason: cleanReason,
+            archivedByUserId: actor.id,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: student.status,
+            preArchivePortalActive: portalActive,
+          },
+        });
+        if (cas.count === 0) {
+          throw new ArchiveError(
+            409,
+            'ALREADY_ARCHIVED',
+            `${student.fullName} was already archived.`
+          );
+        }
+      } else {
+        await tx.student.update({
+          where: { id: student.id },
+          data: {
+            isArchived: true,
+            isActive: false,
+            archivedAt: now,
+            archiveSource: ArchiveSource.MANUAL,
+            archiveReason: cleanReason,
+            archivedByUserId: actor.id,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: student.status,
+            preArchivePortalActive: portalActive,
+          },
+        });
+      }
+
+      if (portalActive && student.userId) {
+        await disableStudentPortalsAndRevokeSessionsTx(tx, [student.userId], now);
+      }
+      await revokeActivePaymentLinksForStudentsTx(tx, [student.id]);
     }
 
-    if (portalActive && student.userId) {
-      await disableStudentPortalsAndRevokeSessionsTx(tx, [student.userId], now);
-    }
-    await revokeActivePaymentLinksForStudentsTx(tx, [student.id]);
+    const relevantAssignments =
+      archivedEnrollmentIds.length > 0
+        ? student.feeAssignments.filter(
+            (fa) => fa.enrollmentId && archivedEnrollmentIds.includes(fa.enrollmentId)
+          )
+        : student.feeAssignments;
+    const relevantPayments =
+      archivedEnrollmentIds.length > 0
+        ? student.payments.filter(
+            (p) => p.enrollmentId && archivedEnrollmentIds.includes(p.enrollmentId)
+          )
+        : student.payments;
+    const relevantReceipts =
+      archivedEnrollmentIds.length > 0
+        ? student.receipts.filter(
+            (r) => r.enrollmentId && archivedEnrollmentIds.includes(r.enrollmentId)
+          )
+        : student.receipts;
 
-    const preservedPaidAmount = student.feeAssignments.reduce(
+    const preservedPaidAmount = relevantAssignments.reduce(
       (sum, fa) => sum + Number(fa.paidAmount),
       0
     );
-    const excludedOutstandingAmount = student.feeAssignments
+    const excludedOutstandingAmount = relevantAssignments
       .filter((fa) => fa.status !== FeeStatus.CANCELLED)
       .reduce((sum, fa) => sum + Number(fa.remainingAmount), 0);
 
@@ -1145,6 +1688,8 @@ export async function archiveStudentIndividually(params: {
         description: `Archived student ${student.fullName} (${studentReference}). Excluded unpaid dues: INR ${excludedOutstandingAmount.toLocaleString('en-IN')}; preserved payments/receipts. Reason: ${cleanReason}`,
         metadata: {
           studentId: student.id,
+          enrollmentId: enrollmentId ?? archivedEnrollmentIds[0] ?? null,
+          archivedEnrollmentIds,
           studentCode: student.studentCode,
           studentReference,
           fullName: student.fullName,
@@ -1155,8 +1700,8 @@ export async function archiveStudentIndividually(params: {
           archiveReason: cleanReason,
           preservedPaidAmount,
           excludedOutstandingAmount,
-          preservedPaymentCount: student.payments.length,
-          preservedReceiptCount: student.receipts.length,
+          preservedPaymentCount: relevantPayments.length,
+          preservedReceiptCount: relevantReceipts.length,
         },
         ipAddress: actor.ipAddress,
       },
@@ -1171,8 +1716,8 @@ export async function archiveStudentIndividually(params: {
       financialSummary: {
         preservedPaidAmount,
         excludedOutstandingAmount,
-        preservedPaymentCount: student.payments.length,
-        preservedReceiptCount: student.receipts.length,
+        preservedPaymentCount: relevantPayments.length,
+        preservedReceiptCount: relevantReceipts.length,
       },
     };
   });
@@ -1181,10 +1726,11 @@ export async function archiveStudentIndividually(params: {
 export async function restoreArchivedStudentSafely(params: {
   prisma?: typeof defaultPrisma;
   studentId: string;
+  enrollmentId?: string;
   actor: ArchiveActor;
 }) {
   const client = params.prisma ?? defaultPrisma;
-  const { studentId, actor } = params;
+  const { studentId, enrollmentId, actor } = params;
 
   if (actor.roleType !== RoleType.SUPER_ADMIN && actor.roleType !== RoleType.BRANCH_ADMIN) {
     throw new ArchiveError(
@@ -1228,100 +1774,222 @@ export async function restoreArchivedStudentSafely(params: {
       );
     }
 
-    if (!student.isArchived) {
-      if (student.status === StudentStatus.LEFT) {
-        throw new ArchiveError(
-          409,
-          'STUDENT_WITHDRAWN',
-          `${student.fullName} was formally withdrawn (LEFT) with cancelled fee ledgers and cannot be restored from Archive.`
-        );
-      }
-      throw new ArchiveError(409, 'STUDENT_NOT_ARCHIVED', `${student.fullName} is already active.`);
-    }
-
-    if (student.branch && (student.branch.isArchived || !student.branch.isActive)) {
-      throw new ArchiveError(
-        409,
-        'PARENT_BRANCH_ARCHIVED',
-        `Cannot restore ${student.fullName} while branch "${student.branch.name}" is archived or inactive. Restore the branch first.`
-      );
-    }
-
-    if (student.batch && (student.batch.isArchived || student.batch.deletedAt != null)) {
-      throw new ArchiveError(
-        409,
-        'PARENT_BATCH_ARCHIVED',
-        `Cannot restore ${student.fullName} while batch "${student.batch.name}" is archived or deleted. Restore the batch first.`
-      );
-    }
-
-    if (student.batch && !student.batch.isActive) {
-      throw new ArchiveError(
-        409,
-        'PARENT_BATCH_INACTIVE',
-        `Cannot restore ${student.fullName} while batch "${student.batch.name}" is inactive. Activate the batch first.`
-      );
-    }
-
-    const restoredStatus =
-      student.preArchiveStatus && student.preArchiveStatus !== StudentStatus.LEFT
-        ? student.preArchiveStatus
-        : StudentStatus.ACTIVE;
-
-    if (typeof tx.student.updateMany === 'function') {
-      const cas = await tx.student.updateMany({
-        where: { id: student.id, isArchived: true },
-        data: {
-          isArchived: false,
-          status: restoredStatus,
-          isActive: restoredStatus !== StudentStatus.INACTIVE,
-          archivedAt: null,
-          archiveSource: null,
-          archiveReason: null,
-          archivedByUserId: null,
-          archivedByBranchId: null,
-          archivedByBatchId: null,
-          preArchiveStatus: null,
-          preArchivePortalActive: null,
-        },
-      });
-      if (cas.count === 0) {
-        throw new ArchiveError(
-          409,
-          'STUDENT_RESTORE_CONFLICT',
-          `${student.fullName} was already restored by another request.`
-        );
-      }
-    } else {
-      await tx.student.update({
-        where: { id: student.id },
-        data: {
-          isArchived: false,
-          status: restoredStatus,
-          isActive: restoredStatus !== StudentStatus.INACTIVE,
-          archivedAt: null,
-          archiveSource: null,
-          archiveReason: null,
-          archivedByUserId: null,
-          archivedByBranchId: null,
-          archivedByBatchId: null,
-          preArchiveStatus: null,
-          preArchivePortalActive: null,
-        },
-      });
-    }
-
-    if (student.preArchivePortalActive && student.userId) {
-      await restoreStudentPortalsTx(tx, [student.userId]);
-    }
-
-    const studentReference = formatStudentReference({
+    let previousArchiveSource = student.archiveSource;
+    let studentReference = formatStudentReference({
       batchCode: student.batch?.code,
       batchName: student.batch?.name,
       branchName: student.branch?.name,
       rollNumber: student.rollNumber,
       studentCode: student.studentCode,
     });
+
+    if (hasEnrollmentModel(tx)) {
+      const enrollments = await tx.studentBatchEnrollment.findMany({
+        where: {
+          studentId: student.id,
+          ...(enrollmentId ? { id: enrollmentId } : {}),
+        },
+        include: {
+          branch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true } },
+          batch: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              isActive: true,
+              isArchived: true,
+              deletedAt: true,
+            },
+          },
+        },
+        orderBy: [{ isPrimary: 'desc' }, { archivedAt: 'desc' }, { createdAt: 'desc' }],
+      });
+
+      if (enrollmentId && enrollments.length === 0) {
+        throw new ArchiveError(404, 'ENROLLMENT_NOT_FOUND', 'Archived enrollment not found.');
+      }
+
+      const archivedList = enrollments.filter((e) => e.isArchived);
+      if (archivedList.length === 0) {
+        if (student.status === StudentStatus.LEFT || enrollments.some((e) => e.status === StudentStatus.LEFT)) {
+          throw new ArchiveError(
+            409,
+            'STUDENT_WITHDRAWN',
+            `${student.fullName} was formally withdrawn (LEFT) with cancelled fee ledgers and cannot be restored from Archive.`
+          );
+        }
+        throw new ArchiveError(409, 'STUDENT_NOT_ARCHIVED', `${student.fullName} is already active.`);
+      }
+
+      // Unless restoring a specific enrollmentId, prefer MANUAL-archived enrollments first
+      // so BATCH_CASCADE / BRANCH_CASCADE enrollments stay untouched when a student has multiple.
+      const manualArchived = archivedList.filter((e) => e.archiveSource === ArchiveSource.MANUAL);
+      const targetsToRestore = enrollmentId
+        ? archivedList
+        : manualArchived.length > 0
+          ? manualArchived
+          : [archivedList[0]];
+
+      for (const target of targetsToRestore) {
+        if (!canManageBranchScopedRecord(actor, target.branchId)) {
+          throw new ArchiveError(
+            403,
+            'CROSS_BRANCH_FORBIDDEN',
+            'Access denied: cannot restore an enrollment outside your assigned branch.'
+          );
+        }
+        if (target.branch && (target.branch.isArchived || !target.branch.isActive)) {
+          throw new ArchiveError(
+            409,
+            'PARENT_BRANCH_ARCHIVED',
+            `Cannot restore ${student.fullName} while branch "${target.branch.name}" is archived or inactive. Restore the branch first.`
+          );
+        }
+        if (target.batch && (target.batch.isArchived || target.batch.deletedAt != null)) {
+          throw new ArchiveError(
+            409,
+            'PARENT_BATCH_ARCHIVED',
+            `Cannot restore ${student.fullName} while batch "${target.batch.name}" is archived or deleted. Restore the batch first.`
+          );
+        }
+        if (target.batch && !target.batch.isActive) {
+          throw new ArchiveError(
+            409,
+            'PARENT_BATCH_INACTIVE',
+            `Cannot restore ${student.fullName} while batch "${target.batch.name}" is inactive. Activate the batch first.`
+          );
+        }
+
+        const restoredStatus =
+          target.preArchiveStatus && target.preArchiveStatus !== StudentStatus.LEFT
+            ? target.preArchiveStatus
+            : StudentStatus.ACTIVE;
+
+        await tx.studentBatchEnrollment.update({
+          where: { id: target.id },
+          data: {
+            isArchived: false,
+            status: restoredStatus,
+            isActive: restoredStatus !== StudentStatus.INACTIVE,
+            archivedAt: null,
+            archiveSource: null,
+            archiveReason: null,
+            archivedByUserId: null,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: null,
+          },
+        });
+
+        previousArchiveSource = target.archiveSource;
+        studentReference =
+          target.studentReferenceSnapshot ||
+          formatStudentReference({
+            batchCode: target.batch?.code,
+            batchName: target.batch?.name,
+            branchName: target.branch?.name,
+            rollNumber: target.rollNumber,
+            studentCode: student.studentCode,
+          });
+      }
+
+      const wasPortalActive = Boolean(student.preArchivePortalActive && student.userId);
+      await syncStudentPrimaryProjectionTx(tx, student.id);
+      if (wasPortalActive && student.userId) {
+        await tx.student.update({
+          where: { id: student.id },
+          data: { preArchivePortalActive: null },
+        });
+        await restoreStudentPortalsTx(tx, [student.userId]);
+      }
+    } else {
+      if (!student.isArchived) {
+        if (student.status === StudentStatus.LEFT) {
+          throw new ArchiveError(
+            409,
+            'STUDENT_WITHDRAWN',
+            `${student.fullName} was formally withdrawn (LEFT) with cancelled fee ledgers and cannot be restored from Archive.`
+          );
+        }
+        throw new ArchiveError(409, 'STUDENT_NOT_ARCHIVED', `${student.fullName} is already active.`);
+      }
+
+      if (student.branch && (student.branch.isArchived || !student.branch.isActive)) {
+        throw new ArchiveError(
+          409,
+          'PARENT_BRANCH_ARCHIVED',
+          `Cannot restore ${student.fullName} while branch "${student.branch.name}" is archived or inactive. Restore the branch first.`
+        );
+      }
+
+      if (student.batch && (student.batch.isArchived || student.batch.deletedAt != null)) {
+        throw new ArchiveError(
+          409,
+          'PARENT_BATCH_ARCHIVED',
+          `Cannot restore ${student.fullName} while batch "${student.batch.name}" is archived or deleted. Restore the batch first.`
+        );
+      }
+
+      if (student.batch && !student.batch.isActive) {
+        throw new ArchiveError(
+          409,
+          'PARENT_BATCH_INACTIVE',
+          `Cannot restore ${student.fullName} while batch "${student.batch.name}" is inactive. Activate the batch first.`
+        );
+      }
+
+      const restoredStatus =
+        student.preArchiveStatus && student.preArchiveStatus !== StudentStatus.LEFT
+          ? student.preArchiveStatus
+          : StudentStatus.ACTIVE;
+
+      if (typeof tx.student.updateMany === 'function') {
+        const cas = await tx.student.updateMany({
+          where: { id: student.id, isArchived: true },
+          data: {
+            isArchived: false,
+            status: restoredStatus,
+            isActive: restoredStatus !== StudentStatus.INACTIVE,
+            archivedAt: null,
+            archiveSource: null,
+            archiveReason: null,
+            archivedByUserId: null,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: null,
+            preArchivePortalActive: null,
+          },
+        });
+        if (cas.count === 0) {
+          throw new ArchiveError(
+            409,
+            'STUDENT_RESTORE_CONFLICT',
+            `${student.fullName} was already restored by another request.`
+          );
+        }
+      } else {
+        await tx.student.update({
+          where: { id: student.id },
+          data: {
+            isArchived: false,
+            status: restoredStatus,
+            isActive: restoredStatus !== StudentStatus.INACTIVE,
+            archivedAt: null,
+            archiveSource: null,
+            archiveReason: null,
+            archivedByUserId: null,
+            archivedByBranchId: null,
+            archivedByBatchId: null,
+            preArchiveStatus: null,
+            preArchivePortalActive: null,
+          },
+        });
+      }
+
+      if (student.preArchivePortalActive && student.userId) {
+        await restoreStudentPortalsTx(tx, [student.userId]);
+      }
+    }
 
     await recordAuditLog(
       {
@@ -1335,9 +2003,10 @@ export async function restoreArchivedStudentSafely(params: {
         description: `Restored student ${student.fullName} (${studentReference}) to active enrollment. Eligible fee balances recalculated from preserved ledger without duplicating payments or receipts.`,
         metadata: {
           studentId: student.id,
+          enrollmentId: enrollmentId ?? null,
           studentCode: student.studentCode,
           studentReference,
-          previousArchiveSource: student.archiveSource,
+          previousArchiveSource,
           restoredAt: now.toISOString(),
         },
         ipAddress: actor.ipAddress,

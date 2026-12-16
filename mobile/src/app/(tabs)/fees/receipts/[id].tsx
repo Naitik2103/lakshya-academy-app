@@ -98,6 +98,29 @@ export default function ReceiptDetailScreen() {
   const previouslyPaid = Number(
     receipt.previouslyPaid ?? Math.max(0, totalCourseFees - Number(receipt.previousBalance))
   );
+  const legacySameBatch =
+    !receipt.enrollmentId &&
+    (!receipt.batchName || receipt.student?.batch?.name === receipt.batchName);
+  const resolvedRollNumber =
+    receipt.rollNumberSnapshot ??
+    receipt.enrollment?.rollNumber ??
+    (legacySameBatch ? receipt.student?.rollNumber : undefined) ??
+    undefined;
+  const resolvedStudentRef =
+    receipt.studentReferenceSnapshot ||
+    receipt.studentReference ||
+    receipt.enrollment?.studentReferenceSnapshot ||
+    formatStudentReference({
+      batchCode: receipt.enrollment?.batch?.code ?? (legacySameBatch ? receipt.student?.batch?.code : undefined),
+      batchName: receipt.enrollment?.batch?.name ?? receipt.batchName ?? (legacySameBatch ? receipt.student?.batch?.name : undefined),
+      branchName:
+        receipt.enrollment?.branch?.name ??
+        receipt.branch?.name ??
+        (legacySameBatch ? receipt.student?.branch?.name : undefined),
+      rollNumber: resolvedRollNumber,
+      studentCode: receipt.studentCode,
+    });
+  const receiptBranchName = receipt.enrollment?.branch?.name ?? receipt.branch?.name;
   const amountPaidNum = Number(receipt.amountPaid);
   const remainingBalance = Number(receipt.remainingBalance);
   const statusInfo = resolveReceiptStatusLabel(receipt);
@@ -115,8 +138,8 @@ export default function ReceiptDetailScreen() {
         return;
       }
 
-      const branchCell = receipt.branch?.name
-        ? `<tr><td style="padding:6px 0; color:#737D83; width:34%;">Branch</td><td style="font-weight:700;">${escapeHtml(receipt.branch.name)}</td></tr>`
+      const branchCell = receiptBranchName
+        ? `<tr><td style="padding:6px 0; color:#737D83; width:34%;">Branch</td><td style="font-weight:700;">${escapeHtml(receiptBranchName)}</td></tr>`
         : '';
       const batchCell = receipt.batchName
         ? `<tr><td style="padding:6px 0; color:#737D83;">Batch</td><td style="font-weight:700;">${escapeHtml(receipt.batchName)}</td></tr>`
@@ -192,19 +215,12 @@ export default function ReceiptDetailScreen() {
                 <div style="text-align:right;">
                   <div style="font-size:10px; color:#1A6B57; font-weight:700;">STUDENT REFERENCE</div>
                   <div style="font-size:14px; font-weight:700; color:#1A6B57;">${escapeHtml(
-                    receipt.studentReference ||
-                      formatStudentReference({
-                        batchCode: receipt.student?.batch?.code,
-                        batchName: receipt.student?.batch?.name ?? receipt.batchName,
-                        branchName: receipt.student?.branch?.name ?? receipt.branch?.name,
-                        rollNumber: receipt.student?.rollNumber,
-                        studentCode: receipt.studentCode,
-                      })
+                    resolvedStudentRef
                   )}</div>
                 </div>
               </div>
               <table style="width:100%; font-size:13px; border-collapse:collapse;">
-                ${receipt.student?.rollNumber ? `<tr><td style="padding:6px 0; color:#737D83; width:34%;">Roll Number</td><td style="font-weight:700;">${escapeHtml(receipt.student.rollNumber)}</td></tr>` : ''}
+                ${resolvedRollNumber ? `<tr><td style="padding:6px 0; color:#737D83; width:34%;">Roll Number</td><td style="font-weight:700;">${escapeHtml(resolvedRollNumber)}</td></tr>` : ''}
                 ${branchCell}
                 ${batchCell}
                 ${receipt.student?.studentType ? `<tr><td style="padding:6px 0; color:#737D83;">Student Type</td><td style="font-weight:700;">${escapeHtml(formatStudentType(receipt.student.studentType))}</td></tr>` : ''}
@@ -334,24 +350,17 @@ export default function ReceiptDetailScreen() {
               <View style={styles.studentIdPill}>
                 <Text style={styles.studentIdCaption}>STUDENT REFERENCE</Text>
                 <Text style={[styles.studentIdValue, typography.tabular]} selectable>
-                  {receipt.studentReference ||
-                    formatStudentReference({
-                      batchCode: receipt.student?.batch?.code,
-                      batchName: receipt.student?.batch?.name ?? receipt.batchName,
-                      branchName: receipt.student?.branch?.name ?? receipt.branch?.name,
-                      rollNumber: receipt.student?.rollNumber,
-                      studentCode: receipt.studentCode,
-                    })}
+                  {resolvedStudentRef}
                 </Text>
               </View>
             </View>
 
             <View style={styles.detailList}>
-              {receipt.student?.rollNumber ? (
-                <MetaRow label="Roll Number" value={receipt.student.rollNumber} />
+              {resolvedRollNumber ? (
+                <MetaRow label="Roll Number" value={resolvedRollNumber} />
               ) : null}
-              {receipt.branch?.name ? (
-                <MetaRow label="Branch" value={receipt.branch.name} />
+              {receiptBranchName ? (
+                <MetaRow label="Branch" value={receiptBranchName} />
               ) : null}
               {receipt.batchName ? <MetaRow label="Batch" value={receipt.batchName} /> : null}
               {receipt.student?.studentType ? (

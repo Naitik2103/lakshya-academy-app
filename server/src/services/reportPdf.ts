@@ -202,6 +202,19 @@ export interface StudentProfilePdfInput {
     batch: { name: string; code: string; timing: string };
     academicYear?: { name: string } | null;
     parents: { relation: string; parent: { fullName: string; mobile: string } }[];
+    enrollments?: {
+      id: string;
+      rollNumber?: string | null;
+      studentReferenceSnapshot?: string | null;
+      admissionDate: Date;
+      status: StudentStatus;
+      isActive: boolean;
+      isArchived: boolean;
+      deletedAt?: Date | null;
+      isPrimary?: boolean;
+      branch?: { name: string } | null;
+      batch?: { name: string; code: string; timing?: string } | null;
+    }[];
     feeAssignments: {
       title: string;
       baseAmount: unknown;
@@ -212,6 +225,7 @@ export interface StudentProfilePdfInput {
       remainingAmount: unknown;
       status: FeeStatus;
       dueDate: Date;
+      enrollment?: { batch?: { name: string } | null } | null;
     }[];
     payments: {
       amount: unknown;
@@ -221,6 +235,7 @@ export interface StudentProfilePdfInput {
       status: string;
       isRefund: boolean;
       receipt: { receiptNumber: string } | null;
+      enrollment?: { batch?: { name: string } | null } | null;
     }[];
   };
   settings: AcademySettings;
@@ -942,8 +957,9 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
 
   const profileItems: PdfMetaItem[] = [
     { label: 'Full Name', value: student.fullName },
-    { label: 'Student Reference', value: studentReference },
-    { label: 'Roll Number', value: student.rollNumber || '—' },
+    { label: 'Permanent Student ID', value: student.studentCode },
+    { label: 'Current Reference', value: studentReference },
+    { label: 'Current Roll Number', value: student.rollNumber || '—' },
     ...(student.firstName ? [{ label: 'Student Name', value: student.firstName }] : []),
     ...(guardian ? [{ label: "Father's Name", value: guardian }] : []),
     ...(student.surname ? [{ label: 'Surname', value: student.surname }] : []),
@@ -951,8 +967,8 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
     ...(student.alternateMobile ? [{ label: 'Alternate Mobile', value: student.alternateMobile }] : []),
     ...(student.dob ? [{ label: 'Date of Birth', value: formatPdfDate(student.dob) }] : []),
     ...(student.gender ? [{ label: 'Gender', value: student.gender }] : []),
-    { label: 'Branch', value: student.branch.name },
-    { label: 'Batch & Timing', value: `${student.batch.name} (${student.batch.timing})` },
+    { label: 'Current Branch', value: student.branch.name },
+    { label: 'Current Batch & Timing', value: `${student.batch.name} (${student.batch.timing})` },
     { label: 'Student Type', value: formatStudentTypeLabel(student.studentType) },
     { label: 'Admission Date', value: formatPdfDate(student.admissionDate) },
   ];
@@ -962,6 +978,44 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
   if (student.address) profileItems.push({ label: 'Address', value: student.address });
 
   builder.drawKeyValueCard('Student & Guardian Information', profileItems, 2);
+
+  if (student.enrollments && student.enrollments.length > 0) {
+    builder.drawSectionHeading('Batch Enrollments & Academic History');
+    builder.drawTable({
+      columns: [
+        { key: 'batch', label: 'BRANCH / BATCH', width: 145, bold: true },
+        { key: 'roll', label: 'ROLL NO.', width: 65 },
+        { key: 'ref', label: 'STUDENT REFERENCE', width: 155 },
+        { key: 'admitted', label: 'ADMITTED', width: 70 },
+        { key: 'status', label: 'STATUS', width: 80, align: 'center' },
+      ],
+      rows: student.enrollments.map((enr) => {
+        const ref =
+          enr.studentReferenceSnapshot ||
+          buildStudentReferenceFromRelations({
+            studentCode: student.studentCode,
+            rollNumber: enr.rollNumber,
+            branch: enr.branch ?? student.branch,
+            batch: enr.batch ?? student.batch,
+          });
+        const statusLabel = enr.isArchived
+          ? 'ARCHIVED'
+          : enr.status === StudentStatus.LEFT
+            ? 'WITHDRAWN'
+            : enr.isActive
+              ? 'ACTIVE'
+              : 'COMPLETED';
+        return {
+          batch: `${enr.batch?.name || '—'}${enr.branch?.name ? ` (${enr.branch.name})` : ''}`,
+          roll: enr.rollNumber || '—',
+          ref,
+          admitted: formatPdfDate(enr.admissionDate),
+          status: statusLabel,
+        };
+      }),
+      emptyMessage: 'No batch enrollment records available.',
+    });
+  }
 
   const totalPayable = student.feeAssignments.reduce((s, a) => s + Number(a.totalPayable), 0);
   const totalPaid = student.feeAssignments.reduce((s, a) => s + Number(a.paidAmount), 0);
@@ -984,7 +1038,7 @@ export async function buildStudentProfilePdfBuffer(input: StudentProfilePdfInput
       { key: 'status', label: 'STATUS', width: 69, align: 'center' },
     ],
     rows: student.feeAssignments.map((a) => ({
-      title: a.title,
+      title: a.enrollment?.batch?.name ? `${a.title} [${a.enrollment.batch.name}]` : a.title,
       dueDate: formatPdfDate(a.dueDate),
       payable: inr(a.totalPayable),
       paid: inr(a.paidAmount),

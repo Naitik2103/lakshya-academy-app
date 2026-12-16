@@ -7,6 +7,7 @@ import { Controller, useForm, useWatch } from 'react-hook-form';
 import {
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -21,9 +22,15 @@ import { EditorialCard } from '@/components/ui/EditorialCard';
 import { FormField } from '@/components/ui/FormField';
 import { OptionPicker } from '@/components/ui/OptionPicker';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuthStore } from '@/store/authStore';
 import { colors, radius, spacing, typography } from '@/theme/tokens';
-import type { BatchItem } from '@/types/api';
+import type {
+  BatchItem,
+  EnrollExistingStudentResponse,
+  StudentMatchCheckResponse,
+  StudentMatchItem,
+} from '@/types/api';
 import { formatINR } from '@/utils/format';
 import {
   normalizeRollNumber,
@@ -103,6 +110,12 @@ export default function NewStudentScreen() {
   const queryClient = useQueryClient();
   const { user, isAdmin } = useAuthStore();
   const [serverError, setServerError] = useState<string | null>(null);
+  const [checkingMatches, setCheckingMatches] = useState(false);
+  const [matchModalOpen, setMatchModalOpen] = useState(false);
+  const [matchedStudents, setMatchedStudents] = useState<StudentMatchItem[]>([]);
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
+  const [pendingValues, setPendingValues] = useState<FormValues | null>(null);
+  const [enrollMode, setEnrollMode] = useState<'ENROLL_NEW_BATCH' | 'PROMOTE'>('ENROLL_NEW_BATCH');
 
   const batchesQuery = useQuery({
     queryKey: ['batches'],
@@ -187,7 +200,8 @@ export default function NewStudentScreen() {
   }, [selectedBatch, setValue]);
 
   const mutation = useMutation({
-    mutationFn: (values: FormValues) => {
+    mutationFn: (payload: { values: FormValues; confirmSeparateStudent?: boolean }) => {
+      const { values, confirmSeparateStudent } = payload;
       const initialAmt = Number(values.initialPaymentAmount || 0);
       const firstName = values.firstName.trim();
       const surname = values.surname.trim();
@@ -234,6 +248,7 @@ export default function NewStudentScreen() {
           totalCourseFees: Number(values.totalCourseFees || 0),
           discount: Number(values.discount || 0),
           status: values.status,
+          confirmSeparateStudent: Boolean(confirmSeparateStudent),
           parentName: fatherName,
           parentMobile: values.mobile,
           ...(initialAmt > 0
@@ -319,6 +334,121 @@ export default function NewStudentScreen() {
       setServerError('Failed to register student');
     },
   });
+
+  const enrollExistingMutation = useMutation({
+    mutationFn: (payload: {
+      studentId: string;
+      values: FormValues;
+      mode: 'ENROLL_NEW_BATCH' | 'PROMOTE';
+    }) => {
+      const { studentId, values, mode } = payload;
+      const initialAmt = Number(values.initialPaymentAmount || 0);
+      return apiRequest<EnrollExistingStudentResponse>(`/api/students/${studentId}/enrollments`, {
+        method: 'POST',
+        body: JSON.stringify({
+          batchId: values.batchId,
+          rollNumber: normalizeRollNumber(values.rollNumber),
+          admissionDate: values.admissionDate.trim(),
+          totalCourseFees: Number(values.totalCourseFees || 0),
+          discount: Number(values.discount || 0),
+          studentType: values.studentType as 'HOSTELLER' | 'TRAVELLING',
+          mode,
+          reason:
+            mode === 'PROMOTE'
+              ? 'Promoted from admission match flow'
+              : 'Re-admitted / enrolled in additional batch from admission flow',
+          ...(initialAmt > 0
+            ? {
+                initialPayment: {
+                  amount: initialAmt,
+                  paymentMethod: values.initialPaymentMethod,
+                },
+              }
+            : {}),
+        }),
+      });
+    },
+    onSuccess: (res, variables) => {
+      setMatchModalOpen(false);
+      setPendingValues(null);
+      void queryClient.invalidateQueries({ queryKey: ['students'] });
+      void queryClient.invalidateQueries({ queryKey: ['student', variables.studentId] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['fees'] });
+
+      const stuName = res.student?.fullName || 'Existing student';
+      const detail = `${stuName} (${res.student?.studentCode || ''}) enrolled in new batch (${res.studentReference}) reusing their permanent Student ID.${res.initialReceipt ? `\n\nReceipt ${res.initialReceipt.receiptNumber} generated.` : ''}`;
+      Alert.alert('Existing Student Enrolled', detail, [
+        ...(res.initialReceipt?.id
+          ? [
+              {
+                text: 'View Receipt',
+                onPress: () => router.replace(`/(tabs)/fees/receipts/${res.initialReceipt!.id}`),
+              },
+            ]
+          : []),
+        {
+          text: 'View Profile',
+          onPress: () => router.replace(`/(tabs)/students/${variables.studentId}`),
+        },
+      ]);
+    },
+    onError: (err) => {
+      setMatchModalOpen(false);
+      setServerError(err instanceof ApiError ? err.message : 'Unable to enroll existing student');
+    },
+  });
+
+  const handleAdmissionSubmit = async (values: FormValues) => {
+    if (checkingMatches || mutation.isPending || enrollExistingMutation.isPending) return;
+    setServerError(null);
+    setCheckingMatches(true);
+    try {
+      const checkRes = await apiRequest<StudentMatchCheckResponse>('/api/students/check-matches', {
+        method: 'POST',
+        body: JSON.stringify({
+          firstName: values.firstName.trim(),
+          fatherName: values.fatherName.trim(),
+          surname: values.surname.trim(),
+          fullName:
+            resolveStudentFullName({
+              firstName: values.firstName.trim(),
+              fatherName: values.fatherName.trim(),
+              surname: values.surname.trim(),
+            }) ?? '',
+          mobile: values.mobile.trim(),
+          alternateMobile: values.alternateMobile?.trim() || undefined,
+          email: values.email?.trim() || undefined,
+          dob: values.dob.trim(),
+          targetBatchId: values.batchId,
+        }),
+      });
+
+      if (checkRes.hasMatches && checkRes.matches.length > 0) {
+        const primary = checkRes.matches[0];
+        const hasOpOther = primary.enrollments.some(
+          (e) => e.isOperational && e.batchId !== values.batchId
+        );
+        setMatchedStudents(checkRes.matches);
+        setSelectedMatchId(primary.id);
+        setPendingValues(values);
+        setEnrollMode(hasOpOther ? 'PROMOTE' : 'ENROLL_NEW_BATCH');
+        setMatchModalOpen(true);
+        return;
+      }
+
+      mutation.mutate({ values, confirmSeparateStudent: false });
+    } catch {
+      // Fall back to direct POST if pre-check fails cleanly
+      mutation.mutate({ values, confirmSeparateStudent: false });
+    } finally {
+      setCheckingMatches(false);
+    }
+  };
+
+  const selectedMatch =
+    matchedStudents.find((m) => m.id === selectedMatchId) ?? matchedStudents[0] ?? null;
 
   const masterMissing =
     !batchesQuery.isLoading && availableBatches.length === 0;
@@ -699,14 +829,166 @@ export default function NewStudentScreen() {
 
         <Button
           title="Register Student"
-          loading={mutation.isPending}
-          onPress={handleSubmit((vals) => {
-            setServerError(null);
-            mutation.mutate(vals);
-          })}
+          loading={checkingMatches || mutation.isPending}
+          disabled={checkingMatches || mutation.isPending || enrollExistingMutation.isPending}
+          onPress={handleSubmit((vals) => void handleAdmissionSubmit(vals))}
           style={{ marginTop: 6, marginBottom: 30 }}
         />
       </ScrollView>
+
+      {/* Duplicate / Existing Student Match Resolution Modal */}
+      <Modal
+        visible={matchModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!enrollExistingMutation.isPending && !mutation.isPending) setMatchModalOpen(false);
+        }}
+      >
+        <Pressable
+          style={styles.matchBackdrop}
+          onPress={() => {
+            if (!enrollExistingMutation.isPending && !mutation.isPending) setMatchModalOpen(false);
+          }}
+        >
+          <Pressable style={styles.matchModalCard} onPress={() => undefined}>
+            <View style={styles.matchHeader}>
+              <Ionicons name="alert-circle" size={22} color={colors.accentDark} />
+              <Text style={[typography.h2, { flex: 1 }]}>Existing Student Match Found</Text>
+            </View>
+            <Text style={styles.matchIntro}>
+              Matching contact or student details already exist in Lakshya Academy. Re-admitting or
+              promoting an existing student preserves their permanent Student ID and historical
+              receipts.
+            </Text>
+
+            {matchedStudents.length > 1 ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 6 }}>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {matchedStudents.map((m) => {
+                    const active = selectedMatch?.id === m.id;
+                    return (
+                      <Pressable
+                        key={m.id}
+                        onPress={() => setSelectedMatchId(m.id)}
+                        style={[styles.matchChip, active && styles.matchChipActive]}
+                      >
+                        <Text style={[styles.matchChipText, active && { color: colors.white }]}>
+                          {m.fullName} ({m.studentCode})
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            ) : null}
+
+            {selectedMatch ? (
+              <View style={styles.matchDetailBox}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <Text style={styles.matchStudentName}>{selectedMatch.fullName}</Text>
+                  <StatusBadge label={selectedMatch.studentCode} tone="primary" />
+                </View>
+                <Text style={styles.matchMeta}>
+                  {selectedMatch.branchName} • Latest: {selectedMatch.currentBatchName}
+                  {selectedMatch.currentRollNumber ? ` (Roll ${selectedMatch.currentRollNumber})` : ''}
+                </Text>
+                <Text style={styles.matchReasons}>{selectedMatch.matchReasons.join(' • ')}</Text>
+                {selectedMatch.enrollments.length > 0 ? (
+                  <View style={{ marginTop: 6, gap: 3 }}>
+                    {selectedMatch.enrollments.slice(0, 3).map((e) => (
+                      <Text key={e.id} style={styles.matchEnrLine}>
+                        • {e.batchName} ({e.rollNumber ? `Roll ${e.rollNumber}` : 'No Roll'}) —{' '}
+                        {e.isOperational ? 'Active' : e.status === 'LEFT' ? 'Withdrawn' : 'Archived/Past'}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
+                {selectedMatch.alreadyEnrolledInTargetBatch ? (
+                  <Text style={styles.matchWarnText}>
+                    This student is already actively enrolled in the selected target batch.
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            {selectedMatch && !selectedMatch.alreadyEnrolledInTargetBatch ? (
+              <View style={{ marginBottom: 10 }}>
+                <Text style={styles.matchModeLabel}>Action for Existing Student:</Text>
+                <View style={styles.typeRow}>
+                  {[
+                    { value: 'ENROLL_NEW_BATCH' as const, label: 'Enroll / Re-Admit' },
+                    { value: 'PROMOTE' as const, label: 'Promote & Close Old' },
+                  ].map((opt) => {
+                    const active = enrollMode === opt.value;
+                    return (
+                      <Pressable
+                        key={opt.value}
+                        onPress={() => setEnrollMode(opt.value)}
+                        style={[styles.modePill, active && styles.modePillActive]}
+                      >
+                        <Text style={[styles.modePillText, active && { color: colors.white }]}>
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            <View style={{ gap: 8 }}>
+              {selectedMatch && !selectedMatch.alreadyEnrolledInTargetBatch && pendingValues ? (
+                <Button
+                  title={
+                    enrollMode === 'PROMOTE'
+                      ? `Promote ${selectedMatch.firstName || 'Student'} to Selected Batch`
+                      : `Enroll ${selectedMatch.firstName || 'Student'} in Selected Batch`
+                  }
+                  compact
+                  loading={enrollExistingMutation.isPending}
+                  onPress={() =>
+                    enrollExistingMutation.mutate({
+                      studentId: selectedMatch.id,
+                      values: pendingValues,
+                      mode: enrollMode,
+                    })
+                  }
+                />
+              ) : null}
+              {pendingValues ? (
+                <Button
+                  title="Create Separate Student (Shared Guardian Contact)"
+                  variant="accent"
+                  compact
+                  loading={mutation.isPending}
+                  onPress={() => {
+                    setMatchModalOpen(false);
+                    mutation.mutate({ values: pendingValues, confirmSeparateStudent: true });
+                  }}
+                />
+              ) : null}
+              {selectedMatch ? (
+                <Button
+                  title="Open Existing Student Profile"
+                  variant="secondary"
+                  compact
+                  onPress={() => {
+                    setMatchModalOpen(false);
+                    router.push(`/(tabs)/students/${selectedMatch.id}`);
+                  }}
+                />
+              ) : null}
+              <Button
+                title="Cancel"
+                variant="ghost"
+                compact
+                onPress={() => setMatchModalOpen(false)}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -796,4 +1078,54 @@ const styles = StyleSheet.create({
   typeLabelActive: { color: colors.white },
   fieldErr: { fontSize: 12, color: colors.overdue, marginTop: 4 },
   modeNote: { fontSize: 12, color: colors.slateMuted, marginTop: 6 },
+  matchBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 20, 0.5)',
+    justifyContent: 'center',
+    padding: spacing.base,
+  },
+  matchModalCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+  },
+  matchHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  matchIntro: { fontSize: 12.5, color: colors.slate, lineHeight: 18, marginBottom: 10 },
+  matchChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceAlt,
+  },
+  matchChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  matchChipText: { fontSize: 12, fontWeight: '600', color: colors.ink },
+  matchDetailBox: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    marginBottom: 12,
+  },
+  matchStudentName: { fontSize: 15, fontWeight: '700', color: colors.ink, flex: 1 },
+  matchMeta: { fontSize: 12.5, fontWeight: '600', color: colors.primaryDark, marginTop: 4 },
+  matchReasons: { fontSize: 12, color: colors.slateMuted, marginTop: 4 },
+  matchEnrLine: { fontSize: 12, color: colors.slate },
+  matchWarnText: { fontSize: 12, fontWeight: '700', color: colors.overdue, marginTop: 6 },
+  matchModeLabel: { fontSize: 12, fontWeight: '600', color: colors.ink, marginBottom: 6 },
+  modePill: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    backgroundColor: colors.primarySoft,
+  },
+  modePillActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  modePillText: { fontSize: 12, fontWeight: '700', color: colors.primaryDark },
 });

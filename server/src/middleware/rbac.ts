@@ -58,20 +58,48 @@ export async function canAccessStudent(user: AuthUser, studentId: string): Promi
   if (user.roleType === RoleType.STUDENT) return user.studentId === studentId;
   if (user.roleType === RoleType.PARENT) return user.linkedStudentIds.includes(studentId);
 
+  const hasEnrollments =
+    typeof (prisma as { studentBatchEnrollment?: { findMany?: unknown } }).studentBatchEnrollment
+      ?.findMany === 'function';
+
   const student = await prisma.student.findUnique({
     where: { id: studentId },
-    select: { branchId: true, batchId: true },
+    select: {
+      branchId: true,
+      batchId: true,
+      ...(hasEnrollments
+        ? {
+            enrollments: {
+              select: { branchId: true, batchId: true },
+            },
+          }
+        : {}),
+    },
   });
   if (!student) return false;
 
+  const enrollmentList =
+    ((student as { enrollments?: Array<{ branchId: string; batchId: string }> }).enrollments ?? []);
+
   if (user.roleType === RoleType.BRANCH_ADMIN) {
-    return Boolean(user.branchId && student.branchId === user.branchId);
+    return Boolean(
+      user.branchId &&
+        (student.branchId === user.branchId ||
+          enrollmentList.some((e) => e.branchId === user.branchId))
+    );
   }
   if (user.roleType === RoleType.STAFF) {
-    return user.branchId ? student.branchId === user.branchId : true;
+    return user.branchId
+      ? student.branchId === user.branchId ||
+          enrollmentList.some((e) => e.branchId === user.branchId)
+      : true;
   }
   if (user.roleType === RoleType.TEACHER) {
-    return user.assignedBatchIds.includes(student.batchId) || user.permissions.canViewStudents;
+    return (
+      user.assignedBatchIds.includes(student.batchId) ||
+      enrollmentList.some((e) => user.assignedBatchIds.includes(e.batchId)) ||
+      user.permissions.canViewStudents
+    );
   }
   return false;
 }

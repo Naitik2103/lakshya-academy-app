@@ -6,8 +6,11 @@ import { requirePermission, requireRoles, resolveBranchFilter } from '../middlew
 import { validateBody } from '../middleware/validate.js';
 import {
   classifyFeeAssignmentForActiveMetrics,
+  hasEnrollmentModel,
   isBatchOperational,
   isBranchOperational,
+  isEnrollmentInArchivedScope,
+  isEnrollmentOperational,
   isStudentInArchivedScope,
 } from '../services/archiveService.js';
 import { recordAuditLog } from '../services/auditLog.js';
@@ -33,6 +36,7 @@ const feeStructureSchema = z.object({
 
 const assignFeeSchema = z.object({
   studentId: z.string().min(1),
+  enrollmentId: z.string().optional().nullable(),
   feeStructureId: z.string().optional().nullable(),
   academicYearId: z.string().optional(),
   title: z.string().min(2),
@@ -117,17 +121,21 @@ router.get(
       classId,
       batchId,
       studentId,
+      enrollmentId,
       studentType,
       paymentMethod,
       status,
       search,
     } = req.query as Record<string, string | undefined>;
     const scopedBranchId = resolveBranchFilter(req.user!, branchId);
+    const enrollmentAware = hasEnrollmentModel(prisma);
 
     const where: Record<string, unknown> = {};
+    const andClauses: Record<string, unknown>[] = [];
     if (status && status !== 'ALL') where.status = status;
     if (academicYearId && academicYearId !== 'ALL') where.academicYearId = academicYearId;
     if (studentId && studentId !== 'ALL') where.studentId = studentId;
+    if (enrollmentId && enrollmentId !== 'ALL') where.enrollmentId = enrollmentId;
 
     const methodFilter = buildPaymentMethodPrismaFilter(paymentMethod);
     if (methodFilter) {
@@ -139,27 +147,76 @@ router.get(
       };
     }
 
-    const studentFilter: Record<string, unknown> = {
-      isArchived: false,
-      branch: { isActive: true, isArchived: false },
-      batch: { isArchived: false, deletedAt: null },
-    };
-    if (scopedBranchId) studentFilter.branchId = scopedBranchId;
-    if (classId && classId !== 'ALL') studentFilter.classId = classId;
-    if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
     const parsedStudentType = normalizeStudentTypeFilter(studentType);
-    if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
-
-    if (search) {
-      studentFilter.OR = [
-        { fullName: { contains: search, mode: 'insensitive' } },
-        { rollNumber: { contains: search, mode: 'insensitive' } },
-        { studentCode: { contains: search, mode: 'insensitive' } },
-        { mobile: { contains: search } },
-        { batch: { name: { contains: search, mode: 'insensitive' } } },
-      ];
+    if (parsedStudentType !== undefined) {
+      where.student = { studentType: parsedStudentType };
     }
-    if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+
+    if (enrollmentAware) {
+      if (scopedBranchId) {
+        andClauses.push({
+          OR: [
+            { enrollment: { branchId: scopedBranchId } },
+            { enrollmentId: null, student: { branchId: scopedBranchId } },
+          ],
+        });
+      }
+      if (classId && classId !== 'ALL') {
+        andClauses.push({
+          OR: [
+            { enrollment: { classId } },
+            { enrollmentId: null, student: { classId } },
+          ],
+        });
+      }
+      if (batchId && batchId !== 'ALL') {
+        andClauses.push({
+          OR: [
+            { enrollment: { batchId } },
+            { enrollmentId: null, student: { batchId } },
+          ],
+        });
+      }
+      if (search) {
+        andClauses.push({
+          OR: [
+            { enrollment: { rollNumber: { contains: search, mode: 'insensitive' } } },
+            { enrollment: { studentReferenceSnapshot: { contains: search, mode: 'insensitive' } } },
+            { enrollment: { batch: { name: { contains: search, mode: 'insensitive' } } } },
+            { student: { fullName: { contains: search, mode: 'insensitive' } } },
+            { student: { rollNumber: { contains: search, mode: 'insensitive' } } },
+            { student: { studentCode: { contains: search, mode: 'insensitive' } } },
+            { student: { mobile: { contains: search } } },
+            { student: { batch: { name: { contains: search, mode: 'insensitive' } } } },
+          ],
+        });
+      }
+    } else {
+      const studentFilter: Record<string, unknown> = {
+        isArchived: false,
+        branch: { isActive: true, isArchived: false },
+        batch: { isArchived: false, deletedAt: null },
+      };
+      if (scopedBranchId) studentFilter.branchId = scopedBranchId;
+      if (classId && classId !== 'ALL') studentFilter.classId = classId;
+      if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
+      if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
+
+      if (search) {
+        studentFilter.OR = [
+          { fullName: { contains: search, mode: 'insensitive' } },
+          { rollNumber: { contains: search, mode: 'insensitive' } },
+          { studentCode: { contains: search, mode: 'insensitive' } },
+          { mobile: { contains: search } },
+          { batch: { name: { contains: search, mode: 'insensitive' } } },
+        ];
+      }
+      if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+    }
+
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
+    }
 
     const assignments = await prisma.studentFeeAssignment.findMany({
       where,
@@ -183,6 +240,21 @@ router.get(
             batch: { select: { id: true, code: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
           },
         },
+        enrollment: {
+          select: {
+            id: true,
+            batchId: true,
+            branchId: true,
+            academicYearId: true,
+            rollNumber: true,
+            studentReferenceSnapshot: true,
+            status: true,
+            isActive: true,
+            isArchived: true,
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
+            batch: { select: { id: true, code: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
+          },
+        },
         academicYear: { select: { id: true, name: true } },
       },
       orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
@@ -190,17 +262,36 @@ router.get(
 
     const filteredAssignments =
       status === FeeStatus.CANCELLED
-        ? assignments.filter((a) => !isStudentInArchivedScope(a.student))
+        ? assignments.filter((a) =>
+            a.enrollment ? !isEnrollmentInArchivedScope(a.enrollment) : !isStudentInArchivedScope(a.student)
+          )
         : assignments.filter((a) => classifyFeeAssignmentForActiveMetrics(a) === 'ACTIVE');
 
     res.json(
-      filteredAssignments.map((a) => ({
-        ...a,
-        student: {
-          ...a.student,
-          studentReference: buildStudentReferenceFromRelations(a.student),
-        },
-      }))
+      filteredAssignments.map((a) => {
+        const enr = a.enrollment;
+        const effectiveBranch = enr?.branch ?? a.student.branch;
+        const effectiveBatch = enr?.batch ?? a.student.batch;
+        const effectiveRoll = enr?.rollNumber ?? a.student.rollNumber;
+        const studentReference =
+          enr?.studentReferenceSnapshot ||
+          buildStudentReferenceFromRelations({
+            studentCode: a.student.studentCode,
+            rollNumber: effectiveRoll,
+            branch: effectiveBranch,
+            batch: effectiveBatch,
+          });
+        return {
+          ...a,
+          student: {
+            ...a.student,
+            rollNumber: effectiveRoll,
+            branch: effectiveBranch,
+            batch: effectiveBatch,
+            studentReference,
+          },
+        };
+      })
     );
   }
 );
@@ -212,51 +303,80 @@ router.post(
   validateBody(assignFeeSchema),
   async (req, res) => {
     const body = req.body as z.infer<typeof assignFeeSchema>;
+    const enrollmentAware = hasEnrollmentModel(prisma);
     const student = await prisma.student.findUniqueOrThrow({
       where: { id: body.studentId },
       include: {
         branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
         batch: { select: { id: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
+        enrollments: {
+          orderBy: [{ isPrimary: 'desc' }, { admissionDate: 'desc' }],
+          include: {
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
+            batch: { select: { id: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
+          },
+        },
       },
     });
 
-    if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && student.branchId !== req.user!.branchId) {
+    const enrollments = student.enrollments ?? [];
+
+    const targetEnrollment = body.enrollmentId
+      ? enrollments.find((e) => e.id === body.enrollmentId) ?? null
+      : enrollments.find((e) => isEnrollmentOperational(e)) ?? enrollments[0] ?? null;
+
+    if (body.enrollmentId && enrollmentAware && !targetEnrollment) {
+      res.status(404).json({ error: 'Selected batch enrollment was not found for this student' });
+      return;
+    }
+
+    const effectiveBranchId = targetEnrollment?.branchId ?? student.branchId;
+    const effectiveBranch = targetEnrollment?.branch ?? student.branch;
+    const effectiveBatch = targetEnrollment?.batch ?? student.batch;
+
+    if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && effectiveBranchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Cannot assign fee to student outside your branch' });
       return;
     }
 
-    if (student.branch && !isBranchOperational(student.branch)) {
+    if (effectiveBranch && !isBranchOperational(effectiveBranch)) {
       res.status(409).json({
         error: 'Cannot assign a fee to a student in an archived or inactive branch. Restore the branch first.',
       });
       return;
     }
 
-    if (student.batch?.deletedAt || (student.batch && !isBatchOperational(student.batch))) {
+    if (effectiveBatch?.deletedAt || (effectiveBatch && !isBatchOperational(effectiveBatch))) {
       res.status(409).json({
         error: 'Cannot assign a fee to a student in a deleted or archived batch. Restore the batch first.',
       });
       return;
     }
 
-    if ((student as { isArchived?: boolean | null }).isArchived) {
+    if (targetEnrollment ? targetEnrollment.isArchived : (student as { isArchived?: boolean | null }).isArchived) {
       res.status(409).json({
-        error: 'Cannot assign a fee to an archived student. Restore the student first.',
+        error: 'Cannot assign a fee to an archived enrollment or student. Restore it first.',
       });
       return;
     }
 
-    if (student.status === StudentStatus.LEFT || student.isActive === false) {
+    if (
+      targetEnrollment
+        ? !isEnrollmentOperational(targetEnrollment)
+        : student.status === StudentStatus.LEFT || student.isActive === false
+    ) {
       res.status(409).json({
-        error: 'Cannot assign a fee to a withdrawn or inactive student.',
+        error: 'Cannot assign a fee to a withdrawn, completed, or inactive enrollment.',
       });
       return;
     }
 
     const year = body.academicYearId
       ? await prisma.academicYear.findUnique({ where: { id: body.academicYearId } })
-      : student.academicYearId
-        ? await prisma.academicYear.findUnique({ where: { id: student.academicYearId } })
+      : (targetEnrollment?.academicYearId ?? student.academicYearId)
+        ? await prisma.academicYear.findUnique({
+            where: { id: (targetEnrollment?.academicYearId ?? student.academicYearId)! },
+          })
         : await prisma.academicYear.findFirst({ where: { isCurrent: true } });
 
     const due = new Date(body.dueDate);
@@ -273,6 +393,7 @@ router.post(
     const created = await prisma.studentFeeAssignment.create({
       data: {
         studentId: body.studentId,
+        ...(targetEnrollment ? { enrollmentId: targetEnrollment.id } : {}),
         feeStructureId: body.feeStructureId ?? null,
         academicYearId: year?.id ?? null,
         title: body.title,
@@ -296,11 +417,11 @@ router.post(
       userId: req.user!.id,
       userName: req.user!.fullName,
       userRole: req.user!.roleType,
-      branchId: student.branchId,
+      branchId: effectiveBranchId,
       action: 'FEE_ASSIGNED',
       entityType: 'StudentFeeAssignment',
       entityId: created.id,
-      description: `Assigned ${created.title} (Payable INR ${computed.totalPayable}) to ${student.fullName}`,
+      description: `Assigned ${created.title} (Payable INR ${computed.totalPayable}) to ${student.fullName}${effectiveBatch?.name ? ` (${effectiveBatch.name})` : ''}`,
       ipAddress: req.ip,
     });
 
@@ -325,36 +446,54 @@ router.patch(
             batch: { select: { id: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
           },
         },
+        enrollment: {
+          include: {
+            branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
+            batch: { select: { id: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
+          },
+        },
       },
     });
 
-    if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && existing.student.branchId !== req.user!.branchId) {
+    const existingEnrollment = existing.enrollment;
+    const effectiveBranchId = existingEnrollment?.branchId ?? existing.student.branchId;
+    const effectiveBranch = existingEnrollment?.branch ?? existing.student.branch;
+    const effectiveBatch = existingEnrollment?.batch ?? existing.student.batch;
+
+    if (req.user!.roleType !== RoleType.SUPER_ADMIN && req.user!.branchId && effectiveBranchId !== req.user!.branchId) {
       res.status(403).json({ error: 'Access denied' });
       return;
     }
 
-    if (existing.student.branch && !isBranchOperational(existing.student.branch)) {
+    if (effectiveBranch && !isBranchOperational(effectiveBranch)) {
       res.status(409).json({
         error: 'Cannot adjust fees for a student in an archived or inactive branch. Restore the branch first.',
       });
       return;
     }
 
-    if (existing.student.batch?.deletedAt || (existing.student.batch && !isBatchOperational(existing.student.batch))) {
+    if (effectiveBatch?.deletedAt || (effectiveBatch && !isBatchOperational(effectiveBatch))) {
       res.status(409).json({
         error: 'Cannot adjust fees for a student in a deleted or archived batch. Restore the batch first.',
       });
       return;
     }
 
-    if ((existing.student as { isArchived?: boolean | null }).isArchived) {
+    if (
+      existingEnrollment
+        ? existingEnrollment.isArchived
+        : (existing.student as { isArchived?: boolean | null }).isArchived
+    ) {
       res.status(409).json({
-        error: 'Cannot adjust fees for an archived student. Restore the student first.',
+        error: 'Cannot adjust fees for an archived enrollment or student. Restore it first.',
       });
       return;
     }
 
-    if (existing.status === FeeStatus.CANCELLED || existing.student.status === StudentStatus.LEFT) {
+    if (
+      existing.status === FeeStatus.CANCELLED ||
+      (existingEnrollment ? existingEnrollment.status === StudentStatus.LEFT : existing.student.status === StudentStatus.LEFT)
+    ) {
       res.status(409).json({
         error: 'Cannot adjust a closed fee assignment for a withdrawn student.',
       });
@@ -380,7 +519,7 @@ router.patch(
       userId: req.user!.id,
       userName: req.user!.fullName,
       userRole: req.user!.roleType,
-      branchId: existing.student.branchId,
+      branchId: effectiveBranchId,
       action: 'FEE_ADJUSTMENT_UPDATED',
       entityType: 'StudentFeeAssignment',
       entityId: updated.id,

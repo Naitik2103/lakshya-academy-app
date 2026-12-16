@@ -5,6 +5,7 @@ import {
   FeeType,
   Gender,
   Prisma,
+  RoleType,
   StudentStatus,
   StudentType,
 } from '@prisma/client';
@@ -12,6 +13,14 @@ import * as XLSX from 'xlsx';
 import { computeFeeLedger, roundMoney } from './feeCalculator.js';
 import { normalizeEmailAddress } from './emailOtpService.js';
 import { nextStudentCode } from './sequenceService.js';
+import { hasEnrollmentModel, isEnrollmentOperational } from './archiveService.js';
+import {
+  createInitialEnrollmentForStudentTx,
+  enrollExistingStudentInTx,
+  EnrollmentError,
+  type StudentMatchEnrollmentSummary,
+  type StudentMatchItem,
+} from './enrollmentService.js';
 import { formatStudentReference } from '../utils/studentReference.js';
 import {
   normalizeRollNumber,
@@ -86,6 +95,18 @@ export interface LockedBatchContext {
   academicYear?: { id: string; name: string } | null;
 }
 
+export type BatchImportMatchStatus =
+  | 'NEW_STUDENT'
+  | 'EXISTING_STUDENT_MATCH'
+  | 'ALREADY_ENROLLED_IN_TARGET_BATCH'
+  | 'ROLL_NUMBER_CONFLICT';
+
+export type BatchImportResolutionAction =
+  | 'NEW_STUDENT'
+  | 'ENROLL_EXISTING'
+  | 'CREATE_NEW_STUDENT'
+  | 'SKIP';
+
 export interface BatchImportPreviewRow {
   rowNumber: number;
   firstName: string;
@@ -108,6 +129,10 @@ export interface BatchImportPreviewRow {
   isValid: boolean;
   isDuplicate: boolean;
   duplicateReason?: string;
+  matchStatus?: BatchImportMatchStatus;
+  needsResolution?: boolean;
+  suggestedAction?: BatchImportResolutionAction;
+  matchedStudents?: StudentMatchItem[];
   errors: string[];
 }
 
@@ -131,6 +156,8 @@ export interface BatchImportPreviewResult {
   validCount: number;
   invalidCount: number;
   duplicateCount: number;
+  matchedExistingCount?: number;
+  needsResolutionCount?: number;
   importableCount: number;
   capacityExceeded: boolean;
   capacityMessage?: string;
@@ -154,6 +181,8 @@ export interface ValidatedBatchCommitRow {
   courseName?: string;
   className?: string;
   batchName?: string;
+  resolutionAction?: BatchImportResolutionAction;
+  existingStudentId?: string;
 }
 
 const MAX_SPREADSHEET_BYTES = 10 * 1024 * 1024;
@@ -907,12 +936,200 @@ function matchesBatchAttribute(raw: string, ...candidates: Array<string | null |
   return candidates.some((c) => c && c.trim().toLowerCase() === target);
 }
 
+function normalizePersonKey(v: string | null | undefined): string {
+  return String(v ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function buildPreviewMatchItem(
+  s: {
+    id: string;
+    studentCode: string;
+    firstName?: string | null;
+    fatherName?: string | null;
+    surname?: string | null;
+    fullName?: string;
+    mobile: string;
+    alternateMobile?: string | null;
+    email?: string | null;
+    dob?: Date | null;
+    status?: StudentStatus;
+    isActive?: boolean;
+    isArchived?: boolean;
+    rollNumber?: string | null;
+    branchId?: string;
+    batchId?: string;
+    admissionDate?: Date | null;
+    branch?: { id?: string; name?: string } | null;
+    batch?: { id?: string; code?: string; name?: string } | null;
+    academicYear?: { name?: string | null } | null;
+    enrollments?: Array<{
+      id: string;
+      batchId: string;
+      branchId: string;
+      rollNumber?: string | null;
+      studentReferenceSnapshot?: string | null;
+      admissionDate: Date;
+      status: StudentStatus;
+      isActive: boolean;
+      isArchived: boolean;
+      branch?: { name?: string } | null;
+      batch?: { code?: string; name?: string; isArchived?: boolean; deletedAt?: Date | null } | null;
+      academicYear?: { name?: string | null } | null;
+    }>;
+  },
+  targetBatchId: string,
+  row: { fullName: string; firstName: string; mobile: string; email?: string; dob?: Date | null }
+): { item: StudentMatchItem; exactPersonMatch: boolean } {
+  const enrollments: StudentMatchEnrollmentSummary[] =
+    s.enrollments && s.enrollments.length > 0
+      ? s.enrollments.map((e) => {
+          const branchName = e.branch?.name || s.branch?.name || '';
+          const batchName = e.batch?.name || '';
+          const batchCode = e.batch?.code || '';
+          return {
+            id: e.id,
+            batchId: e.batchId,
+            batchName,
+            batchCode,
+            branchId: e.branchId,
+            branchName,
+            academicYearName: e.academicYear?.name ?? null,
+            rollNumber: e.rollNumber ?? null,
+            studentReference:
+              e.studentReferenceSnapshot ||
+              formatStudentReference({
+                batchCode,
+                batchName,
+                branchName,
+                rollNumber: e.rollNumber,
+                studentCode: s.studentCode,
+              }),
+            admissionDate: e.admissionDate,
+            status: e.status,
+            isActive: e.isActive,
+            isArchived: e.isArchived,
+            isOperational: isEnrollmentOperational({
+              status: e.status,
+              isActive: e.isActive,
+              isArchived: e.isArchived,
+              batch: e.batch ? { deletedAt: e.batch.deletedAt, isArchived: e.batch.isArchived } : undefined,
+            }),
+          };
+        })
+      : s.batchId
+        ? [
+            {
+              id: `enr_${s.id}`,
+              batchId: s.batchId,
+              batchName: s.batch?.name || '',
+              batchCode: s.batch?.code || '',
+              branchId: s.branchId || '',
+              branchName: s.branch?.name || '',
+              academicYearName: s.academicYear?.name ?? null,
+              rollNumber: s.rollNumber ?? null,
+              studentReference: formatStudentReference({
+                batchCode: s.batch?.code,
+                batchName: s.batch?.name,
+                branchName: s.branch?.name,
+                rollNumber: s.rollNumber,
+                studentCode: s.studentCode,
+              }),
+              admissionDate: s.admissionDate ?? new Date(0),
+              status: s.status ?? StudentStatus.ACTIVE,
+              isActive: s.isActive ?? true,
+              isArchived: s.isArchived ?? false,
+              isOperational:
+                s.status !== StudentStatus.LEFT && s.isActive !== false && s.isArchived !== true,
+            },
+          ]
+        : [];
+
+  const targetEnrollment = enrollments.find((e) => e.batchId === targetBatchId);
+  const alreadyEnrolledInTargetBatch = Boolean(targetEnrollment && targetEnrollment.isOperational);
+  const targetBatchEnrollmentStatus = targetEnrollment
+    ? targetEnrollment.isOperational
+      ? 'ACTIVE'
+      : targetEnrollment.status === StudentStatus.LEFT
+        ? 'WITHDRAWN'
+        : 'ARCHIVED_OR_COMPLETED'
+    : null;
+
+  const matchReasons: string[] = [];
+  if (s.mobile.trim() === row.mobile) {
+    matchReasons.push(`Mobile number (${row.mobile}) matches`);
+  } else if (s.alternateMobile && s.alternateMobile.trim() === row.mobile) {
+    matchReasons.push(`Alternate mobile (${row.mobile}) matches`);
+  }
+  if (row.email && s.email && s.email.trim().toLowerCase() === row.email.toLowerCase()) {
+    matchReasons.push(`Email (${row.email}) matches`);
+  }
+
+  const rowNormName = normalizePersonKey(row.fullName);
+  const existingNormName = normalizePersonKey(s.fullName);
+  const exactNameMatch = Boolean(rowNormName && existingNormName && rowNormName === existingNormName);
+  const exactFirstMatch = Boolean(
+    normalizePersonKey(row.firstName) &&
+      normalizePersonKey(s.firstName) &&
+      normalizePersonKey(row.firstName) === normalizePersonKey(s.firstName)
+  );
+  const exactDobMatch = Boolean(
+    row.dob && s.dob && row.dob.toISOString().slice(0, 10) === new Date(s.dob).toISOString().slice(0, 10)
+  );
+  const exactPersonMatch = exactNameMatch || (exactFirstMatch && exactDobMatch);
+  if (exactNameMatch) {
+    matchReasons.push(`Full name (${s.fullName}) matches`);
+  } else if (exactFirstMatch && exactDobMatch) {
+    matchReasons.push('First name and date of birth match');
+  }
+
+  const recommendedAction: StudentMatchItem['recommendedAction'] = alreadyEnrolledInTargetBatch
+    ? exactPersonMatch
+      ? 'BLOCK_DUPLICATE_BATCH'
+      : 'SEPARATE_SIBLING_ALLOWED'
+    : exactPersonMatch
+      ? 'PROMOTE_OR_ENROLL'
+      : 'SEPARATE_SIBLING_ALLOWED';
+
+  return {
+    exactPersonMatch,
+    item: {
+      id: s.id,
+      studentCode: s.studentCode,
+      fullName: s.fullName || s.studentCode,
+      firstName: s.firstName ?? null,
+      fatherName: s.fatherName ?? null,
+      surname: s.surname ?? null,
+      mobile: s.mobile,
+      alternateMobile: s.alternateMobile ?? null,
+      email: s.email ?? null,
+      branchId: s.branchId || '',
+      branchName: s.branch?.name || '',
+      currentBatchId: s.batchId || '',
+      currentBatchName: s.batch?.name || '',
+      currentBatchCode: s.batch?.code || '',
+      currentRollNumber: s.rollNumber ?? null,
+      status: s.status ?? StudentStatus.ACTIVE,
+      isActive: s.isActive ?? true,
+      isArchived: s.isArchived ?? false,
+      alreadyEnrolledInTargetBatch,
+      targetBatchEnrollmentStatus,
+      matchReasons,
+      recommendedAction,
+      enrollments,
+    },
+  };
+}
+
 export async function previewBatchStudentImport(params: {
   prisma: Prisma.TransactionClient | typeof import('../config/prisma.js').prisma;
   batch: LockedBatchContext;
   file: { buffer: Buffer; originalname?: string; mimetype?: string };
+  actor?: { id: string; roleType: RoleType; branchId: string | null };
 }): Promise<BatchImportPreviewResult> {
-  const { prisma, batch, file } = params;
+  const { prisma, batch, file, actor } = params;
   const parsed = parseSpreadsheetBuffer(file);
 
   const missingHeaders = REQUIRED_BATCH_HEADERS.filter((h) => !parsed.columnMap.has(h.key)).map(
@@ -926,38 +1143,131 @@ export async function previewBatchStudentImport(params: {
     );
   }
 
-  const [batchStudents, existingStudentsGlobal] = await Promise.all([
+  const enrollmentAware = hasEnrollmentModel(prisma);
+  const branchScopedId =
+    actor && actor.roleType !== RoleType.SUPER_ADMIN && actor.branchId ? actor.branchId : null;
+
+  const [batchStudents, existingStudentsGlobal, targetEnrollments] = await Promise.all([
     prisma.student.findMany({
       where: {
         branchId: batch.branchId,
         batchId: batch.id,
       },
-      select: { id: true, status: true, isActive: true, rollNumber: true },
+      select: { id: true, status: true, isActive: true, isArchived: true, rollNumber: true },
     }),
     prisma.student.findMany({
-      select: { id: true, studentCode: true, mobile: true, email: true },
+      select: {
+        id: true,
+        studentCode: true,
+        firstName: true,
+        fatherName: true,
+        surname: true,
+        fullName: true,
+        dob: true,
+        mobile: true,
+        alternateMobile: true,
+        email: true,
+        status: true,
+        isActive: true,
+        isArchived: true,
+        rollNumber: true,
+        branchId: true,
+        batchId: true,
+        admissionDate: true,
+        branch: { select: { id: true, name: true } },
+        batch: { select: { id: true, code: true, name: true } },
+        enrollments: {
+          select: {
+            id: true,
+            batchId: true,
+            branchId: true,
+            rollNumber: true,
+            studentReferenceSnapshot: true,
+            admissionDate: true,
+            status: true,
+            isActive: true,
+            isArchived: true,
+            branch: { select: { name: true } },
+            batch: { select: { code: true, name: true, isArchived: true, deletedAt: true } },
+            academicYear: { select: { name: true } },
+          },
+          orderBy: [{ admissionDate: 'desc' }, { createdAt: 'desc' }],
+        },
+      },
     }),
+    enrollmentAware
+      ? (prisma as typeof import('../config/prisma.js').prisma).studentBatchEnrollment.findMany({
+          where: {
+            branchId: batch.branchId,
+            batchId: batch.id,
+          },
+          select: {
+            id: true,
+            studentId: true,
+            rollNumber: true,
+            status: true,
+            isActive: true,
+            isArchived: true,
+          },
+        })
+      : Promise.resolve(null),
   ]);
 
-  const activeBatchStudents = batchStudents.filter(
-    (s) => s.status !== StudentStatus.LEFT && s.isActive !== false
+  const activeBatchStudents = targetEnrollments
+    ? targetEnrollments.filter((e) =>
+        isEnrollmentOperational({
+          status: e.status,
+          isActive: e.isActive,
+          isArchived: e.isArchived,
+        })
+      )
+    : batchStudents.filter(
+        (s) =>
+          s.status !== StudentStatus.LEFT &&
+          s.isActive !== false &&
+          s.isArchived !== true
+      );
+
+  const rollSource = targetEnrollments ?? batchStudents;
+  const existingRollNumbers = new Set(
+    rollSource.map((s) => normalizeRollNumber(s.rollNumber)).filter((r): r is string => Boolean(r))
   );
 
-  const existingRollNumbers = new Set(
-    batchStudents
-      .map((s) => normalizeRollNumber(s.rollNumber))
-      .filter((r): r is string => Boolean(r))
-  );
-  const existingMobiles = new Set(existingStudentsGlobal.map((s) => s.mobile.trim()));
-  const existingEmails = new Set(
-    existingStudentsGlobal
-      .map((s) => (s.email ? s.email.trim().toLowerCase() : null))
-      .filter((e): e is string => Boolean(e))
-  );
+  // Scoped existing student index by mobile and email for rapid O(1) lookup per row
+  const visibleGlobalStudents = existingStudentsGlobal.filter((s) => {
+    if (!branchScopedId) return true;
+    if (s.branchId === branchScopedId) return true;
+    return (s.enrollments ?? []).some((e) => e.branchId === branchScopedId);
+  });
+
+  const studentsByMobile = new Map<string, typeof visibleGlobalStudents>();
+  const studentsByEmail = new Map<string, typeof visibleGlobalStudents>();
+  for (const s of visibleGlobalStudents) {
+    const m = s.mobile?.trim();
+    if (m) {
+      const list = studentsByMobile.get(m) ?? [];
+      list.push(s);
+      studentsByMobile.set(m, list);
+    }
+    const am = s.alternateMobile?.trim();
+    if (am) {
+      const list = studentsByMobile.get(am) ?? [];
+      if (!list.some((x) => x.id === s.id)) {
+        list.push(s);
+        studentsByMobile.set(am, list);
+      }
+    }
+    const em = s.email?.trim().toLowerCase();
+    if (em) {
+      const list = studentsByEmail.get(em) ?? [];
+      list.push(s);
+      studentsByEmail.set(em, list);
+    }
+  }
 
   const seenRollsInFile = new Set<string>();
-  const seenMobilesInFile = new Set<string>();
-  const seenEmailsInFile = new Set<string>();
+  const seenPersonMobilesInFile = new Set<string>();
+  const seenPersonEmailsInFile = new Set<string>();
 
   const getCell = (rowValues: unknown[], key: CanonicalColumnKey): unknown => {
     const idx = parsed.columnMap.get(key);
@@ -1056,47 +1366,112 @@ export async function previewBatchStudentImport(params: {
       errors.push(`Batch "${batchName}" does not match locked target batch "${batch.name} (${batch.code})"`);
     }
 
-    // Duplicate & Identity Rules (case-insensitive roll number scoped to branch + academicYear + batch)
+    // Duplicate & Identity Rules:
+    // 1. Roll number is strictly unique (case-insensitive) within target batch and uploaded file.
+    // 2. Intra-file same mobile/email is allowed for siblings with different names; blocked only when same person.
+    // 3. Database mobile/email matches become smart EXISTING_STUDENT_MATCH resolutions unless already active in target batch.
     let isDuplicate = false;
+    let matchStatus: BatchImportMatchStatus = 'NEW_STUDENT';
+    let needsResolution = false;
+    let suggestedAction: BatchImportResolutionAction = 'NEW_STUDENT';
+    let matchedStudents: StudentMatchItem[] | undefined;
     const duplicateReasons: string[] = [];
 
     if (rollNumber) {
       if (seenRollsInFile.has(rollNumber)) {
         isDuplicate = true;
+        matchStatus = 'ROLL_NUMBER_CONFLICT';
         duplicateReasons.push(`Duplicate Roll Number "${rollNumber}" within uploaded file`);
         errors.push(`Duplicate Roll Number "${rollNumber}" within uploaded file`);
       } else if (existingRollNumbers.has(rollNumber)) {
         isDuplicate = true;
+        matchStatus = 'ROLL_NUMBER_CONFLICT';
         duplicateReasons.push(`Roll Number "${rollNumber}" already exists in this batch`);
         errors.push(`Duplicate Roll Number "${rollNumber}" already exists in batch ${batch.name}`);
       }
       seenRollsInFile.add(rollNumber);
     }
 
+    const personNameKey = normalizePersonKey(fullName);
     if (mobile && !mobileErr) {
-      if (seenMobilesInFile.has(mobile)) {
+      const mobilePersonKey = `${mobile}::${personNameKey}`;
+      if (seenPersonMobilesInFile.has(mobilePersonKey)) {
         isDuplicate = true;
-        duplicateReasons.push(`Duplicate Mobile Number "${mobile}" within uploaded file`);
-        errors.push(`Duplicate Mobile Number "${mobile}" within uploaded file`);
-      } else if (existingMobiles.has(mobile)) {
-        isDuplicate = true;
-        duplicateReasons.push(`Student with mobile "${mobile}" already exists in database`);
-        errors.push(`Duplicate Student: mobile "${mobile}" already exists in database`);
+        matchStatus = 'ALREADY_ENROLLED_IN_TARGET_BATCH';
+        duplicateReasons.push(`Duplicate student "${fullName}" with mobile "${mobile}" within uploaded file`);
+        errors.push(`Duplicate student "${fullName}" with mobile "${mobile}" within uploaded file`);
       }
-      seenMobilesInFile.add(mobile);
+      seenPersonMobilesInFile.add(mobilePersonKey);
     }
 
     if (normalizedEmail) {
-      if (seenEmailsInFile.has(normalizedEmail)) {
+      const emailPersonKey = `${normalizedEmail}::${personNameKey}`;
+      if (seenPersonEmailsInFile.has(emailPersonKey)) {
         isDuplicate = true;
-        duplicateReasons.push(`Duplicate Email "${normalizedEmail}" within uploaded file`);
-        errors.push(`Duplicate Email "${normalizedEmail}" within uploaded file`);
-      } else if (existingEmails.has(normalizedEmail)) {
-        isDuplicate = true;
-        duplicateReasons.push(`Student with email "${normalizedEmail}" already exists in database`);
-        errors.push(`Duplicate Student: email "${normalizedEmail}" already exists in database`);
+        matchStatus = 'ALREADY_ENROLLED_IN_TARGET_BATCH';
+        duplicateReasons.push(`Duplicate student "${fullName}" with email "${normalizedEmail}" within uploaded file`);
+        errors.push(`Duplicate student "${fullName}" with email "${normalizedEmail}" within uploaded file`);
       }
-      seenEmailsInFile.add(normalizedEmail);
+      seenPersonEmailsInFile.add(emailPersonKey);
+    }
+
+    // Global DB match inspection (mobile / email)
+    const candidateMap = new Map<string, (typeof visibleGlobalStudents)[number]>();
+    if (mobile && !mobileErr) {
+      for (const s of studentsByMobile.get(mobile) ?? []) {
+        candidateMap.set(s.id, s);
+      }
+    }
+    if (normalizedEmail) {
+      for (const s of studentsByEmail.get(normalizedEmail) ?? []) {
+        candidateMap.set(s.id, s);
+      }
+    }
+
+    if (candidateMap.size > 0) {
+      const builtMatches = Array.from(candidateMap.values()).map((candidate) =>
+        buildPreviewMatchItem(candidate, batch.id, {
+          fullName,
+          firstName,
+          mobile,
+          email: normalizedEmail,
+          dob: dobRes.date,
+        })
+      );
+
+      matchedStudents = builtMatches.map((b) => b.item);
+      const exactSameInTargetBatch = builtMatches.find(
+        (b) => b.item.alreadyEnrolledInTargetBatch && b.exactPersonMatch
+      );
+      const anySamePersonOtherBatch = builtMatches.find(
+        (b) => b.exactPersonMatch && !b.item.alreadyEnrolledInTargetBatch
+      );
+      const primaryMatch = exactSameInTargetBatch?.item ?? anySamePersonOtherBatch?.item ?? matchedStudents[0];
+
+      if (exactSameInTargetBatch) {
+        isDuplicate = true;
+        matchStatus = 'ALREADY_ENROLLED_IN_TARGET_BATCH';
+        duplicateReasons.push(
+          `${exactSameInTargetBatch.item.fullName} (${exactSameInTargetBatch.item.studentCode}) is already enrolled in batch ${batch.name}`
+        );
+        errors.push(
+          `Student ${exactSameInTargetBatch.item.fullName} (${exactSameInTargetBatch.item.studentCode}) is already active in batch ${batch.name}`
+        );
+      } else if (matchStatus !== 'ROLL_NUMBER_CONFLICT') {
+        matchStatus = 'EXISTING_STUDENT_MATCH';
+        needsResolution = true;
+        if (anySamePersonOtherBatch) {
+          suggestedAction = 'ENROLL_EXISTING';
+          duplicateReasons.push(
+            `Matches existing student ${primaryMatch.fullName} (${primaryMatch.studentCode}) in ${primaryMatch.currentBatchName}. Choose Enroll Existing, Create Separate Student, or Skip.`
+          );
+        } else {
+          suggestedAction = 'CREATE_NEW_STUDENT';
+          duplicateReasons.push(
+            `Shares mobile/email with ${primaryMatch.fullName} (${primaryMatch.studentCode}). Choose Create Separate Student (sibling), Enroll Existing, or Skip.`
+          );
+        }
+      }
     }
 
     return {
@@ -1126,6 +1501,10 @@ export async function previewBatchStudentImport(params: {
       isValid: errors.length === 0,
       isDuplicate,
       duplicateReason: duplicateReasons.length ? duplicateReasons.join('; ') : undefined,
+      matchStatus,
+      needsResolution,
+      suggestedAction,
+      matchedStudents,
       errors,
     };
   });
@@ -1135,6 +1514,10 @@ export async function previewBatchStudentImport(params: {
   const validRows = previewRows.filter((r) => r.isValid && !r.isDuplicate);
   const invalidCount = previewRows.filter((r) => !r.isValid).length;
   const duplicateCount = previewRows.filter((r) => r.isDuplicate).length;
+  const matchedExistingCount = previewRows.filter((r) => r.matchStatus === 'EXISTING_STUDENT_MATCH').length;
+  const needsResolutionCount = previewRows.filter(
+    (r) => Boolean(r.needsResolution) && r.isValid && !r.isDuplicate
+  ).length;
   const capacityExceeded = validRows.length > remainingCapacity;
   const capacityMessage = capacityExceeded
     ? `Batch capacity exceeded: ${validRows.length} valid student(s) ready, but only ${remainingCapacity} seat(s) remain in ${batch.name} (${enrolledCount}/${batch.capacity} enrolled).`
@@ -1160,6 +1543,8 @@ export async function previewBatchStudentImport(params: {
     validCount: validRows.length,
     invalidCount,
     duplicateCount,
+    matchedExistingCount,
+    needsResolutionCount,
     importableCount: capacityExceeded ? remainingCapacity : validRows.length,
     capacityExceeded,
     capacityMessage,
@@ -1172,7 +1557,13 @@ export async function commitBatchStudentImport(params: {
   batch: LockedBatchContext;
   rows: ValidatedBatchCommitRow[];
   importIdempotencyKey?: string;
-  actor: { id: string; fullName: string; roleType: import('@prisma/client').RoleType; ipAddress?: string };
+  actor: {
+    id: string;
+    fullName: string;
+    roleType: import('@prisma/client').RoleType;
+    branchId?: string | null;
+    ipAddress?: string;
+  };
 }) {
   const { prisma, batch, rows, importIdempotencyKey, actor } = params;
 
@@ -1195,12 +1586,26 @@ export async function commitBatchStudentImport(params: {
     throw new SpreadsheetValidationError(`Maximum ${MAX_IMPORT_ROWS} rows can be imported at once.`, 400);
   }
 
+  const skippedRows = rows
+    .filter((r) => r.resolutionAction === 'SKIP')
+    .map((r) => ({
+      rowNumber: r.rowNumber,
+      fullName: resolveStudentFullName({ firstName: r.firstName, fatherName: r.fatherName, surname: r.surname }) || r.firstName,
+      rollNumber: normalizeRollNumber(r.rollNumber) || '',
+      reason: 'Skipped by user resolution choice',
+    }));
+  const activeSubmissionRows = rows.filter((r) => r.resolutionAction !== 'SKIP');
+  if (activeSubmissionRows.length === 0) {
+    throw new SpreadsheetValidationError('No students selected for import (all rows marked Skip).', 400);
+  }
+
   // Server-side structural & batch-lock validation BEFORE entering DB transaction
   const seenRolls = new Set<string>();
-  const seenMobiles = new Set<string>();
-  const seenEmails = new Set<string>();
+  const seenPersonMobiles = new Set<string>();
+  const seenPersonEmails = new Set<string>();
+  const seenExistingStudentIds = new Set<string>();
 
-  const normalizedRows = rows.map((row) => {
+  const normalizedRows = activeSubmissionRows.map((row) => {
     const errors: string[] = [];
     const firstName = row.firstName.trim();
     const fatherName = row.fatherName.trim();
@@ -1210,6 +1615,11 @@ export async function commitBatchStudentImport(params: {
     const alternateMobile = row.alternateMobile?.trim() || undefined;
     const address = row.address.trim();
     const email = row.email?.trim() ? normalizeEmailAddress(row.email.trim()) : null;
+    const resolutionAction: BatchImportResolutionAction = row.resolutionAction ?? 'NEW_STUDENT';
+    const existingStudentId = row.existingStudentId?.trim() || undefined;
+    const fullName = resolveStudentFullName({ firstName, fatherName, surname }) || '';
+    const personKey = normalizePersonKey(fullName);
+
     if (row.email?.trim() && !email) {
       errors.push('Invalid Email format');
     }
@@ -1230,6 +1640,17 @@ export async function commitBatchStudentImport(params: {
     if (dobRes.error) errors.push(dobRes.error);
     const addrErr = validateRequiredAddress(address, 'Address');
     if (addrErr) errors.push(addrErr);
+
+    if (resolutionAction === 'ENROLL_EXISTING') {
+      if (!existingStudentId) {
+        errors.push('existingStudentId is required when resolutionAction is ENROLL_EXISTING');
+      } else {
+        if (seenExistingStudentIds.has(existingStudentId)) {
+          errors.push(`Student ID ${existingStudentId} is selected multiple times in the same batch import`);
+        }
+        seenExistingStudentIds.add(existingStudentId);
+      }
+    }
 
     if (row.branchName && !matchesBatchAttribute(row.branchName, batch.branch.name, batch.branch.code)) {
       errors.push(`Branch "${row.branchName}" does not match selected batch branch`);
@@ -1262,12 +1683,18 @@ export async function commitBatchStudentImport(params: {
       seenRolls.add(rollNumber);
     }
     if (mobile) {
-      if (seenMobiles.has(mobile)) errors.push(`Duplicate Mobile "${mobile}" in submission`);
-      seenMobiles.add(mobile);
+      const mobilePersonKey = `${mobile}::${personKey}`;
+      if (seenPersonMobiles.has(mobilePersonKey)) {
+        errors.push(`Duplicate student "${fullName}" with mobile "${mobile}" in submission`);
+      }
+      seenPersonMobiles.add(mobilePersonKey);
     }
     if (email) {
-      if (seenEmails.has(email)) errors.push(`Duplicate Email "${email}" in submission`);
-      seenEmails.add(email);
+      const emailPersonKey = `${email}::${personKey}`;
+      if (seenPersonEmails.has(emailPersonKey)) {
+        errors.push(`Duplicate student "${fullName}" with email "${email}" in submission`);
+      }
+      seenPersonEmails.add(emailPersonKey);
     }
 
     if (errors.length > 0) {
@@ -1279,7 +1706,7 @@ export async function commitBatchStudentImport(params: {
       firstName,
       fatherName,
       surname,
-      fullName: resolveStudentFullName({ firstName, fatherName, surname })!,
+      fullName,
       rollNumber,
       mobile,
       alternateMobile: alternateMobile || null,
@@ -1288,6 +1715,8 @@ export async function commitBatchStudentImport(params: {
       address,
       studentType: row.studentType,
       email,
+      resolutionAction,
+      existingStudentId,
     };
   });
 
@@ -1345,16 +1774,35 @@ export async function commitBatchStudentImport(params: {
           }
         }
 
+        const enrollmentAware = hasEnrollmentModel(tx);
         const currentBatchStudents = await tx.student.findMany({
           where: {
             branchId: batch.branchId,
             batchId: batch.id,
           },
-          select: { id: true, status: true, isActive: true, rollNumber: true },
+          select: { id: true, status: true, isActive: true, isArchived: true, rollNumber: true },
         });
-        const currentActiveStudents = currentBatchStudents.filter(
-          (s) => s.status !== StudentStatus.LEFT && s.isActive !== false
-        );
+        const currentBatchEnrollments = enrollmentAware
+          ? await tx.studentBatchEnrollment.findMany({
+              where: { branchId: batch.branchId, batchId: batch.id },
+              select: { id: true, studentId: true, rollNumber: true, status: true, isActive: true, isArchived: true },
+            })
+          : null;
+
+        const currentActiveStudents = currentBatchEnrollments
+          ? currentBatchEnrollments.filter((e) =>
+              isEnrollmentOperational({
+                status: e.status,
+                isActive: e.isActive,
+                isArchived: e.isArchived,
+              })
+            )
+          : currentBatchStudents.filter(
+              (s) =>
+                s.status !== StudentStatus.LEFT &&
+                s.isActive !== false &&
+                s.isArchived !== true
+            );
         const currentCount = currentActiveStudents.length;
         if (currentCount + normalizedRows.length > batch.capacity) {
           throw new SpreadsheetValidationError(
@@ -1363,30 +1811,12 @@ export async function commitBatchStudentImport(params: {
           );
         }
 
+        const rollSource = currentBatchEnrollments ?? currentBatchStudents;
         const existingRollSet = new Set(
-          currentBatchStudents
+          rollSource
             .map((s) => normalizeRollNumber(s.rollNumber))
             .filter((r): r is string => Boolean(r))
         );
-
-        const globalDuplicates = await tx.student.findMany({
-          where: {
-            OR: [
-              { mobile: { in: normalizedRows.map((r) => r.mobile) } },
-              ...(normalizedRows.some((r) => r.email)
-                ? [
-                    {
-                      email: {
-                        in: normalizedRows.map((r) => r.email).filter((e): e is string => Boolean(e)),
-                        mode: 'insensitive' as const,
-                      },
-                    },
-                  ]
-                : []),
-            ],
-          },
-          select: { studentCode: true, mobile: true, email: true },
-        });
 
         for (const r of normalizedRows) {
           if (existingRollSet.has(r.rollNumber)) {
@@ -1395,22 +1825,63 @@ export async function commitBatchStudentImport(params: {
               409
             );
           }
-          const dupMobile = globalDuplicates.find((d) => d.mobile === r.mobile);
-          if (dupMobile) {
-            throw new SpreadsheetValidationError(
-              `Row ${r.rowNumber}: Mobile "${r.mobile}" already belongs to ${dupMobile.studentCode}.`,
-              409
+        }
+
+        const unresolvedRows = normalizedRows.filter(
+          (r) => r.resolutionAction !== 'ENROLL_EXISTING' && r.resolutionAction !== 'CREATE_NEW_STUDENT'
+        );
+        if (unresolvedRows.length > 0) {
+          const unresolvedEmails = unresolvedRows
+            .map((r) => r.email)
+            .filter((e): e is string => Boolean(e));
+          const globalMatches = await tx.student.findMany({
+            where: {
+              ...(actor.roleType !== RoleType.SUPER_ADMIN && actor.branchId
+                ? {
+                    OR: [
+                      { branchId: actor.branchId },
+                      ...(enrollmentAware ? [{ enrollments: { some: { branchId: actor.branchId } } }] : []),
+                    ],
+                  }
+                : {}),
+              OR: [
+                { mobile: { in: unresolvedRows.map((r) => r.mobile) } },
+                { alternateMobile: { in: unresolvedRows.map((r) => r.mobile) } },
+                ...(unresolvedEmails.length > 0
+                  ? [
+                      {
+                        email: {
+                          in: unresolvedEmails,
+                          mode: 'insensitive' as const,
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            },
+            select: { id: true, studentCode: true, fullName: true, mobile: true, alternateMobile: true, email: true },
+          });
+
+          for (const r of unresolvedRows) {
+            const matchByMobile = globalMatches.find(
+              (d) => d.mobile === r.mobile || d.alternateMobile === r.mobile
             );
-          }
-          if (r.email) {
-            const dupEmail = globalDuplicates.find(
-              (d) => d.email && d.email.toLowerCase() === r.email!.toLowerCase()
-            );
-            if (dupEmail) {
+            if (matchByMobile) {
               throw new SpreadsheetValidationError(
-                `Row ${r.rowNumber}: Email "${r.email}" already belongs to ${dupEmail.studentCode}.`,
+                `Row ${r.rowNumber} (${r.fullName}): Mobile "${r.mobile}" matches existing student ${matchByMobile.studentCode} (${matchByMobile.fullName}). Select ENROLL_EXISTING to re-admit/promote, CREATE_NEW_STUDENT for a separate student sharing guardian contact, or SKIP.`,
                 409
               );
+            }
+            if (r.email) {
+              const matchByEmail = globalMatches.find(
+                (d) => d.email && d.email.toLowerCase() === r.email!.toLowerCase()
+              );
+              if (matchByEmail) {
+                throw new SpreadsheetValidationError(
+                  `Row ${r.rowNumber} (${r.fullName}): Email "${r.email}" matches existing student ${matchByEmail.studentCode} (${matchByEmail.fullName}). Select ENROLL_EXISTING, CREATE_NEW_STUDENT, or SKIP.`,
+                  409
+                );
+              }
             }
           }
         }
@@ -1427,10 +1898,52 @@ export async function commitBatchStudentImport(params: {
           fullName: string;
           mobile: string;
           studentType: StudentType;
+          action: 'CREATED' | 'CREATED_SHARED_CONTACT' | 'ENROLLED_EXISTING';
+          enrollmentId?: string;
         }> = [];
+
+        let enrolledExistingCount = 0;
+        let createdNewCount = 0;
 
         for (let idx = 0; idx < normalizedRows.length; idx++) {
           const r = normalizedRows[idx];
+
+          if (r.resolutionAction === 'ENROLL_EXISTING') {
+            const enrolled = await enrollExistingStudentInTx(tx, {
+              studentId: r.existingStudentId!,
+              targetBatchId: batch.id,
+              rollNumber: r.rollNumber,
+              admissionDate: importTimestamp.toISOString(),
+              totalCourseFees: defaultCourseFee,
+              discount: 0,
+              feeFrequency: FeeFrequency.QUARTERLY,
+              studentType: r.studentType,
+              mode: 'ENROLL_NEW_BATCH',
+              reason: `Batch import (${batch.code}) re-admission / new batch enrollment`,
+              enforceCapacity: false,
+              actor: {
+                id: actor.id,
+                fullName: actor.fullName,
+                roleType: actor.roleType,
+                branchId: actor.branchId ?? null,
+                ipAddress: actor.ipAddress,
+              },
+            });
+            enrolledExistingCount++;
+            importedStudents.push({
+              id: enrolled.student?.id ?? r.existingStudentId!,
+              studentCode: enrolled.student?.studentCode ?? '',
+              studentReference: enrolled.studentReference,
+              rollNumber: r.rollNumber,
+              fullName: enrolled.student?.fullName ?? r.fullName,
+              mobile: enrolled.student?.mobile ?? r.mobile,
+              studentType: r.studentType,
+              action: 'ENROLLED_EXISTING',
+              enrollmentId: enrolled.enrollment?.id,
+            });
+            continue;
+          }
+
           const studentCode = await nextStudentCode(tx, {
             branchId: batch.branchId,
             year: admissionYear,
@@ -1464,6 +1977,26 @@ export async function commitBatchStudentImport(params: {
               status: StudentStatus.ACTIVE,
               isActive: true,
             },
+          });
+
+          const initialEnrollment = await createInitialEnrollmentForStudentTx(tx, {
+            studentId: student.id,
+            studentCode: student.studentCode,
+            branchId: batch.branchId,
+            branchName: batch.branch.name,
+            batchId: batch.id,
+            batchCode: batch.code,
+            batchName: batch.name,
+            academicYearId: batch.academicYearId ?? null,
+            courseId: batch.courseId ?? null,
+            classId: batch.classId ?? null,
+            rollNumber: r.rollNumber,
+            admissionDate: importTimestamp,
+            totalCourseFees: defaultCourseFee,
+            discount: 0,
+            feeFrequency: FeeFrequency.QUARTERLY,
+            status: StudentStatus.ACTIVE,
+            isActive: true,
           });
 
           let parent = await tx.parent.findUnique({ where: { mobile: r.mobile } });
@@ -1500,6 +2033,7 @@ export async function commitBatchStudentImport(params: {
           await tx.studentFeeAssignment.create({
             data: {
               studentId: student.id,
+              ...(initialEnrollment ? { enrollmentId: initialEnrollment.id } : {}),
               academicYearId: batch.academicYearId ?? null,
               title: batch.academicYear?.name ? `${batch.name} (${batch.academicYear.name})` : batch.name,
               feeType: FeeType.COURSE,
@@ -1514,6 +2048,29 @@ export async function commitBatchStudentImport(params: {
             },
           });
 
+          if (r.resolutionAction === 'CREATE_NEW_STUDENT') {
+            await tx.activityLog.create({
+              data: {
+                userId: actor.id,
+                userName: actor.fullName,
+                userRole: actor.roleType,
+                branchId: batch.branchId,
+                action: 'SEPARATE_STUDENT_CREATED_SHARED_CONTACT',
+                entityType: 'Student',
+                entityId: student.id,
+                description: `Created separate student ${student.fullName} (${student.studentCode}) via batch import using shared guardian contact (${r.mobile})`,
+                metadata: {
+                  batchId: batch.id,
+                  studentCode: student.studentCode,
+                  mobile: r.mobile,
+                  email: r.email,
+                },
+                ipAddress: actor.ipAddress ?? null,
+              },
+            });
+          }
+
+          createdNewCount++;
           importedStudents.push({
             id: student.id,
             studentCode: student.studentCode,
@@ -1528,6 +2085,8 @@ export async function commitBatchStudentImport(params: {
             fullName: student.fullName,
             mobile: student.mobile,
             studentType: r.studentType,
+            action: r.resolutionAction === 'CREATE_NEW_STUDENT' ? 'CREATED_SHARED_CONTACT' : 'CREATED',
+            enrollmentId: initialEnrollment?.id,
           });
         }
 
@@ -1540,11 +2099,14 @@ export async function commitBatchStudentImport(params: {
             action: 'STUDENTS_BATCH_IMPORTED',
             entityType: 'Batch',
             entityId: batch.id,
-            description: `Imported ${importedStudents.length} student(s) into batch ${batch.code}${normalizedKey ? ` [${normalizedKey}]` : ''}`,
+            description: `Imported ${importedStudents.length} student(s) (${createdNewCount} new, ${enrolledExistingCount} existing re-enrolled, ${skippedRows.length} skipped) into batch ${batch.code}${normalizedKey ? ` [${normalizedKey}]` : ''}`,
             metadata: {
               batchId: batch.id,
               batchCode: batch.code,
               importedCount: importedStudents.length,
+              createdNewCount,
+              enrolledExistingCount,
+              skippedCount: skippedRows.length,
               idempotencyKey: normalizedKey,
             },
             ipAddress: actor.ipAddress ?? null,
@@ -1553,6 +2115,10 @@ export async function commitBatchStudentImport(params: {
 
         return {
           importedCount: importedStudents.length,
+          createdNewCount,
+          enrolledExistingCount,
+          skippedCount: skippedRows.length,
+          skippedRows,
           failedCount: 0,
           failedRows: [] as Array<{ rowNumber: number; fullName: string; reason: string }>,
           batch: {
@@ -1574,6 +2140,9 @@ export async function commitBatchStudentImport(params: {
     );
   } catch (err) {
     if (err instanceof SpreadsheetValidationError) throw err;
+    if (err instanceof EnrollmentError) {
+      throw new SpreadsheetValidationError(err.message, err.statusCode);
+    }
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       throw new SpreadsheetValidationError(
         'Duplicate Roll Number or Student ID detected in this batch. Please review and try again.',

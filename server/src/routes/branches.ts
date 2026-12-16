@@ -9,6 +9,7 @@ import {
   ArchiveError,
   archiveBranchSafely,
   classifyFeeAssignmentForActiveMetrics,
+  hasEnrollmentModel,
   isStudentOperational,
   restoreBranchSafely,
 } from '../services/archiveService.js';
@@ -56,6 +57,7 @@ router.get('/', authenticate, async (req, res) => {
     where.isArchived = false;
   }
 
+  const enrollmentAware = hasEnrollmentModel(prisma);
   const branchesRaw = await prisma.branch.findMany({
     where,
     orderBy: { createdAt: 'asc' },
@@ -63,6 +65,15 @@ router.get('/', authenticate, async (req, res) => {
       users: {
         where: { roleType: RoleType.BRANCH_ADMIN, isActive: true },
         select: { id: true, fullName: true, email: true, mobile: true },
+      },
+      enrollments: {
+        where: {
+          isArchived: false,
+          isActive: true,
+          status: { not: StudentStatus.LEFT },
+          batch: { isArchived: false, deletedAt: null },
+        },
+        select: { studentId: true },
       },
       _count: {
         select: {
@@ -95,6 +106,16 @@ router.get('/', authenticate, async (req, res) => {
     select: {
       remainingAmount: true,
       status: true,
+      enrollment: {
+        select: {
+          branchId: true,
+          status: true,
+          isActive: true,
+          isArchived: true,
+          branch: { select: { isActive: true, isArchived: true } },
+          batch: { select: { isActive: true, isArchived: true, deletedAt: true } },
+        },
+      },
       student: {
         select: {
           branchId: true,
@@ -114,21 +135,28 @@ router.get('/', authenticate, async (req, res) => {
     if (classifyFeeAssignmentForActiveMetrics(a) !== 'ACTIVE') {
       continue;
     }
-    pendingMap.set(a.student.branchId, (pendingMap.get(a.student.branchId) ?? 0) + Number(a.remainingAmount));
+    const effectiveBranchId = a.enrollment?.branchId ?? a.student.branchId;
+    pendingMap.set(effectiveBranchId, (pendingMap.get(effectiveBranchId) ?? 0) + Number(a.remainingAmount));
   }
 
   res.json(
-    branches.map((b) => ({
-      ...b,
-      branchAdmins: b.users,
-      stats: {
-        students: b._count.students,
-        teachers: b._count.teachers,
-        batches: b._count.batches,
-        totalCollected: collectedMap.get(b.id) ?? 0,
-        totalPending: pendingMap.get(b.id) ?? 0,
-      },
-    }))
+    branches.map((b) => {
+      const enrs = enrollmentAware ? b.enrollments : undefined;
+      const studentCount = enrs && enrs.length > 0
+        ? new Set(enrs.map((e) => e.studentId)).size
+        : b._count.students;
+      return {
+        ...b,
+        branchAdmins: b.users,
+        stats: {
+          students: studentCount,
+          teachers: b._count.teachers,
+          batches: b._count.batches,
+          totalCollected: collectedMap.get(b.id) ?? 0,
+          totalPending: pendingMap.get(b.id) ?? 0,
+        },
+      };
+    })
   );
 });
 
@@ -139,12 +167,20 @@ router.get('/:id', authenticate, async (req, res) => {
     return;
   }
 
+  const enrollmentAware = hasEnrollmentModel(prisma);
   const branch = await prisma.branch.findUnique({
     where: { id },
     include: {
       users: {
         where: { roleType: RoleType.BRANCH_ADMIN },
         select: { id: true, fullName: true, email: true, mobile: true, isActive: true },
+      },
+      enrollments: {
+        include: {
+          student: { select: { id: true, fullName: true, isArchived: true } },
+          batch: { select: { id: true, name: true, isActive: true, isArchived: true, deletedAt: true } },
+          feeAssignments: { select: { totalPayable: true, paidAmount: true, remainingAmount: true, status: true } },
+        },
       },
       students: {
         include: {
@@ -178,32 +214,70 @@ router.get('/:id', authenticate, async (req, res) => {
     _sum: { amount: true },
   });
 
-  const activeStudents = branch.students.filter((st) =>
-    isStudentOperational({
-      ...st,
-      branch,
-    })
-  );
-  const pendingTotal = activeStudents.reduce(
-    (sum, st) =>
-      sum +
-      st.feeAssignments
-        .filter((fa) =>
+  const branchEnrollments = enrollmentAware ? branch.enrollments : undefined;
+
+  let activeStudentCount = 0;
+  let pendingTotal = 0;
+
+  if (branchEnrollments && branchEnrollments.length > 0) {
+    const activeEnrIds = new Set<string>();
+    for (const enr of branchEnrollments) {
+      if (enr.student.isArchived) continue;
+      for (const fa of enr.feeAssignments) {
+        if (
           classifyFeeAssignmentForActiveMetrics({
             status: fa.status,
-            student: { ...st, branch },
+            enrollment: { ...enr, branch },
+            student: { status: enr.status, isActive: enr.isActive, isArchived: enr.student.isArchived, branch, batch: enr.batch },
           }) === 'ACTIVE'
-        )
-        .reduce((s, fa) => s + Number(fa.remainingAmount), 0),
-    0
-  );
+        ) {
+          pendingTotal += Number(fa.remainingAmount);
+        }
+      }
+      if (
+        enr.status !== StudentStatus.LEFT &&
+        enr.status !== StudentStatus.INACTIVE &&
+        enr.isActive !== false &&
+        !enr.isArchived &&
+        branch.isActive &&
+        !branch.isArchived &&
+        enr.batch.isActive &&
+        !enr.batch.isArchived &&
+        !enr.batch.deletedAt
+      ) {
+        activeEnrIds.add(enr.studentId);
+      }
+    }
+    activeStudentCount = activeEnrIds.size;
+  } else {
+    const activeStudents = branch.students.filter((st) =>
+      isStudentOperational({
+        ...st,
+        branch,
+      })
+    );
+    activeStudentCount = activeStudents.length;
+    pendingTotal = activeStudents.reduce(
+      (sum, st) =>
+        sum +
+        st.feeAssignments
+          .filter((fa) =>
+            classifyFeeAssignmentForActiveMetrics({
+              status: fa.status,
+              student: { ...st, branch },
+            }) === 'ACTIVE'
+          )
+          .reduce((s, fa) => s + Number(fa.remainingAmount), 0),
+      0
+    );
+  }
 
   res.json({
     ...branch,
     stats: {
       totalCollected: Number(verifiedSum._sum.amount ?? 0),
       totalPending: pendingTotal,
-      studentCount: activeStudents.length,
+      studentCount: activeStudentCount,
       teacherCount: branch.teachers.length,
     },
   });

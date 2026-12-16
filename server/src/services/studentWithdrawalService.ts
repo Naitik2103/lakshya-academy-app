@@ -6,7 +6,11 @@ import {
   StudentStatus,
 } from '@prisma/client';
 import { prisma as defaultPrisma } from '../config/prisma.js';
-import { isBranchOperational } from './archiveService.js';
+import {
+  hasEnrollmentModel,
+  isBranchOperational,
+  syncStudentPrimaryProjectionTx,
+} from './archiveService.js';
 import { recordAuditLog } from './auditLog.js';
 import { roundMoney } from './feeCalculator.js';
 import { formatStudentReference } from '../utils/studentReference.js';
@@ -133,10 +137,10 @@ export async function withdrawStudentFromBatch(params: {
         feeAssignments: true,
         payments: {
           where: { status: { in: [PaymentRecordStatus.VERIFIED, PaymentRecordStatus.REFUNDED] } },
-          select: { id: true, amount: true },
+          select: { id: true, enrollmentId: true, amount: true },
         },
         receipts: {
-          select: { id: true, receiptNumber: true },
+          select: { id: true, enrollmentId: true, receiptNumber: true },
         },
       },
     });
@@ -145,78 +149,158 @@ export async function withdrawStudentFromBatch(params: {
       throw new WithdrawalError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
     }
 
-    if (
-      actor.roleType !== RoleType.SUPER_ADMIN &&
-      (!actor.branchId || student.branchId !== actor.branchId)
-    ) {
-      throw new WithdrawalError(
-        403,
-        'CROSS_BRANCH_FORBIDDEN',
-        'Access denied: cannot withdraw a student outside your assigned branch.'
-      );
-    }
+    let targetEnrollmentId: string | null = null;
+    let enrollmentRollNumber: string | null = student.rollNumber;
+    let shouldDisablePortal = Boolean(student.userId);
 
-    if (student.batchId !== batch.id) {
-      throw new WithdrawalError(
-        400,
-        'STUDENT_NOT_IN_BATCH',
-        `Student ${student.fullName} does not belong to batch "${batch.name}".`
-      );
-    }
-
-    if ((student as { isArchived?: boolean | null }).isArchived) {
-      throw new WithdrawalError(
-        409,
-        'ALREADY_ARCHIVED',
-        `${student.fullName} is currently archived.`
-      );
-    }
-
-    if (
-      student.status === StudentStatus.LEFT ||
-      (student.isActive === false && student.withdrawnAt != null)
-    ) {
-      throw new WithdrawalError(
-        409,
-        'ALREADY_WITHDRAWN',
-        `${student.fullName} has already been withdrawn from "${batch.name}".`
-      );
-    }
-
-    if (typeof tx.student.updateMany === 'function') {
-      const cas = await tx.student.updateMany({
-        where: {
-          id: student.id,
-          batchId: batch.id,
-          status: { not: StudentStatus.LEFT },
-        },
-        data: {
-          status: StudentStatus.LEFT,
-          isActive: false,
-          withdrawnAt: now,
-          withdrawnReason: cleanReason,
-        },
+    if (hasEnrollmentModel(tx)) {
+      const enrollment = await tx.studentBatchEnrollment.findFirst({
+        where: { studentId: student.id, batchId: batch.id },
       });
-      if (cas.count === 0) {
+
+      if (!enrollment) {
+        throw new WithdrawalError(
+          400,
+          'STUDENT_NOT_IN_BATCH',
+          `Student ${student.fullName} does not belong to batch "${batch.name}".`
+        );
+      }
+      if (
+        actor.roleType !== RoleType.SUPER_ADMIN &&
+        (!actor.branchId || enrollment.branchId !== actor.branchId)
+      ) {
+        throw new WithdrawalError(
+          403,
+          'CROSS_BRANCH_FORBIDDEN',
+          'Access denied: cannot withdraw a student outside your assigned branch.'
+        );
+      }
+      if (enrollment.isArchived) {
+        throw new WithdrawalError(
+          409,
+          'ALREADY_ARCHIVED',
+          `${student.fullName} is currently archived in "${batch.name}".`
+        );
+      }
+      if (
+        enrollment.status === StudentStatus.LEFT ||
+        (enrollment.isActive === false && enrollment.withdrawnAt != null)
+      ) {
         throw new WithdrawalError(
           409,
           'ALREADY_WITHDRAWN',
           `${student.fullName} has already been withdrawn from "${batch.name}".`
         );
       }
+
+      targetEnrollmentId = enrollment.id;
+      enrollmentRollNumber = enrollment.rollNumber;
+
+      if (typeof tx.studentBatchEnrollment.updateMany === 'function') {
+        const cas = await tx.studentBatchEnrollment.updateMany({
+          where: { id: enrollment.id, status: { not: StudentStatus.LEFT } },
+          data: {
+            status: StudentStatus.LEFT,
+            isActive: false,
+            withdrawnAt: now,
+            withdrawnReason: cleanReason,
+          },
+        });
+        if (cas.count === 0) {
+          throw new WithdrawalError(
+            409,
+            'ALREADY_WITHDRAWN',
+            `${student.fullName} has already been withdrawn from "${batch.name}".`
+          );
+        }
+      } else {
+        await tx.studentBatchEnrollment.update({
+          where: { id: enrollment.id },
+          data: {
+            status: StudentStatus.LEFT,
+            isActive: false,
+            withdrawnAt: now,
+            withdrawnReason: cleanReason,
+          },
+        });
+      }
+
+      const sync = await syncStudentPrimaryProjectionTx(tx, student.id);
+      shouldDisablePortal = Boolean(student.userId && !sync?.anyOperationalNonLeft);
     } else {
-      await tx.student.update({
-        where: { id: student.id },
-        data: {
-          status: StudentStatus.LEFT,
-          isActive: false,
-          withdrawnAt: now,
-          withdrawnReason: cleanReason,
-        },
-      });
+      if (
+        actor.roleType !== RoleType.SUPER_ADMIN &&
+        (!actor.branchId || student.branchId !== actor.branchId)
+      ) {
+        throw new WithdrawalError(
+          403,
+          'CROSS_BRANCH_FORBIDDEN',
+          'Access denied: cannot withdraw a student outside your assigned branch.'
+        );
+      }
+
+      if (student.batchId !== batch.id) {
+        throw new WithdrawalError(
+          400,
+          'STUDENT_NOT_IN_BATCH',
+          `Student ${student.fullName} does not belong to batch "${batch.name}".`
+        );
+      }
+
+      if ((student as { isArchived?: boolean | null }).isArchived) {
+        throw new WithdrawalError(
+          409,
+          'ALREADY_ARCHIVED',
+          `${student.fullName} is currently archived.`
+        );
+      }
+
+      if (
+        student.status === StudentStatus.LEFT ||
+        (student.isActive === false && student.withdrawnAt != null)
+      ) {
+        throw new WithdrawalError(
+          409,
+          'ALREADY_WITHDRAWN',
+          `${student.fullName} has already been withdrawn from "${batch.name}".`
+        );
+      }
+
+      if (typeof tx.student.updateMany === 'function') {
+        const cas = await tx.student.updateMany({
+          where: {
+            id: student.id,
+            batchId: batch.id,
+            status: { not: StudentStatus.LEFT },
+          },
+          data: {
+            status: StudentStatus.LEFT,
+            isActive: false,
+            withdrawnAt: now,
+            withdrawnReason: cleanReason,
+          },
+        });
+        if (cas.count === 0) {
+          throw new WithdrawalError(
+            409,
+            'ALREADY_WITHDRAWN',
+            `${student.fullName} has already been withdrawn from "${batch.name}".`
+          );
+        }
+      } else {
+        await tx.student.update({
+          where: { id: student.id },
+          data: {
+            status: StudentStatus.LEFT,
+            isActive: false,
+            withdrawnAt: now,
+            withdrawnReason: cleanReason,
+          },
+        });
+      }
     }
 
-    if (student.userId) {
+    if (shouldDisablePortal && student.userId) {
       await tx.user.update({
         where: { id: student.userId },
         data: { isActive: false },
@@ -228,6 +312,18 @@ export async function withdrawStudentFromBatch(params: {
         });
       }
     }
+
+    const relevantAssignments = targetEnrollmentId
+      ? student.feeAssignments.filter(
+          (fa) => fa.enrollmentId === targetEnrollmentId || (!fa.enrollmentId && student.batchId === batch.id)
+        )
+      : student.feeAssignments;
+    const relevantPayments = targetEnrollmentId
+      ? student.payments.filter((p) => p.enrollmentId === targetEnrollmentId || !p.enrollmentId)
+      : student.payments;
+    const relevantReceipts = targetEnrollmentId
+      ? student.receipts.filter((r) => r.enrollmentId === targetEnrollmentId || !r.enrollmentId)
+      : student.receipts;
 
     let preservedPaidAmount = 0;
     let cancelledUnpaidAmount = 0;
@@ -241,7 +337,7 @@ export async function withdrawStudentFromBatch(params: {
       cancelledRemainingAmount: number;
     }> = [];
 
-    for (const fa of student.feeAssignments) {
+    for (const fa of relevantAssignments) {
       const paid = roundMoney(Number(fa.paidAmount));
       const remaining = roundMoney(Number(fa.remainingAmount));
       const payable = roundMoney(Number(fa.totalPayable));
@@ -279,17 +375,25 @@ export async function withdrawStudentFromBatch(params: {
     }
 
     if (typeof tx.paymentLink?.updateMany === 'function') {
-      await tx.paymentLink.updateMany({
-        where: { studentId: student.id, status: PaymentLinkStatus.ACTIVE },
-        data: { status: PaymentLinkStatus.REVOKED },
-      });
+      const relevantAssignmentIds = relevantAssignments.map((fa) => fa.id);
+      if (targetEnrollmentId && relevantAssignmentIds.length > 0) {
+        await tx.paymentLink.updateMany({
+          where: { feeAssignmentId: { in: relevantAssignmentIds }, status: PaymentLinkStatus.ACTIVE },
+          data: { status: PaymentLinkStatus.REVOKED },
+        });
+      } else if (!targetEnrollmentId) {
+        await tx.paymentLink.updateMany({
+          where: { studentId: student.id, status: PaymentLinkStatus.ACTIVE },
+          data: { status: PaymentLinkStatus.REVOKED },
+        });
+      }
     }
 
     const studentReference = formatStudentReference({
       batchCode: batch.code,
       batchName: batch.name,
       branchName: batch.branch?.name ?? student.branch?.name,
-      rollNumber: student.rollNumber,
+      rollNumber: enrollmentRollNumber,
       studentCode: student.studentCode,
     });
 
@@ -298,21 +402,22 @@ export async function withdrawStudentFromBatch(params: {
         userId: actor.id,
         userName: actor.fullName,
         userRole: actor.roleType,
-        branchId: student.branchId,
+        branchId: batch.branchId,
         action: 'STUDENT_WITHDRAWN',
         entityType: 'Student',
         entityId: student.id,
-        description: `Withdrew ${student.fullName} (Roll ${student.rollNumber || 'N/A'}, ${studentReference}) from batch ${batch.name} (${batch.code}). Cancelled unpaid dues: INR ${cancelledUnpaidAmount.toLocaleString('en-IN')}; preserved paid amount: INR ${preservedPaidAmount.toLocaleString('en-IN')}. Reason: ${cleanReason}`,
+        description: `Withdrew ${student.fullName} (Roll ${enrollmentRollNumber || 'N/A'}, ${studentReference}) from batch ${batch.name} (${batch.code}). Cancelled unpaid dues: INR ${cancelledUnpaidAmount.toLocaleString('en-IN')}; preserved paid amount: INR ${preservedPaidAmount.toLocaleString('en-IN')}. Reason: ${cleanReason}`,
         metadata: {
           studentId: student.id,
+          enrollmentId: targetEnrollmentId,
           studentCode: student.studentCode,
           studentReference,
           studentName: student.fullName,
-          rollNumber: student.rollNumber,
+          rollNumber: enrollmentRollNumber,
           batchId: batch.id,
           batchCode: batch.code,
           batchName: batch.name,
-          branchId: student.branchId,
+          branchId: batch.branchId,
           withdrawnByUserId: actor.id,
           withdrawnByName: actor.fullName,
           withdrawnByRole: actor.roleType,
@@ -321,8 +426,8 @@ export async function withdrawStudentFromBatch(params: {
           preservedPaidAmount,
           cancelledUnpaidAmount,
           cancelledAssignments: cancelledSnapshots,
-          preservedPaymentCount: student.payments.length,
-          preservedReceiptCount: student.receipts.length,
+          preservedPaymentCount: relevantPayments.length,
+          preservedReceiptCount: relevantReceipts.length,
         },
         ipAddress: actor.ipAddress,
       },
@@ -331,14 +436,15 @@ export async function withdrawStudentFromBatch(params: {
 
     return {
       withdrawn: true,
+      enrollmentId: targetEnrollmentId,
       student: {
         id: student.id,
         studentCode: student.studentCode,
         studentReference,
-        rollNumber: student.rollNumber,
+        rollNumber: enrollmentRollNumber,
         fullName: student.fullName,
-        batchId: student.batchId,
-        branchId: student.branchId,
+        batchId: batch.id,
+        branchId: batch.branchId,
         status: StudentStatus.LEFT,
         isActive: false,
         withdrawnAt: now,
@@ -353,8 +459,8 @@ export async function withdrawStudentFromBatch(params: {
         preservedPaidAmount,
         cancelledUnpaidAmount,
         cancelledAssignmentCount,
-        preservedPaymentCount: student.payments.length,
-        preservedReceiptCount: student.receipts.length,
+        preservedPaymentCount: relevantPayments.length,
+        preservedReceiptCount: relevantReceipts.length,
       },
     };
   });

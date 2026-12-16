@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import type { NextFunction, Request, Response } from 'express';
 import {
+  ArchiveSource,
   FeeFrequency,
   FeeStatus,
   FeeType,
@@ -24,11 +25,21 @@ import { validateBody } from '../middleware/validate.js';
 import {
   ArchiveError,
   archiveStudentIndividually,
+  classifyFeeAssignmentForActiveMetrics,
+  hasEnrollmentModel,
   isBatchOperational,
   isBranchOperational,
+  isEnrollmentInArchivedScope,
   isStudentInArchivedScope,
   restoreArchivedStudentSafely,
+  syncStudentPrimaryProjectionTx,
 } from '../services/archiveService.js';
+import {
+  createInitialEnrollmentForStudentTx,
+  EnrollmentError,
+  enrollExistingStudentSafely,
+  findMatchingStudentsForAdmission,
+} from '../services/enrollmentService.js';
 import { recordAuditLog } from '../services/auditLog.js';
 import {
   isEmailDeliveryConfigured,
@@ -38,6 +49,7 @@ import {
 import { computeFeeLedger, recalculateAssignmentTx, roundMoney } from '../services/feeCalculator.js';
 import { notifyStudentAndParents } from '../services/notificationService.js';
 import {
+  hasPendingOnboardingWelcome,
   markTemporaryPasswordRequiredTx,
   onboardingTempPasswordMarkerId,
 } from '../services/onboardingService.js';
@@ -65,6 +77,7 @@ import { generateTemporaryPassword } from '../utils/password.js';
 import {
   buildStudentReferenceFromRelations,
   formatStudentReference,
+  resolveReceiptStudentReference,
 } from '../utils/studentReference.js';
 import {
   buildStudentSearchWhere,
@@ -196,6 +209,7 @@ const createStudentSchema = z
     parentEmail: z.string().email().optional().or(z.literal('')),
     parentRelation: z.string().default('Father'),
     dueDate: z.string().optional(),
+    confirmSeparateStudent: z.boolean().optional(),
     initialPayment: z
       .object({
         amount: z.coerce.number().positive(),
@@ -269,6 +283,10 @@ const updateStudentSchema = z
     studentType: z.nativeEnum(StudentType).nullable().optional(),
     status: z.nativeEnum(StudentStatus).optional(),
     isActive: z.boolean().optional(),
+    totalCourseFees: z.coerce.number().min(0).optional(),
+    discount: z.coerce.number().min(0).optional(),
+    feeFrequency: z.nativeEnum(FeeFrequency).optional(),
+    reason: z.string().trim().max(500).optional(),
   })
   .superRefine((data, ctx) => {
     const surnameVal = data.surname ?? data.lastName;
@@ -335,10 +353,60 @@ const batchCommitSchema = z.object({
         courseName: z.string().optional(),
         className: z.string().optional(),
         batchName: z.string().optional(),
+        resolutionAction: z
+          .enum(['NEW_STUDENT', 'ENROLL_EXISTING', 'CREATE_NEW_STUDENT', 'SKIP'])
+          .optional(),
+        existingStudentId: z.string().min(1).optional(),
       })
     )
     .min(1),
 });
+
+const checkMatchesSchema = z.object({
+  studentCode: z.string().optional(),
+  mobile: z.string().optional(),
+  alternateMobile: z.string().optional(),
+  email: z.string().optional(),
+  firstName: z.string().optional(),
+  fatherName: z.string().optional(),
+  surname: z.string().optional(),
+  fullName: z.string().optional(),
+  dob: z.string().optional(),
+  batchId: z.string().optional(),
+});
+
+const createEnrollmentSchema = z
+  .object({
+    batchId: z.string().min(1, 'Target batch is required').optional(),
+    targetBatchId: z.string().min(1, 'Target batch is required').optional(),
+    rollNumber: z.string({ required_error: 'Roll Number is required' }),
+    admissionDate: z.string().optional(),
+    totalCourseFees: z.coerce.number().min(0),
+    discount: z.coerce.number().min(0).default(0),
+    feeFrequency: z.nativeEnum(FeeFrequency).default(FeeFrequency.QUARTERLY),
+    dueDate: z.string().optional(),
+    studentType: z.nativeEnum(StudentType).optional(),
+    mode: z.enum(['ENROLL_NEW_BATCH', 'PROMOTE', 'TRANSFER']).default('ENROLL_NEW_BATCH'),
+    closePreviousEnrollmentId: z.string().optional(),
+    reason: z.string().trim().max(500).optional(),
+    initialPayment: z
+      .object({
+        amount: z.coerce.number().positive(),
+        paymentMethod: manualPaymentMethodSchema,
+        referenceNumber: z.string().optional(),
+        notes: z.string().optional(),
+      })
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.batchId && !data.targetBatchId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['batchId'],
+        message: 'Target batch is required',
+      });
+    }
+  });
 
 const commitImportSchema = z.object({
   overwriteExisting: z.boolean().default(false),
@@ -470,19 +538,61 @@ router.get(
     const pageNum = Math.max(1, Number(page) || 1);
     const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
 
+    const enrollmentSupported = hasEnrollmentModel(prisma);
+    const andClauses: Record<string, unknown>[] = [];
     const where: Record<string, unknown> = {
       isArchived: false,
       branch: { isActive: true, isArchived: false },
       batch: { isArchived: false, deletedAt: null },
     };
-    if (scopedBranchId) where.branchId = scopedBranchId;
+    if (scopedBranchId) {
+      if (enrollmentSupported) {
+        andClauses.push({
+          OR: [
+            { branchId: scopedBranchId },
+            {
+              enrollments: {
+                some: {
+                  branchId: scopedBranchId,
+                  isArchived: false,
+                  branch: { isActive: true, isArchived: false },
+                  batch: { isArchived: false, deletedAt: null },
+                },
+              },
+            },
+          ],
+        });
+      } else {
+        where.branchId = scopedBranchId;
+      }
+    }
     if (courseId && courseId !== 'ALL') where.courseId = courseId;
-    if (batchId && batchId !== 'ALL') where.batchId = batchId;
+    if (batchId && batchId !== 'ALL') {
+      if (enrollmentSupported) {
+        andClauses.push({
+          OR: [
+            { batchId },
+            { enrollments: { some: { batchId, isArchived: false } } },
+          ],
+        });
+      } else {
+        where.batchId = batchId;
+      }
+    }
     const parsedStudentType = normalizeStudentTypeFilter(studentType);
     if (parsedStudentType !== undefined) where.studentType = parsedStudentType;
 
     if (req.user!.roleType === RoleType.TEACHER && !req.user!.permissions.canViewStudents) {
-      where.batchId = { in: req.user!.assignedBatchIds };
+      if (enrollmentSupported) {
+        andClauses.push({
+          OR: [
+            { batchId: { in: req.user!.assignedBatchIds } },
+            { enrollments: { some: { batchId: { in: req.user!.assignedBatchIds }, isArchived: false } } },
+          ],
+        });
+      } else {
+        where.batchId = { in: req.user!.assignedBatchIds };
+      }
     }
 
     if (admissionFrom || admissionTo) {
@@ -497,20 +607,58 @@ router.get(
     }
 
     const searchSpec = buildStudentSearchWhere(search);
-    if (searchSpec.where) {
-      where.OR = searchSpec.where.OR;
+    if (searchSpec.where?.OR) {
+      andClauses.push({ OR: searchSpec.where.OR as unknown[] });
     }
 
+    const isFeeStatusFilter = Boolean(
+      status &&
+        status !== 'ALL' &&
+        status !== 'ACTIVE' &&
+        status !== 'INACTIVE' &&
+        status !== 'COMPLETED' &&
+        status !== 'LEFT'
+    );
     if (status && status !== 'ALL') {
       if (status === 'ACTIVE' || status === 'INACTIVE' || status === 'COMPLETED' || status === 'LEFT') {
         where.status = status;
         if (status === 'ACTIVE') {
           where.isActive = true;
         }
+      } else if (enrollmentSupported) {
+        andClauses.push({
+          feeAssignments: {
+            some: {
+              status,
+              OR: [
+                {
+                  enrollment: {
+                    isArchived: false,
+                    isActive: true,
+                    status: { not: StudentStatus.LEFT },
+                    ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                    ...(batchId && batchId !== 'ALL' ? { batchId } : {}),
+                    branch: { isActive: true, isArchived: false },
+                    batch: { isArchived: false, deletedAt: null },
+                  },
+                },
+                {
+                  enrollmentId: null,
+                  ...(scopedBranchId ? { student: { branchId: scopedBranchId } } : {}),
+                },
+              ],
+            },
+          },
+        });
+        where.status = { not: StudentStatus.LEFT };
       } else {
         where.feeAssignments = { some: { status } };
         where.status = { not: StudentStatus.LEFT };
       }
+    }
+
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
     }
 
     const orderDir = sortOrder === 'asc' ? 'asc' : 'desc';
@@ -522,7 +670,7 @@ router.get(
         : { createdAt: orderDir as 'asc' | 'desc' };
 
     const fetchAllForPostProcess =
-      sortBy === 'outstandingAmount' || searchSpec.needsReferencePostFilter;
+      sortBy === 'outstandingAmount' || searchSpec.needsReferencePostFilter || isFeeStatusFilter;
 
     const [rawTotal, students] = await Promise.all([
       prisma.student.count({ where }),
@@ -537,14 +685,34 @@ router.get(
           academicClass: { select: { id: true, name: true } },
           batch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true, deletedAt: true } },
           parents: { include: { parent: true } },
+          enrollments: {
+            orderBy: [{ isPrimary: 'desc' }, { admissionDate: 'desc' }],
+            include: {
+              branch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true } },
+              batch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true, deletedAt: true } },
+            },
+          },
           feeAssignments: {
             select: {
               id: true,
+              enrollmentId: true,
               totalPayable: true,
               paidAmount: true,
               remainingAmount: true,
               status: true,
               dueDate: true,
+              enrollment: {
+                select: {
+                  id: true,
+                  branchId: true,
+                  batchId: true,
+                  isArchived: true,
+                  isActive: true,
+                  status: true,
+                  branch: { select: { isActive: true, isArchived: true } },
+                  batch: { select: { isActive: true, isArchived: true, deletedAt: true } },
+                },
+              },
             },
           },
         },
@@ -554,20 +722,82 @@ router.get(
     const operationalStudents = students.filter((s) => !isStudentInArchivedScope(s));
     const filteredOutCount = students.length - operationalStudents.length;
 
-    let mapped = operationalStudents.map((s) => {
-      const summarized = summarizeStudentFeeAssignments(s.feeAssignments);
+    let mapped = operationalStudents
+      .filter((s) => {
+        if (!scopedBranchId) return true;
+        const enrollmentsList = s.enrollments ?? [];
+        if (enrollmentsList.length === 0) return s.branchId === scopedBranchId;
+        return (
+          enrollmentsList.some(
+            (e) => e.branchId === scopedBranchId && !isEnrollmentInArchivedScope(e)
+          ) || s.branchId === scopedBranchId
+        );
+      })
+      .map((s) => {
+        const enrollmentsList = s.enrollments ?? [];
 
-      return {
-        ...s,
-        studentReference: buildStudentReferenceFromRelations(s),
-        feeSummary: {
-          totalFees: summarized.totalPayable,
-          paidFees: summarized.paidAmount,
-          pendingFees: summarized.remainingAmount,
-          status: summarized.status,
-        },
-      };
-    });
+        const scopedEnrollment =
+          batchId && batchId !== 'ALL'
+            ? enrollmentsList.find((e) => e.batchId === batchId && !isEnrollmentInArchivedScope(e))
+            : scopedBranchId
+              ? enrollmentsList.find(
+                  (e) => e.branchId === scopedBranchId && !isEnrollmentInArchivedScope(e)
+                ) ?? enrollmentsList.find((e) => !isEnrollmentInArchivedScope(e))
+              : enrollmentsList.find((e) => !isEnrollmentInArchivedScope(e));
+
+        const activeAssignments = s.feeAssignments.filter((fa) => {
+          if (classifyFeeAssignmentForActiveMetrics({ ...fa, student: s }) !== 'ACTIVE') {
+            return false;
+          }
+          if (batchId && batchId !== 'ALL' && scopedEnrollment) {
+            return !fa.enrollmentId || fa.enrollmentId === scopedEnrollment.id;
+          }
+          if (scopedBranchId) {
+            return fa.enrollment
+              ? fa.enrollment.branchId === scopedBranchId
+              : s.branchId === scopedBranchId;
+          }
+          return true;
+        });
+        const summarized = summarizeStudentFeeAssignments(activeAssignments);
+
+        const displayBatch = scopedEnrollment?.batch ?? s.batch;
+        const displayBranch = scopedEnrollment?.branch ?? s.branch;
+        const displayRoll = scopedEnrollment ? scopedEnrollment.rollNumber : s.rollNumber;
+
+        return {
+          ...s,
+          rollNumber: displayRoll,
+          batch: displayBatch,
+          branch: displayBranch,
+          activeEnrollmentsCount: enrollmentsList.filter(
+            (e) => !isEnrollmentInArchivedScope(e) && e.status === StudentStatus.ACTIVE
+          ).length,
+          totalEnrollmentsCount: enrollmentsList.length,
+          studentReference:
+            scopedEnrollment?.studentReferenceSnapshot ||
+            buildStudentReferenceFromRelations({
+              rollNumber: displayRoll,
+              studentCode: s.studentCode,
+              batch: displayBatch,
+              branch: displayBranch,
+            }),
+          feeSummary: {
+            totalFees: summarized.totalPayable,
+            paidFees: summarized.paidAmount,
+            pendingFees: summarized.remainingAmount,
+            status: summarized.status,
+          },
+          _matchingFeeStatuses: new Set(activeAssignments.map((fa) => fa.status)),
+        };
+      });
+
+    let feeFilteredOutCount = 0;
+    if (isFeeStatusFilter && status) {
+      const beforeFeeFilter = mapped.length;
+      mapped = mapped.filter((st) => st._matchingFeeStatuses.has(status as FeeStatus));
+      feeFilteredOutCount = beforeFeeFilter - mapped.length;
+    }
 
     if (searchSpec.needsReferencePostFilter) {
       mapped = mapped.filter((st) => matchesStudentDirectOrReference(st, searchSpec.trimmed));
@@ -582,13 +812,16 @@ router.get(
     }
 
     const total =
-      searchSpec.needsReferencePostFilter || filteredOutCount > 0 ? mapped.length : rawTotal;
+      searchSpec.needsReferencePostFilter || filteredOutCount > 0 || feeFilteredOutCount > 0
+        ? mapped.length
+        : rawTotal;
     if (fetchAllForPostProcess) {
       mapped = mapped.slice((pageNum - 1) * limitNum, pageNum * limitNum);
     }
+    const sanitized = mapped.map(({ _matchingFeeStatuses: _omit, ...rest }) => rest);
 
     res.json({
-      data: mapped,
+      data: sanitized,
       pagination: {
         total,
         page: pageNum,
@@ -656,6 +889,11 @@ router.post(
       const preview = await previewBatchStudentImport({
         prisma,
         batch,
+        actor: {
+          id: req.user!.id,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+        },
         file: {
           buffer: req.file.buffer,
           originalname: req.file.originalname,
@@ -729,6 +967,7 @@ router.post(
           id: req.user!.id,
           fullName: req.user!.fullName,
           roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
           ipAddress: req.ip,
         },
       });
@@ -1369,12 +1608,6 @@ router.post(
         continue;
       }
 
-      const duplicate = await prisma.student.findFirst({ where: { mobile } });
-      if (duplicate) {
-        errors.push(`Row ${idx + 2}: Duplicate mobile ${mobile} (${duplicate.studentCode})`);
-        continue;
-      }
-
       const totalFee = Number(r['Total Fees'] || r['totalCourseFees'] || 68000);
       const discount = Number(r['Discount'] || r['discount'] || 0);
 
@@ -1406,6 +1639,23 @@ router.post(
             },
           });
 
+          const initialEnrollment = await createInitialEnrollmentForStudentTx(tx, {
+            studentId: st.id,
+            studentCode,
+            branchId: defaultBranchId,
+            batchId: defaultBatch.id,
+            batchCode: defaultBatch.code,
+            batchName: defaultBatch.name,
+            academicYearId,
+            courseId: defaultBatch.courseId ?? null,
+            classId: defaultBatch.classId ?? null,
+            rollNumber: null,
+            admissionDate: st.admissionDate ?? new Date(),
+            totalCourseFees: totalFee,
+            discount,
+            feeFrequency: FeeFrequency.QUARTERLY,
+          });
+
           const due = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
           const ledger = computeFeeLedger({
             baseAmount: totalFee,
@@ -1418,6 +1668,7 @@ router.post(
           await tx.studentFeeAssignment.create({
             data: {
               studentId: st.id,
+              enrollmentId: initialEnrollment?.id ?? null,
               academicYearId,
               title: defaultBatch.name,
               feeType: FeeType.COURSE,
@@ -1453,6 +1704,41 @@ router.post(
   }
 );
 
+router.post(
+  '/check-matches',
+  authenticate,
+  requirePermission('canRegisterStudents'),
+  validateBody(checkMatchesSchema),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof checkMatchesSchema>;
+    const matches = await findMatchingStudentsForAdmission({
+      prisma,
+      actor: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        roleType: req.user!.roleType,
+        branchId: req.user!.branchId,
+        ipAddress: req.ip,
+      },
+      studentCode: body.studentCode,
+      mobile: body.mobile,
+      alternateMobile: body.alternateMobile,
+      email: body.email,
+      firstName: body.firstName,
+      fatherName: body.fatherName,
+      surname: body.surname,
+      fullName: body.fullName,
+      dob: body.dob,
+      targetBatchId: body.batchId,
+    });
+
+    res.json({
+      hasMatches: matches.length > 0,
+      matches,
+    });
+  }
+);
+
 router.get('/:id', authenticate, async (req, res) => {
   const id = String(req.params.id);
   const allowed = await canAccessStudent(req.user!, id);
@@ -1461,6 +1747,7 @@ router.get('/:id', authenticate, async (req, res) => {
     return;
   }
 
+  const enrollmentSupported = hasEnrollmentModel(prisma);
   const student = await prisma.student.findUnique({
     where: { id },
     include: {
@@ -1470,16 +1757,80 @@ router.get('/:id', authenticate, async (req, res) => {
       batch: true,
       academicYear: true,
       parents: { include: { parent: true } },
-      feeAssignments: { orderBy: { dueDate: 'asc' } },
+      ...(enrollmentSupported
+        ? {
+            enrollments: {
+              orderBy: [{ isPrimary: 'desc' }, { admissionDate: 'desc' }, { createdAt: 'desc' }],
+              include: {
+                branch: true,
+                batch: true,
+                academicYear: true,
+                feeAssignments: { orderBy: { dueDate: 'asc' } },
+                payments: {
+                  orderBy: { paymentDate: 'desc' },
+                  include: { receipt: true },
+                },
+              },
+            },
+          }
+        : {}),
+      feeAssignments: {
+        orderBy: { dueDate: 'asc' },
+        ...(enrollmentSupported
+          ? {
+              include: {
+                enrollment: {
+                  select: {
+                    id: true,
+                    branchId: true,
+                    batchId: true,
+                    rollNumber: true,
+                    status: true,
+                    isActive: true,
+                    isArchived: true,
+                    studentReferenceSnapshot: true,
+                    branch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true } },
+                    batch: { select: { id: true, name: true, code: true, isActive: true, isArchived: true, deletedAt: true } },
+                  },
+                },
+              },
+            }
+          : {}),
+      },
       payments: {
         orderBy: { paymentDate: 'desc' },
         include: {
           recordedBy: { select: { fullName: true } },
           receipt: true,
           transaction: true,
+          enrollment: {
+            select: {
+              id: true,
+              batchId: true,
+              rollNumber: true,
+              studentReferenceSnapshot: true,
+              batch: { select: { id: true, name: true, code: true } },
+              branch: { select: { id: true, name: true, code: true } },
+            },
+          },
         },
       },
-      receipts: { orderBy: { paymentDate: 'desc' } },
+      receipts: {
+        orderBy: { paymentDate: 'desc' },
+        include: {
+          branch: { select: { id: true, name: true, code: true } },
+          enrollment: {
+            select: {
+              id: true,
+              batchId: true,
+              rollNumber: true,
+              studentReferenceSnapshot: true,
+              batch: { select: { id: true, name: true, code: true } },
+              branch: { select: { id: true, name: true, code: true } },
+            },
+          },
+        },
+      },
     },
   });
 
@@ -1501,15 +1852,134 @@ router.get('/:id', authenticate, async (req, res) => {
     return;
   }
 
-  const summarized = summarizeStudentFeeAssignments(student.feeAssignments);
+  const rawEnrollments = ((student as { enrollments?: Array<Record<string, unknown>> }).enrollments ?? []) as Array<{
+    id: string;
+    studentId: string;
+    branchId: string;
+    batchId: string;
+    rollNumber: string | null;
+    studentReferenceSnapshot?: string | null;
+    admissionDate: Date;
+    totalCourseFees: unknown;
+    discount: unknown;
+    feeFrequency: FeeFrequency;
+    status: StudentStatus;
+    isActive: boolean;
+    isPrimary: boolean;
+    isArchived: boolean;
+    archivedAt?: Date | null;
+    archiveSource?: ArchiveSource | null;
+    archiveReason?: string | null;
+    withdrawnAt?: Date | null;
+    withdrawnReason?: string | null;
+    completedAt?: Date | null;
+    branch: { id: string; name: string; code: string; isActive?: boolean; isArchived?: boolean };
+    batch: {
+      id: string;
+      name: string;
+      code: string;
+      timing?: string;
+      isActive?: boolean;
+      isArchived?: boolean;
+      deletedAt?: Date | null;
+    };
+    academicYear?: { id: string; name: string } | null;
+    feeAssignments: Array<{
+      id: string;
+      totalPayable: unknown;
+      paidAmount: unknown;
+      remainingAmount: unknown;
+      status: FeeStatus;
+      dueDate: Date;
+    }>;
+  }>;
+
+  const formattedEnrollments = rawEnrollments.map((enr) => {
+    const enrSummary = summarizeStudentFeeAssignments(enr.feeAssignments);
+    const archivedScope = isEnrollmentInArchivedScope(enr);
+    const isOperational = !archivedScope && enr.isActive !== false && enr.status !== StudentStatus.LEFT;
+    return {
+      ...enr,
+      isArchivedScope: archivedScope,
+      isOperational,
+      studentReference:
+        enr.studentReferenceSnapshot ||
+        buildStudentReferenceFromRelations({
+          rollNumber: enr.rollNumber,
+          studentCode: student.studentCode,
+          batch: enr.batch,
+          branch: enr.branch,
+        }),
+      feeSummary: {
+        totalPayable: enrSummary.totalPayable,
+        totalPaid: enrSummary.paidAmount,
+        totalRemaining:
+          archivedScope || enr.status === StudentStatus.LEFT ? 0 : enrSummary.remainingAmount,
+        rawRemaining: enrSummary.remainingAmount,
+        status: enrSummary.status,
+      },
+    };
+  });
+
+  const activeOperationalAssignments = student.feeAssignments.filter(
+    (fa) => classifyFeeAssignmentForActiveMetrics({ ...fa, student }) === 'ACTIVE'
+  );
+  const historicalAssignments = student.feeAssignments.filter(
+    (fa) => classifyFeeAssignmentForActiveMetrics({ ...fa, student }) !== 'ACTIVE'
+  );
+
+  const hasActiveOperational = activeOperationalAssignments.length > 0 || !isStudentInArchivedScope(student);
+  const summarySource = hasActiveOperational && formattedEnrollments.some((e) => e.isOperational)
+    ? activeOperationalAssignments
+    : student.feeAssignments;
+  const summarized = summarizeStudentFeeAssignments(summarySource);
+  const historicalSummarized = summarizeStudentFeeAssignments(historicalAssignments);
+
+  const enrichedReceipts = student.receipts.map((r) => {
+    const recEnr = (r as {
+      enrollment?: {
+        rollNumber?: string | null;
+        studentReferenceSnapshot?: string | null;
+        batch?: { id: string; name: string; code: string } | null;
+        branch?: { id: string; name: string; code: string } | null;
+      } | null;
+      branch?: { id: string; name: string; code: string } | null;
+      rollNumberSnapshot?: string | null;
+      studentReferenceSnapshot?: string | null;
+      enrollmentId?: string | null;
+    });
+    const batchLabel =
+      r.batchName || recEnr.enrollment?.batch?.name || (!recEnr.enrollmentId ? student.batch.name : '');
+    return {
+      ...r,
+      batchName: batchLabel,
+      studentReference: resolveReceiptStudentReference({
+        studentCode: r.studentCode,
+        batchName: r.batchName,
+        rollNumberSnapshot: recEnr.rollNumberSnapshot ?? null,
+        studentReferenceSnapshot: recEnr.studentReferenceSnapshot ?? null,
+        enrollmentId: recEnr.enrollmentId ?? null,
+        branch: recEnr.branch ?? null,
+        enrollment: recEnr.enrollment ?? null,
+        student,
+      }),
+    };
+  });
 
   res.json({
     ...student,
     studentReference,
+    enrollments: formattedEnrollments,
+    receipts: enrichedReceipts,
     feeSummary: {
       totalPayable: summarized.totalPayable,
       totalPaid: summarized.paidAmount,
       totalRemaining: summarized.remainingAmount,
+    },
+    historicalFeeSummary: {
+      totalPayable: historicalSummarized.totalPayable,
+      totalPaid: historicalSummarized.paidAmount,
+      totalRemaining: historicalSummarized.remainingAmount,
     },
   });
 });
@@ -1531,10 +2001,23 @@ router.get('/:id/pdf', authenticate, async (req, res) => {
       batch: true,
       academicYear: true,
       parents: { include: { parent: true } },
-      feeAssignments: { orderBy: { dueDate: 'asc' } },
+      enrollments: {
+        orderBy: [{ admissionDate: 'desc' }, { createdAt: 'desc' }],
+        include: {
+          branch: { select: { name: true } },
+          batch: { select: { name: true, code: true, timing: true } },
+        },
+      },
+      feeAssignments: {
+        orderBy: { dueDate: 'asc' },
+        include: { enrollment: { select: { batch: { select: { name: true } } } } },
+      },
       payments: {
         orderBy: { paymentDate: 'desc' },
-        include: { receipt: { select: { receiptNumber: true } } },
+        include: {
+          receipt: { select: { receiptNumber: true } },
+          enrollment: { select: { batch: { select: { name: true } } } },
+        },
       },
     },
   });
@@ -1748,39 +2231,95 @@ router.post(
       return;
     }
 
-    const duplicateStudent = await prisma.student.findFirst({
-      where: {
-        OR: [
-          { mobile: normalizedMobile },
-          ...(normalizedEmail ? [{ email: { equals: normalizedEmail, mode: 'insensitive' as const } }] : []),
-        ],
-      },
-      select: { id: true, studentCode: true, fullName: true, mobile: true },
+    const enrollmentSupported = hasEnrollmentModel(prisma);
+    const normalizedAltMobile = body.alternateMobile?.trim() || null;
+    const identityClauses: Prisma.StudentWhereInput[] = [
+      { mobile: normalizedMobile },
+      { alternateMobile: normalizedMobile },
+      ...(normalizedAltMobile
+        ? [{ mobile: normalizedAltMobile }, { alternateMobile: normalizedAltMobile }]
+        : []),
+      ...(normalizedEmail ? [{ email: { equals: normalizedEmail, mode: 'insensitive' as const } }] : []),
+      ...(resolvedFullName
+        ? [{ fullName: { equals: resolvedFullName, mode: 'insensitive' as const } }]
+        : []),
+    ];
+    const branchScopeClause: Prisma.StudentWhereInput | null =
+      req.user!.roleType === RoleType.SUPER_ADMIN || !req.user!.branchId
+        ? null
+        : {
+            OR: [
+              { branchId: req.user!.branchId },
+              ...(enrollmentSupported
+                ? [{ enrollments: { some: { branchId: req.user!.branchId } } }]
+                : []),
+            ],
+          };
+    const rawMatchCandidates =
+      typeof prisma.student.findMany === 'function'
+        ? await prisma.student.findMany({
+            where: branchScopeClause
+              ? { AND: [branchScopeClause, { OR: identityClauses }] }
+              : { OR: identityClauses },
+            take: 10,
+            select: {
+              id: true,
+              studentCode: true,
+              fullName: true,
+              mobile: true,
+              alternateMobile: true,
+              email: true,
+              branchId: true,
+            },
+          })
+        : [];
+    const matchedExistingStudents = rawMatchCandidates.filter((c) => {
+      if (
+        req.user!.roleType !== RoleType.SUPER_ADMIN &&
+        req.user!.branchId &&
+        c.branchId !== req.user!.branchId
+      ) {
+        return false;
+      }
+      const mobileHit =
+        c.mobile === normalizedMobile ||
+        c.alternateMobile === normalizedMobile ||
+        (normalizedAltMobile != null &&
+          (c.mobile === normalizedAltMobile || c.alternateMobile === normalizedAltMobile));
+      const emailHit = Boolean(
+        normalizedEmail && c.email && c.email.trim().toLowerCase() === normalizedEmail.toLowerCase()
+      );
+      const nameHit = Boolean(
+        resolvedFullName && c.fullName.trim().toLowerCase() === resolvedFullName.trim().toLowerCase()
+      );
+      return mobileHit || emailHit || nameHit;
     });
+    const sharedContactStudent = matchedExistingStudents[0] ?? null;
 
-    if (duplicateStudent) {
+    if (!body.confirmSeparateStudent && matchedExistingStudents.length > 0 && sharedContactStudent) {
       res.status(409).json({
-        error: `A student with this mobile/email already exists (${duplicateStudent.fullName} • ${duplicateStudent.studentCode})`,
+        error: `Existing student match found: ${sharedContactStudent.fullName} (${sharedContactStudent.studentCode}). Enroll the existing student into the batch instead, or confirm creating a separate student.`,
+        code: 'EXISTING_STUDENT_MATCH_FOUND',
+        matches: matchedExistingStudents,
       });
       return;
     }
 
+    let portalEmailTaken = false;
+    let portalMobileTaken = false;
     if (normalizedEmail) {
-      const existingPortalUser = await prisma.user.findFirst({
-        where: {
-          OR: [
-            { email: { equals: normalizedEmail, mode: 'insensitive' } },
-            { mobile: normalizedMobile },
-          ],
-        },
-        select: { id: true },
-      });
-      if (existingPortalUser) {
-        res.status(409).json({
-          error: 'An account with this student email or mobile number already exists.',
-        });
-        return;
-      }
+      const [existingEmailUser, existingMobileUser] = await Promise.all([
+        prisma.user.findFirst({
+          where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+          select: { id: true },
+        }),
+        prisma.user.findFirst({
+          where: { mobile: normalizedMobile },
+          select: { id: true },
+        }),
+      ]);
+      portalEmailTaken = Boolean(existingEmailUser);
+      portalMobileTaken = Boolean(existingMobileUser);
     }
 
     const fatherName = (body.fatherName || body.parentName || '').trim();
@@ -1796,18 +2335,34 @@ router.post(
       ? await prisma.academicYear.findUnique({ where: { id: academicYearId }, select: { id: true, name: true } })
       : null;
 
-    const duplicateRoll = await prisma.student.findFirst({
-      where: {
-        branchId,
-        batchId: body.batchId,
-        rollNumber: { equals: normalizedRollNumber, mode: 'insensitive' },
-      },
-      select: { id: true, studentCode: true, fullName: true, rollNumber: true },
-    });
+    const duplicateRoll = enrollmentSupported
+      ? await prisma.studentBatchEnrollment.findFirst({
+          where: {
+            branchId,
+            batchId: body.batchId,
+            rollNumber: { equals: normalizedRollNumber, mode: 'insensitive' },
+          },
+          select: {
+            id: true,
+            rollNumber: true,
+            student: { select: { id: true, studentCode: true, fullName: true } },
+          },
+        })
+      : await prisma.student.findFirst({
+          where: {
+            branchId,
+            batchId: body.batchId,
+            rollNumber: { equals: normalizedRollNumber, mode: 'insensitive' },
+          },
+          select: { id: true, studentCode: true, fullName: true, rollNumber: true },
+        });
 
     if (duplicateRoll) {
+      const dupStudent =
+        (duplicateRoll as { student?: { fullName: string; studentCode: string } }).student ??
+        (duplicateRoll as { fullName: string; studentCode: string });
       res.status(409).json({
-        error: `Roll Number ${normalizedRollNumber} is already assigned in this batch (${duplicateRoll.fullName} • ${duplicateRoll.studentCode}).`,
+        error: `Roll Number ${normalizedRollNumber} is already assigned in this batch (${dupStudent.fullName} • ${dupStudent.studentCode}).`,
       });
       return;
     }
@@ -1822,7 +2377,7 @@ router.post(
         : null;
 
     const emailServiceReady = isEmailDeliveryConfigured();
-    const shouldProvisionEmailPortal = Boolean(normalizedEmail && emailServiceReady);
+    const shouldProvisionEmailPortal = Boolean(normalizedEmail && emailServiceReady && !portalEmailTaken);
     const studentTempPassword = shouldProvisionEmailPortal ? generateTemporaryPassword() : null;
     const studentPasswordHash = studentTempPassword
       ? await bcrypt.hash(studentTempPassword, 10)
@@ -1878,7 +2433,7 @@ router.post(
           const studentUser = await tx.user.create({
             data: {
               email: normalizedEmail,
-              mobile: normalizedMobile,
+              mobile: portalMobileTaken ? null : normalizedMobile,
               fullName: resolvedFullName,
               avatarUrl: body.avatarUrl ?? null,
               passwordHash: studentPasswordHash,
@@ -1931,18 +2486,53 @@ router.post(
           },
         });
 
+        const initialEnrollment = await createInitialEnrollmentForStudentTx(tx, {
+          studentId: student.id,
+          studentCode,
+          branchId,
+          branchName: branchRecord?.name,
+          batchId: body.batchId,
+          batchCode: batch.code,
+          batchName: batch.name,
+          academicYearId,
+          courseId: body.courseId ?? batch.courseId ?? null,
+          classId: body.classId ?? batch.classId ?? null,
+          rollNumber: normalizedRollNumber,
+          admissionDate: parsedAdmissionDate,
+          totalCourseFees: body.totalCourseFees,
+          discount: body.discount,
+          feeFrequency: body.feeFrequency,
+          status: body.status,
+          isActive: body.status === StudentStatus.ACTIVE,
+        });
+
+      let parentPortalSkippedReason: string | null = null;
+      let parentPortalMobileOmitted = false;
       let parent = await tx.parent.findUnique({ where: { mobile: parentMobile } });
       if (!parent) {
         let parentUserId: string | null = null;
         if (body.parentEmail && parentPasswordHash) {
           const normalizedParentEmail = normalizeEmailAddress(body.parentEmail);
           if (normalizedParentEmail) {
-            const existingParentUser = await tx.user.findUnique({ where: { email: normalizedParentEmail } });
-            if (!existingParentUser) {
+            const existingParentEmailUser =
+              typeof tx.user?.findFirst === 'function'
+                ? await tx.user.findFirst({
+                    where: { email: { equals: normalizedParentEmail, mode: 'insensitive' } },
+                    select: { id: true },
+                  })
+                : await tx.user.findUnique({ where: { email: normalizedParentEmail } });
+            const existingParentMobileUser =
+              typeof tx.user?.findFirst === 'function'
+                ? await tx.user.findFirst({
+                    where: { mobile: parentMobile },
+                    select: { id: true },
+                  })
+                : null;
+            if (!existingParentEmailUser) {
               const pu = await tx.user.create({
                 data: {
                   email: normalizedParentEmail,
-                  mobile: parentMobile,
+                  mobile: existingParentMobileUser ? null : parentMobile,
                   fullName: fatherName,
                   passwordHash: parentPasswordHash,
                   roleId: parentRole.id,
@@ -1951,8 +2541,11 @@ router.post(
                 },
               });
               parentUserId = pu.id;
+              parentPortalMobileOmitted = Boolean(existingParentMobileUser);
             } else {
-              parentUserId = existingParentUser.id;
+              // Never overwrite or silently link an existing unrelated portal account
+              parentPortalSkippedReason =
+                'Parent portal email already belongs to an existing user account; saved guardian link without overwriting portal login';
             }
           }
         }
@@ -1987,6 +2580,7 @@ router.post(
       const feeAssignment = await tx.studentFeeAssignment.create({
         data: {
           studentId: student.id,
+          enrollmentId: initialEnrollment?.id ?? null,
           academicYearId,
           title: resolvedAcademicYear?.name
             ? `${batch.name} (${resolvedAcademicYear.name})`
@@ -2003,6 +2597,14 @@ router.post(
         },
       });
 
+      const studentReferenceSnapshot = formatStudentReference({
+        batchCode: batch.code,
+        batchName: batch.name,
+        branchName: branchRecord?.name,
+        rollNumber: normalizedRollNumber,
+        studentCode: student.studentCode,
+      });
+
       let initialReceipt = null;
       if (body.initialPayment && body.initialPayment.amount > 0) {
         if (body.initialPayment.amount > ledger.totalPayable) {
@@ -2012,6 +2614,7 @@ router.post(
         const payment = await tx.feePayment.create({
           data: {
             studentId: student.id,
+            enrollmentId: initialEnrollment?.id ?? null,
             feeAssignmentId: feeAssignment.id,
             branchId,
             amount: roundMoney(body.initialPayment.amount),
@@ -2037,12 +2640,15 @@ router.post(
             receiptNumber,
             feePaymentId: payment.id,
             studentId: student.id,
+            enrollmentId: initialEnrollment?.id ?? null,
             branchId,
             studentName: student.fullName,
             studentCode: student.studentCode,
             className: '',
             courseName: '',
             batchName: batch.name,
+            rollNumberSnapshot: normalizedRollNumber,
+            studentReferenceSnapshot,
             totalCourseFees: ledger.totalPayable,
             previouslyPaid: 0,
             amountPaid: roundMoney(body.initialPayment.amount),
@@ -2068,7 +2674,14 @@ router.post(
         tx
       );
 
-      return { student, initialReceipt, pendingStudentUserId };
+      return {
+        student,
+        initialEnrollment,
+        initialReceipt,
+        pendingStudentUserId,
+        parentPortalSkippedReason,
+        parentPortalMobileOmitted,
+      };
     });
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
@@ -2080,15 +2693,35 @@ router.post(
       throw err;
     }
 
+    const auditMetadata: Record<string, Prisma.InputJsonValue> = {};
+    if (sharedContactStudent) {
+      auditMetadata.sharedWithStudentId = sharedContactStudent.id;
+      auditMetadata.sharedWithStudentCode = sharedContactStudent.studentCode;
+      auditMetadata.confirmSeparateStudent = Boolean(body.confirmSeparateStudent);
+    }
+    if (created.parentPortalSkippedReason) {
+      auditMetadata.parentPortalSkippedReason = created.parentPortalSkippedReason;
+    }
+    if (created.parentPortalMobileOmitted) {
+      auditMetadata.parentPortalMobileOmittedDueToCollision = true;
+    }
+
     await recordAuditLog({
       userId: req.user!.id,
       userName: req.user!.fullName,
       userRole: req.user!.roleType,
       branchId,
-      action: 'STUDENT_CREATED',
+      action:
+        body.confirmSeparateStudent || sharedContactStudent
+          ? 'SEPARATE_STUDENT_CREATED_SHARED_CONTACT'
+          : 'STUDENT_CREATED',
       entityType: 'Student',
       entityId: created.student.id,
-      description: `Registered student ${created.student.fullName} (${created.student.studentCode})`,
+      description:
+        body.confirmSeparateStudent || sharedContactStudent
+          ? `Registered separate student ${created.student.fullName} (${created.student.studentCode}) sharing contact with ${sharedContactStudent?.studentCode || 'guardian'}`
+          : `Registered student ${created.student.fullName} (${created.student.studentCode})`,
+      metadata: Object.keys(auditMetadata).length > 0 ? auditMetadata : undefined,
       ipAddress: req.ip,
     });
 
@@ -2113,6 +2746,15 @@ router.post(
         showOnboardingWelcome: false,
         message:
           'Student registered without an email address. Portal login requires an email address or an alternative onboarding method.',
+      };
+    } else if (portalEmailTaken) {
+      onboarding = {
+        status: 'ALTERNATIVE_ONBOARDING_REQUIRED',
+        emailSent: false,
+        loginEnabled: false,
+        showOnboardingWelcome: false,
+        message:
+          'Student registered cleanly using shared guardian email. An individual portal account requires a unique email address.',
       };
     } else if (!emailServiceReady || !created.pendingStudentUserId || !studentTempPassword) {
       onboarding = {
@@ -2139,9 +2781,65 @@ router.post(
 
     res.status(201).json({
       ...studentResponse,
+      enrollment: created.initialEnrollment,
       initialReceipt: created.initialReceipt,
       onboarding,
     });
+  }
+);
+
+router.post(
+  '/:id/enrollments',
+  authenticate,
+  validateBody(createEnrollmentSchema),
+  async (req, res) => {
+    const canOperate =
+      req.user!.roleType === RoleType.SUPER_ADMIN ||
+      req.user!.roleType === RoleType.BRANCH_ADMIN ||
+      req.user!.permissions.canRegisterStudents ||
+      req.user!.permissions.canEditStudents;
+    if (!canOperate) {
+      res.status(403).json({ error: 'You do not have permission to enroll or promote students' });
+      return;
+    }
+
+    try {
+      const body = req.body as z.infer<typeof createEnrollmentSchema>;
+      const result = await enrollExistingStudentSafely({
+        prisma,
+        studentId: String(req.params.id),
+        targetBatchId: (body.batchId || body.targetBatchId)!,
+        rollNumber: body.rollNumber,
+        admissionDate: body.admissionDate,
+        totalCourseFees: body.totalCourseFees,
+        discount: body.discount,
+        feeFrequency: body.feeFrequency,
+        dueDate: body.dueDate,
+        studentType: body.studentType,
+        mode: body.mode,
+        closePreviousEnrollmentId: body.closePreviousEnrollmentId,
+        reason: body.reason,
+        initialPayment: body.initialPayment,
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleType: req.user!.roleType,
+          branchId: req.user!.branchId,
+          ipAddress: req.ip,
+        },
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof EnrollmentError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      if (err instanceof AppError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
   }
 );
 
@@ -2185,19 +2883,25 @@ router.post(
     }
 
     const normalizedMobile = normalizePhone(student.mobile);
-    const conflictingUser = await prisma.user.findFirst({
-      where: {
-        ...(student.userId ? { id: { not: student.userId } } : {}),
-        OR: [
-          { email: { equals: normalizedEmail, mode: 'insensitive' } },
-          { mobile: normalizedMobile },
-        ],
-      },
-      select: { id: true },
-    });
-    if (conflictingUser) {
+    const [conflictingEmailUser, conflictingMobileUser] = await Promise.all([
+      prisma.user.findFirst({
+        where: {
+          ...(student.userId ? { id: { not: student.userId } } : {}),
+          email: { equals: normalizedEmail, mode: 'insensitive' },
+        },
+        select: { id: true },
+      }),
+      prisma.user.findFirst({
+        where: {
+          ...(student.userId ? { id: { not: student.userId } } : {}),
+          mobile: normalizedMobile,
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (conflictingEmailUser) {
       res.status(409).json({
-        error: 'An account with this email or mobile number already exists.',
+        error: 'An account with this login email already exists.',
       });
       return;
     }
@@ -2212,7 +2916,7 @@ router.post(
             where: { id: student.userId },
             data: {
               email: normalizedEmail,
-              mobile: normalizedMobile,
+              mobile: conflictingMobileUser ? null : normalizedMobile,
               fullName: student.fullName,
               passwordHash,
               isActive: false,
@@ -2221,7 +2925,7 @@ router.post(
         : await tx.user.create({
             data: {
               email: normalizedEmail,
-              mobile: normalizedMobile,
+              mobile: conflictingMobileUser ? null : normalizedMobile,
               fullName: student.fullName,
               passwordHash,
               roleId: studentRole.id,
@@ -2278,11 +2982,13 @@ router.put(
       return;
     }
 
+    const enrollmentSupported = hasEnrollmentModel(prisma);
     const body = req.body as z.infer<typeof updateStudentSchema>;
     const existing = await prisma.student.findUnique({
       where: { id },
       select: {
         id: true,
+        studentCode: true,
         branchId: true,
         academicYearId: true,
         batchId: true,
@@ -2291,9 +2997,10 @@ router.put(
         fatherName: true,
         surname: true,
         fullName: true,
+        feeFrequency: true,
         isArchived: true,
         branch: { select: { id: true, name: true, isActive: true, isArchived: true } },
-        batch: { select: { id: true, name: true, isArchived: true, deletedAt: true } },
+        batch: { select: { id: true, code: true, name: true, isArchived: true, deletedAt: true } },
       },
     });
     if (!existing) {
@@ -2366,43 +3073,140 @@ router.put(
       resolvedFullName = resolveStudentFullName({ fullName: body.fullName }) ?? undefined;
     }
 
-    if (body.batchId !== undefined && body.batchId !== existing.batchId) {
-      const targetBatch = await (typeof prisma.batch.findUnique === 'function'
+    const batchChanged = body.batchId !== undefined && body.batchId !== existing.batchId;
+    let targetBatchRecord: {
+      id: string;
+      branchId: string;
+      deletedAt?: Date | null;
+      isArchived?: boolean;
+      isActive?: boolean;
+      branch?: { name?: string; isActive?: boolean; isArchived?: boolean } | null;
+    } | null = null;
+
+    if (batchChanged) {
+      targetBatchRecord = await (typeof prisma.batch.findUnique === 'function'
         ? prisma.batch.findUnique({
-            where: { id: body.batchId },
+            where: { id: body.batchId! },
             select: {
               id: true,
               branchId: true,
               deletedAt: true,
               isArchived: true,
               isActive: true,
-              branch: { select: { isActive: true, isArchived: true } },
+              branch: { select: { name: true, isActive: true, isArchived: true } },
             },
           })
         : prisma.batch.findUniqueOrThrow({
-            where: { id: body.batchId },
+            where: { id: body.batchId! },
             select: {
               id: true,
               branchId: true,
               deletedAt: true,
               isArchived: true,
               isActive: true,
-              branch: { select: { isActive: true, isArchived: true } },
+              branch: { select: { name: true, isActive: true, isArchived: true } },
             },
           }));
-      if (!targetBatch) {
+      if (!targetBatchRecord) {
         res.status(404).json({ error: 'Selected batch not found' });
         return;
       }
-      if (targetBatch.deletedAt || !isBatchOperational(targetBatch)) {
+      if (targetBatchRecord.deletedAt || !isBatchOperational(targetBatchRecord)) {
         res.status(409).json({
           error: 'Cannot transfer student into a deleted or archived batch. Restore the batch first.',
         });
         return;
       }
-      if (targetBatch.branchId !== existing.branchId) {
+      if (targetBatchRecord.branchId !== existing.branchId && req.user!.roleType !== RoleType.SUPER_ADMIN) {
         res.status(400).json({ error: 'Selected batch belongs to a different branch.' });
         return;
+      }
+    }
+
+    if (batchChanged && enrollmentSupported && targetBatchRecord) {
+      try {
+        const hasPersonalUpdates =
+          nextFirstName !== undefined ||
+          nextSurname !== undefined ||
+          resolvedFullName !== undefined ||
+          body.fatherName !== undefined ||
+          body.motherName !== undefined ||
+          body.dob !== undefined ||
+          body.gender !== undefined ||
+          body.mobile !== undefined ||
+          body.alternateMobile !== undefined ||
+          body.email !== undefined ||
+          body.address !== undefined ||
+          body.studentType !== undefined;
+
+        if (hasPersonalUpdates) {
+          await prisma.student.update({
+            where: { id },
+            data: {
+              firstName: nextFirstName,
+              surname: nextSurname,
+              fullName: resolvedFullName,
+              fatherName: body.fatherName !== undefined ? body.fatherName.trim() : undefined,
+              motherName:
+                body.motherName !== undefined ? (body.motherName?.trim() || null) : undefined,
+              dob: body.dob ? validateRequiredDob(body.dob).date ?? new Date(body.dob) : undefined,
+              gender: body.gender,
+              mobile: body.mobile,
+              alternateMobile:
+                body.alternateMobile !== undefined ? (body.alternateMobile || null) : undefined,
+              email: body.email || undefined,
+              address: body.address !== undefined ? (body.address?.trim() || null) : undefined,
+              studentType: body.studentType !== undefined ? body.studentType : undefined,
+            },
+          });
+        }
+
+        const prevEnrollment = await prisma.studentBatchEnrollment.findFirst({
+          where: { studentId: id, batchId: existing.batchId },
+          select: { id: true },
+        });
+        const nextRoll =
+          body.rollNumber !== undefined
+            ? normalizeRollNumber(body.rollNumber)
+            : existing.rollNumber;
+
+        const transferred = await enrollExistingStudentSafely({
+          prisma,
+          studentId: id,
+          targetBatchId: body.batchId!,
+          rollNumber: nextRoll || existing.studentCode,
+          totalCourseFees: body.totalCourseFees ?? 0,
+          discount: body.discount ?? 0,
+          feeFrequency: body.feeFrequency ?? existing.feeFrequency,
+          studentType: body.studentType ?? undefined,
+          mode: targetBatchRecord.branchId !== existing.branchId ? 'TRANSFER' : 'PROMOTE',
+          closePreviousEnrollmentId: prevEnrollment?.id,
+          reason: body.reason,
+          actor: {
+            id: req.user!.id,
+            fullName: req.user!.fullName,
+            roleType: req.user!.roleType,
+            branchId: req.user!.branchId,
+            ipAddress: req.ip,
+          },
+        });
+
+        res.json({
+          ...transferred.student,
+          enrollment: transferred.enrollment,
+          studentReference: transferred.studentReference,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof EnrollmentError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        if (err instanceof AppError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        throw err;
       }
     }
 
@@ -2411,22 +3215,36 @@ router.put(
       const nextRoll =
         body.rollNumber !== undefined ? normalizeRollNumber(body.rollNumber) : existing.rollNumber;
       const nextBatchId = body.batchId ?? existing.batchId;
+      const targetBranchId = targetBatchRecord?.branchId ?? existing.branchId;
       if (body.rollNumber !== undefined) {
         normalizedRoll = nextRoll;
       }
       if (nextRoll) {
-        const duplicateRoll = await prisma.student.findFirst({
-          where: {
-            id: { not: id },
-            branchId: existing.branchId,
-            batchId: nextBatchId,
-            rollNumber: { equals: nextRoll, mode: 'insensitive' },
-          },
-          select: { studentCode: true, fullName: true },
-        });
+        const duplicateRoll = enrollmentSupported
+          ? await prisma.studentBatchEnrollment.findFirst({
+              where: {
+                studentId: { not: id },
+                branchId: targetBranchId,
+                batchId: nextBatchId,
+                rollNumber: { equals: nextRoll, mode: 'insensitive' },
+              },
+              select: { student: { select: { studentCode: true, fullName: true } } },
+            })
+          : await prisma.student.findFirst({
+              where: {
+                id: { not: id },
+                branchId: targetBranchId,
+                batchId: nextBatchId,
+                rollNumber: { equals: nextRoll, mode: 'insensitive' },
+              },
+              select: { studentCode: true, fullName: true },
+            });
         if (duplicateRoll) {
+          const dupStudent =
+            (duplicateRoll as { student?: { fullName: string; studentCode: string } }).student ??
+            (duplicateRoll as { fullName: string; studentCode: string });
           res.status(409).json({
-            error: `Roll Number ${nextRoll} is already assigned in this batch (${duplicateRoll.fullName} • ${duplicateRoll.studentCode}).`,
+            error: `Roll Number ${nextRoll} is already assigned in this batch (${dupStudent.fullName} • ${dupStudent.studentCode}).`,
           });
           return;
         }
@@ -2455,6 +3273,7 @@ router.put(
             body.alternateMobile !== undefined ? (body.alternateMobile || null) : undefined,
           email: body.email || undefined,
           address: body.address !== undefined ? (body.address?.trim() || null) : undefined,
+          branchId: targetBatchRecord?.branchId,
           courseId: body.courseId,
           classId: body.classId,
           batchId: body.batchId,
@@ -2467,6 +3286,33 @@ router.put(
           batch: { select: { code: true, name: true } },
         },
       });
+
+      if (enrollmentSupported) {
+        const currentEnrollment = await prisma.studentBatchEnrollment.findFirst({
+          where: { studentId: id, batchId: updated.batchId },
+          select: { id: true, rollNumber: true },
+        });
+        if (currentEnrollment) {
+          const nextEnrRoll = normalizedRoll !== undefined ? normalizedRoll : currentEnrollment.rollNumber;
+          const nextEnrRef = formatStudentReference({
+            batchCode: updated.batch?.code,
+            batchName: updated.batch?.name,
+            branchName: updated.branch?.name,
+            rollNumber: nextEnrRoll,
+            studentCode: updated.studentCode,
+          });
+          await prisma.studentBatchEnrollment.update({
+            where: { id: currentEnrollment.id },
+            data: {
+              rollNumber: nextEnrRoll,
+              studentReferenceSnapshot: nextEnrRef,
+              ...(nextStatus ? { status: nextStatus, isActive: nextStatus === StudentStatus.ACTIVE } : {}),
+              ...(body.isActive !== undefined && !nextStatus ? { isActive: body.isActive } : {}),
+            },
+          });
+          await syncStudentPrimaryProjectionTx(prisma, id);
+        }
+      }
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
         res.status(409).json({ error: 'Duplicate Roll Number already exists in this batch.' });
@@ -2506,54 +3352,230 @@ router.patch(
       return;
     }
 
-    const current = await prisma.student.findUniqueOrThrow({ where: { id } });
-    if ((current as { isArchived?: boolean | null }).isArchived) {
-      res.status(409).json({
-        error: 'Archived student cannot be toggled via deactivate. Restore from Archive instead.',
-      });
+    const body = (req.body as { enrollmentId?: unknown; batchId?: unknown } | undefined) ?? {};
+    const targetEnrollmentId =
+      typeof body.enrollmentId === 'string' && body.enrollmentId.trim()
+        ? body.enrollmentId.trim()
+        : undefined;
+    const targetBatchId =
+      typeof body.batchId === 'string' && body.batchId.trim()
+        ? body.batchId.trim()
+        : undefined;
+
+    const current = await prisma.student.findUnique({ where: { id } });
+    if (!current) {
+      res.status(404).json({ error: 'Student not found' });
       return;
     }
-    if (current.status === StudentStatus.LEFT) {
-      res.status(409).json({
-        error: 'Withdrawn student cannot be toggled via deactivate; historical records are preserved.',
-      });
-      return;
-    }
-    const nextActive = !current.isActive;
-    const updated = await prisma.student.update({
-      where: { id: current.id },
-      data: {
-        isActive: nextActive,
-        status: nextActive ? StudentStatus.ACTIVE : StudentStatus.INACTIVE,
-      },
-    });
 
-    if (updated.userId) {
-      await prisma.user.update({
-        where: { id: updated.userId },
-        data: { isActive: updated.isActive },
-      });
+    if (!targetEnrollmentId && !targetBatchId) {
+      if ((current as { isArchived?: boolean | null }).isArchived) {
+        res.status(409).json({
+          error: 'Archived student cannot be toggled via deactivate. Restore from Archive instead.',
+        });
+        return;
+      }
+      if (current.status === StudentStatus.LEFT) {
+        res.status(409).json({
+          error: 'Withdrawn student cannot be toggled via deactivate; historical records are preserved.',
+        });
+        return;
+      }
     }
 
-    await recordAuditLog({
-      userId: req.user!.id,
-      userName: req.user!.fullName,
-      userRole: req.user!.roleType,
-      branchId: updated.branchId,
-      action: updated.isActive ? 'STUDENT_ACTIVATED' : 'STUDENT_DEACTIVATED',
-      entityType: 'Student',
-      entityId: updated.id,
-      description: `${updated.isActive ? 'Activated' : 'Deactivated'} ${updated.fullName} (${updated.studentCode})`,
-      ipAddress: req.ip,
-    });
+    try {
+      const outcome = await prisma.$transaction(async (tx) => {
+        const enrollmentAware = hasEnrollmentModel(tx);
+        let targetedEnrollmentIdUsed: string | null = null;
+        let targetedBatchIdUsed: string | null = null;
+        let toggledActiveState = !current.isActive;
+        let updatedStudent = current;
 
-    res.json(updated);
+        if (enrollmentAware) {
+          if (targetEnrollmentId || targetBatchId) {
+            const targetEnr = await tx.studentBatchEnrollment.findFirst({
+              where: {
+                studentId: current.id,
+                ...(targetEnrollmentId ? { id: targetEnrollmentId } : { batchId: targetBatchId }),
+              },
+            });
+            if (!targetEnr) {
+              throw new AppError(404, 'Enrollment not found for this student.');
+            }
+            if (
+              req.user!.roleType !== RoleType.SUPER_ADMIN &&
+              req.user!.branchId &&
+              targetEnr.branchId !== req.user!.branchId
+            ) {
+              throw new AppError(403, 'Access denied: cannot update enrollment outside your branch.');
+            }
+            if (targetEnr.isArchived) {
+              throw new AppError(
+                409,
+                'Archived enrollment cannot be toggled via deactivate. Restore from Archive instead.'
+              );
+            }
+            if (targetEnr.status === StudentStatus.LEFT) {
+              throw new AppError(
+                409,
+                'Withdrawn enrollment cannot be toggled via deactivate; historical records are preserved.'
+              );
+            }
+            if (targetEnr.status === StudentStatus.COMPLETED) {
+              throw new AppError(
+                409,
+                'Completed / promoted enrollment cannot be toggled via deactivate.'
+              );
+            }
+
+            toggledActiveState = !targetEnr.isActive;
+            targetedEnrollmentIdUsed = targetEnr.id;
+            targetedBatchIdUsed = targetEnr.batchId;
+            await tx.studentBatchEnrollment.update({
+              where: { id: targetEnr.id },
+              data: {
+                isActive: toggledActiveState,
+                status: toggledActiveState ? StudentStatus.ACTIVE : StudentStatus.INACTIVE,
+              },
+            });
+          } else {
+            toggledActiveState = !current.isActive;
+            if (toggledActiveState === false) {
+              await tx.studentBatchEnrollment.updateMany({
+                where: {
+                  studentId: current.id,
+                  isArchived: false,
+                  status: StudentStatus.ACTIVE,
+                },
+                data: {
+                  isActive: false,
+                  status: StudentStatus.INACTIVE,
+                },
+              });
+            } else {
+              await tx.studentBatchEnrollment.updateMany({
+                where: {
+                  studentId: current.id,
+                  isArchived: false,
+                  status: StudentStatus.INACTIVE,
+                },
+                data: {
+                  isActive: true,
+                  status: StudentStatus.ACTIVE,
+                },
+              });
+            }
+          }
+
+          const sync = await syncStudentPrimaryProjectionTx(tx, current.id);
+          if (!sync) {
+            updatedStudent = await tx.student.update({
+              where: { id: current.id },
+              data: {
+                isActive: toggledActiveState,
+                status: toggledActiveState ? StudentStatus.ACTIVE : StudentStatus.INACTIVE,
+              },
+            });
+          } else {
+            updatedStudent =
+              (await tx.student.findUnique({ where: { id: current.id } })) ?? current;
+          }
+
+          if (current.userId) {
+            const shouldPortalBeActive = sync
+              ? sync.anyOperationalNonLeft
+              : updatedStudent.isActive;
+            if (shouldPortalBeActive) {
+              const pendingWelcome = await hasPendingOnboardingWelcome(current.userId, tx);
+              if (!pendingWelcome) {
+                await tx.user.update({
+                  where: { id: current.userId },
+                  data: { isActive: true },
+                });
+              }
+            } else {
+              await tx.user.update({
+                where: { id: current.userId },
+                data: { isActive: false },
+              });
+            }
+          }
+        } else {
+          updatedStudent = await tx.student.update({
+            where: { id: current.id },
+            data: {
+              isActive: toggledActiveState,
+              status: toggledActiveState ? StudentStatus.ACTIVE : StudentStatus.INACTIVE,
+            },
+          });
+          if (current.userId) {
+            if (updatedStudent.isActive) {
+              const pendingWelcome = await hasPendingOnboardingWelcome(current.userId, tx);
+              if (!pendingWelcome) {
+                await tx.user.update({
+                  where: { id: current.userId },
+                  data: { isActive: true },
+                });
+              }
+            } else {
+              await tx.user.update({
+                where: { id: current.userId },
+                data: { isActive: false },
+              });
+            }
+          }
+        }
+
+        return {
+          updatedStudent,
+          toggledActiveState,
+          targetedEnrollmentIdUsed,
+          targetedBatchIdUsed,
+        };
+      });
+
+      const actionActive =
+        outcome.targetedEnrollmentIdUsed != null
+          ? outcome.toggledActiveState
+          : outcome.updatedStudent.isActive;
+
+      await recordAuditLog({
+        userId: req.user!.id,
+        userName: req.user!.fullName,
+        userRole: req.user!.roleType,
+        branchId: outcome.updatedStudent.branchId,
+        action: actionActive ? 'STUDENT_ACTIVATED' : 'STUDENT_DEACTIVATED',
+        entityType: 'Student',
+        entityId: outcome.updatedStudent.id,
+        description: `${actionActive ? 'Activated' : 'Deactivated'} ${outcome.updatedStudent.fullName} (${outcome.updatedStudent.studentCode})${
+          outcome.targetedBatchIdUsed ? ` for batch ${outcome.targetedBatchIdUsed}` : ''
+        }`,
+        metadata: outcome.targetedEnrollmentIdUsed
+          ? {
+              enrollmentId: outcome.targetedEnrollmentIdUsed,
+              batchId: outcome.targetedBatchIdUsed,
+              enrollmentIsActive: outcome.toggledActiveState,
+              studentIsActive: outcome.updatedStudent.isActive,
+            }
+          : undefined,
+        ipAddress: req.ip,
+      });
+
+      res.json(outcome.updatedStudent);
+    } catch (err) {
+      if (err instanceof AppError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
   }
 );
 
 const studentArchiveSchema = z
   .object({
     reason: z.string().trim().max(500, 'Archive reason must be 500 characters or fewer').optional(),
+    enrollmentId: z.string().min(1).optional(),
   })
   .optional();
 
@@ -2564,10 +3586,11 @@ router.post(
   validateBody(studentArchiveSchema),
   async (req, res) => {
     try {
-      const body = (req.body as { reason?: string } | undefined) ?? {};
+      const body = (req.body as { reason?: string; enrollmentId?: string } | undefined) ?? {};
       const result = await archiveStudentIndividually({
         prisma,
         studentId: String(req.params.id),
+        enrollmentId: body.enrollmentId,
         reason: body.reason,
         actor: {
           id: req.user!.id,
@@ -2594,10 +3617,11 @@ router.delete(
   requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
   async (req, res) => {
     try {
-      const body = (req.body as { reason?: string } | undefined) ?? {};
+      const body = (req.body as { reason?: string; enrollmentId?: string } | undefined) ?? {};
       const result = await archiveStudentIndividually({
         prisma,
         studentId: String(req.params.id),
+        enrollmentId: body.enrollmentId,
         reason: body.reason || 'Archived individually by administrator',
         actor: {
           id: req.user!.id,
@@ -2624,9 +3648,11 @@ router.post(
   requireRoles(RoleType.SUPER_ADMIN, RoleType.BRANCH_ADMIN),
   async (req, res) => {
     try {
+      const body = (req.body as { enrollmentId?: string } | undefined) ?? {};
       const result = await restoreArchivedStudentSafely({
         prisma,
         studentId: String(req.params.id),
+        enrollmentId: body.enrollmentId,
         actor: {
           id: req.user!.id,
           fullName: req.user!.fullName,

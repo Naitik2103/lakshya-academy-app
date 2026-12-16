@@ -88,11 +88,12 @@ export default function ArchiveScreen() {
   });
 
   const restoreStudentMutation = useMutation({
-    mutationFn: (studentId: string) =>
-      apiRequest<RestoreStudentResponse>(`/api/archive/students/${studentId}/restore`, {
+    mutationFn: (payload: { studentId: string; enrollmentId?: string }) =>
+      apiRequest<RestoreStudentResponse>(`/api/archive/students/${payload.studentId}/restore`, {
         method: 'POST',
+        body: JSON.stringify(payload.enrollmentId ? { enrollmentId: payload.enrollmentId } : {}),
       }),
-    onMutate: (id) => setRestoringKey(`student:${id}`),
+    onMutate: (payload) => setRestoringKey(`student:${payload.enrollmentId || payload.studentId}`),
     onSettled: () => setRestoringKey(null),
     onSuccess: async (res) => {
       await invalidateArchiveLifecycleQueries(queryClient, {
@@ -226,7 +227,14 @@ export default function ArchiveScreen() {
       `Restore "${st.fullName}" (${st.studentReference}) to active enrollment?\n\nExisting payment history and official receipts stay intact without duplication.`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Restore Student', onPress: () => restoreStudentMutation.mutate(st.id) },
+        {
+          text: 'Restore Student',
+          onPress: () =>
+            restoreStudentMutation.mutate({
+              studentId: st.id,
+              enrollmentId: st.enrollmentId,
+            }),
+        },
       ]
     );
   };
@@ -393,7 +401,7 @@ export default function ArchiveScreen() {
               />
             ) : (
               visibleStudents.map((st) => (
-                <EditorialCard key={st.id} accent="accent" style={styles.card}>
+                <EditorialCard key={st.enrollmentId || st.id} accent="accent" style={styles.card}>
                   <View style={styles.rowTop}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.code}>{st.studentReference}</Text>
@@ -440,7 +448,7 @@ export default function ArchiveScreen() {
                       title="Restore"
                       compact
                       icon={<Ionicons name="refresh-outline" size={15} color={colors.white} />}
-                      loading={restoringKey === `student:${st.id}`}
+                      loading={restoringKey === `student:${st.enrollmentId || st.id}`}
                       disabled={Boolean(restoringKey)}
                       onPress={() => confirmRestoreStudent(st)}
                       style={{ flex: 1 }}

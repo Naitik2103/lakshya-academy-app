@@ -24,6 +24,7 @@ import type {
   BatchImportCommitResponse,
   BatchImportPreviewResponse,
   BatchImportPreviewRow,
+  BatchImportResolutionAction,
   BatchItem,
 } from '@/types/api';
 import {
@@ -34,7 +35,8 @@ import {
 import { formatStudentType } from '@/utils/format';
 import { resolveStudentFullName } from '@/utils/studentValidation';
 
-type RowFilter = 'ALL' | 'VALID' | 'ISSUES';
+type RowFilter = 'ALL' | 'VALID' | 'MATCHES' | 'ISSUES';
+type RowResolutionChoice = { action: BatchImportResolutionAction; existingStudentId?: string };
 
 function generateIdempotencyKey(): string {
   return `imp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -47,6 +49,7 @@ export default function BatchImportStudentsScreen() {
   const [busyDownload, setBusyDownload] = useState<'xlsx' | 'csv' | 'instructions' | 'errors' | null>(null);
   const [pickedFileInfo, setPickedFileInfo] = useState<{ name: string; ext: string } | null>(null);
   const [preview, setPreview] = useState<BatchImportPreviewResponse | null>(null);
+  const [resolutions, setResolutions] = useState<Record<number, RowResolutionChoice>>({});
   const [parseError, setParseError] = useState<string | null>(null);
   const [rowFilter, setRowFilter] = useState<RowFilter>('ALL');
   const [visibleLimit, setVisibleLimit] = useState(25);
@@ -107,6 +110,16 @@ export default function BatchImportStudentsScreen() {
     onSuccess: (res) => {
       if (!res) return;
       setCommitResult(null);
+      const initialResolutions: Record<number, RowResolutionChoice> = {};
+      for (const r of res.rows) {
+        if (r.matchStatus === 'EXISTING_STUDENT_MATCH') {
+          initialResolutions[r.rowNumber] = {
+            action: r.suggestedAction ?? 'ENROLL_EXISTING',
+            existingStudentId: r.matchedStudents?.[0]?.id,
+          };
+        }
+      }
+      setResolutions(initialResolutions);
       setPreview(res);
       setRowFilter('ALL');
       setVisibleLimit(25);
@@ -130,17 +143,36 @@ export default function BatchImportStudentsScreen() {
     [preview]
   );
 
+  const matchRows = useMemo(
+    () =>
+      (preview?.rows ?? []).filter(
+        (r) => r.matchStatus === 'EXISTING_STUDENT_MATCH' && r.isValid && !r.isDuplicate
+      ),
+    [preview]
+  );
+
   const errorRows = useMemo(
     () => (preview?.rows ?? []).filter((r) => !r.isValid || r.isDuplicate),
     [preview]
   );
 
+  const resolvedCommitRows = useMemo(
+    () =>
+      validRows.filter((r) => {
+        if (r.matchStatus !== 'EXISTING_STUDENT_MATCH') return true;
+        const choice = resolutions[r.rowNumber]?.action;
+        return choice !== 'SKIP';
+      }),
+    [validRows, resolutions]
+  );
+
   const filteredRows = useMemo(() => {
     if (!preview) return [];
     if (rowFilter === 'VALID') return validRows;
+    if (rowFilter === 'MATCHES') return matchRows;
     if (rowFilter === 'ISSUES') return errorRows;
     return preview.rows;
-  }, [preview, rowFilter, validRows, errorRows]);
+  }, [preview, rowFilter, validRows, matchRows, errorRows]);
 
   const displayedRows = useMemo(
     () => filteredRows.slice(0, visibleLimit),
@@ -149,24 +181,34 @@ export default function BatchImportStudentsScreen() {
 
   const commitMutation = useMutation({
     mutationFn: () => {
-      const rowsPayload = validRows.map((r) => ({
-        rowNumber: r.rowNumber,
-        firstName: r.firstName,
-        fatherName: r.fatherName,
-        surname: r.surname,
-        rollNumber: r.rollNumber,
-        mobile: r.mobile,
-        alternateMobile: r.alternateMobile,
-        dob: r.dob,
-        gender: r.gender,
-        address: r.address,
-        studentType: r.studentType,
-        email: r.email,
-        branchName: r.branchName,
-        courseName: r.courseName,
-        className: r.className,
-        batchName: r.batchName,
-      }));
+      const rowsPayload = validRows.map((r) => {
+        const resChoice = r.matchStatus === 'EXISTING_STUDENT_MATCH' ? resolutions[r.rowNumber] : undefined;
+        return {
+          rowNumber: r.rowNumber,
+          firstName: r.firstName,
+          fatherName: r.fatherName,
+          surname: r.surname,
+          rollNumber: r.rollNumber,
+          mobile: r.mobile,
+          alternateMobile: r.alternateMobile,
+          dob: r.dob,
+          gender: r.gender,
+          address: r.address,
+          studentType: r.studentType,
+          email: r.email,
+          branchName: r.branchName,
+          courseName: r.courseName,
+          className: r.className,
+          batchName: r.batchName,
+          ...(resChoice
+            ? {
+                resolutionAction: resChoice.action,
+                existingStudentId:
+                  resChoice.action === 'ENROLL_EXISTING' ? resChoice.existingStudentId : undefined,
+              }
+            : {}),
+        };
+      });
 
       return apiRequest<BatchImportCommitResponse>(
         `/api/students/batches/${batchId}/import/commit`,
@@ -296,7 +338,11 @@ export default function BatchImportStudentsScreen() {
   const batch = batchQuery.data;
   const enrolledCount = batch.financials?.studentCount ?? batch._count?.students ?? 0;
   const remainingSeats = Math.max(0, batch.capacity - enrolledCount);
-  const canConfirmImport = Boolean(preview && validRows.length > 0 && !preview.capacityExceeded);
+  const canConfirmImport = Boolean(
+    preview &&
+      resolvedCommitRows.length > 0 &&
+      resolvedCommitRows.length <= preview.batch.remainingCapacity
+  );
 
   return (
     <View style={styles.screen}>
@@ -459,11 +505,25 @@ export default function BatchImportStudentsScreen() {
               </View>
             ) : null}
 
+            {matchRows.length > 0 ? (
+              <View style={[styles.warnBox, { backgroundColor: colors.accentSoft, borderColor: colors.accentBorder }]}>
+                <Text style={[styles.warnTitle, { color: colors.accentDark }]}>
+                  {matchRows.length} row(s) match existing students in Academy records
+                </Text>
+                <Text style={styles.warnText}>
+                  Review each match below: choose Enroll Existing (reuses permanent Student ID & history), Separate Student (sibling sharing guardian phone), or Skip.
+                </Text>
+              </View>
+            ) : null}
+
             <View style={styles.filterTabs}>
               {(
                 [
                   { key: 'ALL', label: `All (${preview.rows.length})` },
                   { key: 'VALID', label: `Valid (${validRows.length})` },
+                  ...(matchRows.length > 0
+                    ? [{ key: 'MATCHES' as RowFilter, label: `Matches (${matchRows.length})` }]
+                    : []),
                   { key: 'ISSUES', label: `Errors (${errorRows.length})` },
                 ] as { key: RowFilter; label: string }[]
               ).map((tab) => {
@@ -486,7 +546,17 @@ export default function BatchImportStudentsScreen() {
             </View>
 
             {displayedRows.map((row) => (
-              <PreviewRowCard key={row.rowNumber} row={row} />
+              <PreviewRowCard
+                key={row.rowNumber}
+                row={row}
+                resolution={resolutions[row.rowNumber]}
+                onSelectResolution={(choice) =>
+                  setResolutions((prev) => ({
+                    ...prev,
+                    [row.rowNumber]: choice,
+                  }))
+                }
+              />
             ))}
 
             {filteredRows.length > visibleLimit ? (
@@ -503,8 +573,10 @@ export default function BatchImportStudentsScreen() {
               <Button
                 title={
                   canConfirmImport
-                    ? `Confirm & Import ${validRows.length} Student(s)`
-                    : 'Fix Errors to Import'
+                    ? `Confirm & Import ${resolvedCommitRows.length} Student(s)`
+                    : resolvedCommitRows.length === 0
+                    ? 'Select Students to Import'
+                    : 'Batch Capacity Exceeded'
                 }
                 variant="accent"
                 disabled={!canConfirmImport || commitMutation.isPending}
@@ -526,7 +598,16 @@ export default function BatchImportStudentsScreen() {
             <View style={styles.resultList}>
               <ResultLine label="Assigned Batch" value={`${commitResult.batch.name} (${commitResult.batch.code})`} />
               <ResultLine label="Branch" value={commitResult.batch.branchName} />
-              <ResultLine label="Successfully Imported" value={`${commitResult.importedCount} student(s)`} />
+              <ResultLine label="Total Processed" value={`${commitResult.importedCount} student(s)`} />
+              {typeof commitResult.createdNewCount === 'number' ? (
+                <ResultLine label="New Students Created" value={`${commitResult.createdNewCount}`} />
+              ) : null}
+              {typeof commitResult.enrolledExistingCount === 'number' ? (
+                <ResultLine label="Existing Re-Enrolled" value={`${commitResult.enrolledExistingCount}`} />
+              ) : null}
+              {typeof commitResult.skippedCount === 'number' && commitResult.skippedCount > 0 ? (
+                <ResultLine label="Skipped Rows" value={`${commitResult.skippedCount}`} />
+              ) : null}
               <ResultLine label="Failed Records" value={`${commitResult.failedCount}`} />
               <ResultLine
                 label="Updated Enrollment"
@@ -558,7 +639,7 @@ export default function BatchImportStudentsScreen() {
           <Pressable style={styles.modalCard} onPress={() => undefined}>
             <Text style={typography.h2}>Confirm Batch Student Import</Text>
             <Text style={styles.modalText}>
-              You are about to import {validRows.length} validated student(s) into locked batch{' '}
+              You are about to process {resolvedCommitRows.length} student(s) into locked batch{' '}
               <Text style={{ fontWeight: '700' }}>
                 {batch.name} ({batch.code})
               </Text>
@@ -578,7 +659,7 @@ export default function BatchImportStudentsScreen() {
                 style={{ flex: 1 }}
               />
               <Button
-                title={`Import ${validRows.length}`}
+                title={`Import ${resolvedCommitRows.length}`}
                 compact
                 loading={commitMutation.isPending}
                 onPress={() => commitMutation.mutate()}
@@ -619,9 +700,36 @@ function SummaryCell({
   );
 }
 
-function PreviewRowCard({ row }: { row: BatchImportPreviewRow }) {
-  const statusLabel = !row.isValid ? 'INVALID' : row.isDuplicate ? 'DUPLICATE' : 'VALID';
-  const statusTone = !row.isValid ? 'overdue' : row.isDuplicate ? 'partial' : 'paid';
+function PreviewRowCard({
+  row,
+  resolution,
+  onSelectResolution,
+}: {
+  row: BatchImportPreviewRow;
+  resolution?: RowResolutionChoice;
+  onSelectResolution: (choice: RowResolutionChoice) => void;
+}) {
+  const isMatchRow = row.matchStatus === 'EXISTING_STUDENT_MATCH' && row.isValid && !row.isDuplicate;
+  const activeAction = resolution?.action ?? row.suggestedAction ?? 'ENROLL_EXISTING';
+  const primaryMatch = row.matchedStudents?.[0];
+  const statusLabel = !row.isValid
+    ? 'INVALID'
+    : row.isDuplicate
+    ? 'DUPLICATE'
+    : isMatchRow
+    ? activeAction === 'SKIP'
+      ? 'SKIPPED'
+      : 'MATCH FOUND'
+    : 'VALID';
+  const statusTone = !row.isValid
+    ? 'overdue'
+    : row.isDuplicate
+    ? 'partial'
+    : isMatchRow
+    ? activeAction === 'SKIP'
+      ? 'neutral'
+      : 'partial'
+    : 'paid';
   return (
     <View style={styles.rowCard}>
       <View style={styles.rowTop}>
@@ -655,6 +763,61 @@ function PreviewRowCard({ row }: { row: BatchImportPreviewRow }) {
         Address: {row.address || '—'}
         {row.email ? ` • Email: ${row.email}` : ''}
       </Text>
+
+      {isMatchRow && primaryMatch ? (
+        <View style={styles.matchBox}>
+          <Text style={styles.matchTitle}>
+            Matches {primaryMatch.fullName} ({primaryMatch.studentCode}) • {primaryMatch.currentBatchName}
+          </Text>
+          {row.duplicateReason ? (
+            <Text style={styles.matchSub}>{row.duplicateReason}</Text>
+          ) : null}
+          <View style={styles.matchActionRow}>
+            {(
+              [
+                {
+                  key: 'ENROLL_EXISTING' as const,
+                  label: 'Enroll Existing',
+                  disabled: primaryMatch.alreadyEnrolledInTargetBatch,
+                },
+                {
+                  key: 'CREATE_NEW_STUDENT' as const,
+                  label: 'Separate Student',
+                  disabled: false,
+                },
+                {
+                  key: 'SKIP' as const,
+                  label: 'Skip Row',
+                  disabled: false,
+                },
+              ]
+            ).map((opt) => {
+              const selected = activeAction === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  disabled={opt.disabled}
+                  onPress={() =>
+                    onSelectResolution({
+                      action: opt.key,
+                      existingStudentId: opt.key === 'ENROLL_EXISTING' ? primaryMatch.id : undefined,
+                    })
+                  }
+                  style={[
+                    styles.matchBtn,
+                    selected && styles.matchBtnActive,
+                    opt.disabled && { opacity: 0.45 },
+                  ]}
+                >
+                  <Text style={[styles.matchBtnText, selected && { color: colors.white }]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
 
       {row.errors.length > 0 ? (
         <View style={styles.rowErrBox}>
@@ -820,4 +983,29 @@ const styles = StyleSheet.create({
   modalText: { fontSize: 13.5, color: colors.ink, lineHeight: 19 },
   modalWarn: { fontSize: 12, color: colors.partial, fontWeight: '600', lineHeight: 17 },
   modalBtns: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  matchBox: {
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    borderRadius: radius.sm,
+    padding: 8,
+    marginTop: 6,
+    gap: 6,
+  },
+  matchTitle: { fontSize: 12, fontWeight: '700', color: colors.accentDark },
+  matchSub: { fontSize: 11.5, color: colors.ink, lineHeight: 16 },
+  matchActionRow: { flexDirection: 'row', gap: 6 },
+  matchBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    backgroundColor: colors.white,
+  },
+  matchBtnActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  matchBtnText: { fontSize: 11, fontWeight: '700', color: colors.primaryDark },
 });

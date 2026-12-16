@@ -8,6 +8,7 @@ import { validateBody } from '../middleware/validate.js';
 import {
   ArchiveError,
   archiveOrDeleteBatchSafely,
+  hasEnrollmentModel,
   isBranchOperational,
   restoreBatchSafely,
 } from '../services/archiveService.js';
@@ -436,6 +437,7 @@ router.patch(
 router.get('/batches', authenticate, async (req, res) => {
   const branchId = resolveBranchFilter(req.user!, req.query.branchId as string | undefined);
   const includeArchived = req.query.includeArchived === 'true';
+  const enrollmentAware = hasEnrollmentModel(prisma);
 
   const where: Record<string, unknown> = {
     deletedAt: null,
@@ -458,6 +460,23 @@ router.get('/batches', authenticate, async (req, res) => {
           teacher: {
             include: {
               user: { select: { id: true, fullName: true } },
+            },
+          },
+        },
+      },
+      enrollments: {
+        select: {
+          id: true,
+          status: true,
+          isActive: true,
+          isArchived: true,
+          student: { select: { isArchived: true } },
+          feeAssignments: {
+            select: {
+              totalPayable: true,
+              paidAmount: true,
+              remainingAmount: true,
+              status: true,
             },
           },
         },
@@ -498,35 +517,88 @@ router.get('/batches', authenticate, async (req, res) => {
       let activeStudentCount = 0;
       let nonWithdrawnCount = 0;
 
-      for (const st of b.students) {
-        const isArchivedStudent = (st as { isArchived?: boolean | null }).isArchived === true;
-        const isWithdrawn = st.status === StudentStatus.LEFT;
-        if (!isWithdrawn && !isArchivedStudent) {
-          nonWithdrawnCount += 1;
+      const batchEnrollments = (
+        b as {
+          enrollments?: Array<{
+            id: string;
+            status: StudentStatus;
+            isActive: boolean;
+            isArchived: boolean;
+            student?: { isArchived: boolean } | null;
+            feeAssignments: Array<{
+              totalPayable: unknown;
+              paidAmount: unknown;
+              remainingAmount: unknown;
+              status: FeeStatus;
+            }>;
+          }>;
         }
-        if (
-          !isArchivedStudent &&
-          st.isActive !== false &&
-          (!st.status || st.status === StudentStatus.ACTIVE)
-        ) {
-          activeStudentCount += 1;
-        }
-        for (const fa of st.feeAssignments) {
-          const paid = Number(fa.paidAmount);
-          totalCollected += paid;
-          if (isArchivedStudent) {
-            continue;
+      ).enrollments;
+
+      if (enrollmentAware && batchEnrollments) {
+        for (const enr of batchEnrollments) {
+          const isArchivedEntry = enr.isArchived === true || enr.student?.isArchived === true;
+          const isWithdrawn = enr.status === StudentStatus.LEFT;
+          const isCompletedPromoted =
+            enr.status === StudentStatus.COMPLETED ||
+            enr.status === StudentStatus.INACTIVE ||
+            enr.isActive === false;
+          if (!isWithdrawn && !isArchivedEntry && !isCompletedPromoted) {
+            nonWithdrawnCount += 1;
+            if (enr.status === StudentStatus.ACTIVE && enr.isActive !== false) {
+              activeStudentCount += 1;
+            }
           }
-          if (isWithdrawn || fa.status === FeeStatus.CANCELLED) {
-            totalPayable += paid;
-          } else {
-            totalPayable += Number(fa.totalPayable);
-            totalPending += Number(fa.remainingAmount);
+          for (const fa of enr.feeAssignments) {
+            const paid = Number(fa.paidAmount);
+            totalCollected += paid;
+            if (isArchivedEntry) {
+              continue;
+            }
+            if (isWithdrawn || fa.status === FeeStatus.CANCELLED) {
+              totalPayable += paid;
+            } else {
+              totalPayable += Number(fa.totalPayable);
+              totalPending += Number(fa.remainingAmount);
+            }
+          }
+        }
+      } else {
+        for (const st of b.students) {
+          const isArchivedStudent = (st as { isArchived?: boolean | null }).isArchived === true;
+          const isWithdrawn = st.status === StudentStatus.LEFT;
+          if (!isWithdrawn && !isArchivedStudent) {
+            nonWithdrawnCount += 1;
+          }
+          if (
+            !isArchivedStudent &&
+            st.isActive !== false &&
+            (!st.status || st.status === StudentStatus.ACTIVE)
+          ) {
+            activeStudentCount += 1;
+          }
+          for (const fa of st.feeAssignments) {
+            const paid = Number(fa.paidAmount);
+            totalCollected += paid;
+            if (isArchivedStudent) {
+              continue;
+            }
+            if (isWithdrawn || fa.status === FeeStatus.CANCELLED) {
+              totalPayable += paid;
+            } else {
+              totalPayable += Number(fa.totalPayable);
+              totalPending += Number(fa.remainingAmount);
+            }
           }
         }
       }
 
-      const displayStudentCount = b.students.length > 0 ? nonWithdrawnCount : b._count.students;
+      const displayStudentCount =
+        enrollmentAware && batchEnrollments
+          ? nonWithdrawnCount
+          : b.students.length > 0
+            ? nonWithdrawnCount
+            : b._count.students;
 
       return {
         id: b.id,
@@ -574,6 +646,7 @@ async function fetchBatchRegisterForUser(
   id: string,
   user: { roleType: RoleType; branchId: string | null }
 ) {
+  const enrollmentAware = hasEnrollmentModel(prisma);
   const batch = await prisma.batch.findUnique({
     where: { id },
     include: {
@@ -586,6 +659,22 @@ async function fetchBatchRegisterForUser(
           teacher: {
             include: {
               user: { select: { id: true, fullName: true, email: true, mobile: true } },
+            },
+          },
+        },
+      },
+      enrollments: {
+        orderBy: [{ rollNumber: 'asc' }, { admissionDate: 'asc' }],
+        include: {
+          student: true,
+          feeAssignments: {
+            select: {
+              id: true,
+              totalPayable: true,
+              paidAmount: true,
+              remainingAmount: true,
+              status: true,
+              dueDate: true,
             },
           },
         },
@@ -627,6 +716,7 @@ async function fetchBatchRegisterForUser(
 
   const enrolledStudents: Array<{
     id: string;
+    enrollmentId?: string;
     studentCode: string;
     studentReference: string;
     rollNumber: string | null;
@@ -652,62 +742,131 @@ async function fetchBatchRegisterForUser(
     };
   }> = [];
 
-  for (const s of batch.students) {
-    const isArchivedStudent = (s as { isArchived?: boolean | null }).isArchived === true;
-    const isWithdrawn = s.status === StudentStatus.LEFT;
-    for (const fa of s.feeAssignments) {
-      const paid = Number(fa.paidAmount);
-      totalCollected += paid;
-      if (isArchivedStudent) {
+  const batchEnrollments = batch.enrollments;
+
+  if (enrollmentAware && batchEnrollments) {
+    for (const enr of batchEnrollments) {
+      const s = enr.student;
+      const isArchivedEntry = enr.isArchived === true || s.isArchived === true;
+      const isWithdrawn = enr.status === StudentStatus.LEFT;
+      const isCompletedPromoted =
+        enr.status === StudentStatus.COMPLETED ||
+        enr.status === StudentStatus.INACTIVE ||
+        enr.isActive === false;
+      for (const fa of enr.feeAssignments) {
+        const paid = Number(fa.paidAmount);
+        totalCollected += paid;
+        if (isArchivedEntry) {
+          continue;
+        }
+        if (isWithdrawn || fa.status === FeeStatus.CANCELLED) {
+          totalPayable += paid;
+        } else {
+          totalPayable += Number(fa.totalPayable);
+          totalPending += Number(fa.remainingAmount);
+        }
+      }
+
+      if (isWithdrawn || isArchivedEntry || isCompletedPromoted) {
         continue;
       }
-      if (isWithdrawn || fa.status === FeeStatus.CANCELLED) {
-        totalPayable += paid;
-      } else {
-        totalPayable += Number(fa.totalPayable);
-        totalPending += Number(fa.remainingAmount);
+
+      if (enr.isActive !== false && enr.status === StudentStatus.ACTIVE) {
+        activeStudentCount += 1;
       }
-    }
 
-    if (isWithdrawn || isArchivedStudent) {
-      continue;
-    }
+      const feeSummary = summarizeStudentFeeAssignments(enr.feeAssignments);
+      const effectiveRoll = enr.rollNumber ?? s.rollNumber;
 
-    const isStudentActive =
-      s.isActive !== false && (!s.status || s.status === StudentStatus.ACTIVE);
-    if (isStudentActive) {
-      activeStudentCount += 1;
-    }
-
-    const feeSummary = summarizeStudentFeeAssignments(s.feeAssignments);
-
-    enrolledStudents.push({
-      id: s.id,
-      studentCode: s.studentCode,
-      studentReference: formatStudentReference({
-        batchCode: batch.code,
-        batchName: batch.name,
-        branchName: batch.branch.name,
-        rollNumber: s.rollNumber,
+      enrolledStudents.push({
+        id: s.id,
+        enrollmentId: enr.id,
         studentCode: s.studentCode,
-      }),
-      rollNumber: s.rollNumber,
-      firstName: s.firstName,
-      fatherName: s.fatherName,
-      surname: s.surname,
-      fullName: s.fullName,
-      mobile: s.mobile,
-      alternateMobile: s.alternateMobile,
-      email: s.email ?? null,
-      dob: s.dob,
-      gender: s.gender,
-      address: s.address,
-      studentType: s.studentType,
-      status: s.status,
-      isActive: s.isActive,
-      admissionDate: s.admissionDate,
-      feeSummary,
-    });
+        studentReference:
+          enr.studentReferenceSnapshot ||
+          formatStudentReference({
+            batchCode: batch.code,
+            batchName: batch.name,
+            branchName: batch.branch.name,
+            rollNumber: effectiveRoll,
+            studentCode: s.studentCode,
+          }),
+        rollNumber: effectiveRoll,
+        firstName: s.firstName,
+        fatherName: s.fatherName,
+        surname: s.surname,
+        fullName: s.fullName,
+        mobile: s.mobile,
+        alternateMobile: s.alternateMobile,
+        email: s.email ?? null,
+        dob: s.dob,
+        gender: s.gender,
+        address: s.address,
+        studentType: s.studentType,
+        status: enr.status,
+        isActive: enr.isActive,
+        admissionDate: enr.admissionDate,
+        feeSummary,
+      });
+    }
+  } else {
+    for (const s of batch.students) {
+      const isArchivedStudent = (s as { isArchived?: boolean | null }).isArchived === true;
+      const isWithdrawn = s.status === StudentStatus.LEFT;
+      for (const fa of s.feeAssignments) {
+        const paid = Number(fa.paidAmount);
+        totalCollected += paid;
+        if (isArchivedStudent) {
+          continue;
+        }
+        if (isWithdrawn || fa.status === FeeStatus.CANCELLED) {
+          totalPayable += paid;
+        } else {
+          totalPayable += Number(fa.totalPayable);
+          totalPending += Number(fa.remainingAmount);
+        }
+      }
+
+      if (isWithdrawn || isArchivedStudent) {
+        continue;
+      }
+
+      const isStudentActive =
+        s.isActive !== false && (!s.status || s.status === StudentStatus.ACTIVE);
+      if (isStudentActive) {
+        activeStudentCount += 1;
+      }
+
+      const feeSummary = summarizeStudentFeeAssignments(s.feeAssignments);
+
+      enrolledStudents.push({
+        id: s.id,
+        studentCode: s.studentCode,
+        studentReference: formatStudentReference({
+          batchCode: batch.code,
+          batchName: batch.name,
+          branchName: batch.branch.name,
+          rollNumber: s.rollNumber,
+          studentCode: s.studentCode,
+        }),
+        rollNumber: s.rollNumber,
+        firstName: s.firstName,
+        fatherName: s.fatherName,
+        surname: s.surname,
+        fullName: s.fullName,
+        mobile: s.mobile,
+        alternateMobile: s.alternateMobile,
+        email: s.email ?? null,
+        dob: s.dob,
+        gender: s.gender,
+        address: s.address,
+        studentType: s.studentType,
+        status: s.status,
+        isActive: s.isActive,
+        admissionDate: s.admissionDate,
+        feeSummary,
+      });
+    }
   }
 
   return {
@@ -809,6 +968,119 @@ router.get(
     const pageNum = Math.max(1, Number(page) || 1);
     const limitNum = Math.min(50, Math.max(1, Number(limit) || 20));
     const searchSpec = buildStudentSearchWhere(search);
+    const enrollmentAware = hasEnrollmentModel(prisma);
+
+    if (enrollmentAware) {
+      const enrAndClauses: Prisma.StudentBatchEnrollmentWhereInput[] = [
+        { batchId: batch.id },
+        { isArchived: false },
+        { status: StudentStatus.ACTIVE },
+        { isActive: true },
+        { student: { isArchived: false, isActive: true } },
+      ];
+      if (searchSpec.where) {
+        enrAndClauses.push({
+          OR: [
+            { rollNumber: { contains: searchSpec.trimmed, mode: 'insensitive' } },
+            { studentReferenceSnapshot: { contains: searchSpec.trimmed, mode: 'insensitive' } },
+            { student: searchSpec.where },
+          ],
+        });
+      }
+      const enrWhere: Prisma.StudentBatchEnrollmentWhereInput = { AND: enrAndClauses };
+      const fetchAllForPostFilter = searchSpec.needsReferencePostFilter;
+      const [rawTotal, enrollments] = await Promise.all([
+        prisma.studentBatchEnrollment.count({ where: enrWhere }),
+        prisma.studentBatchEnrollment.findMany({
+          where: enrWhere,
+          skip: fetchAllForPostFilter ? undefined : (pageNum - 1) * limitNum,
+          take: fetchAllForPostFilter ? undefined : limitNum,
+          orderBy: [{ rollNumber: 'asc' }, { admissionDate: 'asc' }],
+          include: {
+            student: true,
+            branch: { select: { id: true, name: true, code: true } },
+            batch: { select: { id: true, name: true, code: true } },
+            feeAssignments: {
+              select: {
+                id: true,
+                totalPayable: true,
+                paidAmount: true,
+                remainingAmount: true,
+                status: true,
+                dueDate: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+      let mapped = enrollments.map((enr) => {
+        const s = enr.student;
+        const effectiveRoll = enr.rollNumber ?? s.rollNumber;
+        const studentReference =
+          enr.studentReferenceSnapshot ||
+          formatStudentReference({
+            batchCode: batch.code,
+            batchName: batch.name,
+            branchName: batch.branch?.name ?? enr.branch?.name,
+            rollNumber: effectiveRoll,
+            studentCode: s.studentCode,
+          });
+        return {
+          id: s.id,
+          enrollmentId: enr.id,
+          studentCode: s.studentCode,
+          studentReference,
+          rollNumber: effectiveRoll,
+          firstName: s.firstName,
+          fatherName: s.fatherName,
+          surname: s.surname,
+          fullName: s.fullName,
+          mobile: s.mobile,
+          alternateMobile: s.alternateMobile,
+          email: s.email ?? null,
+          studentType: s.studentType,
+          status: enr.status,
+          isActive: enr.isActive,
+          admissionDate: enr.admissionDate,
+          feeSummary: summarizeStudentFeeAssignments(enr.feeAssignments),
+        };
+      });
+
+      if (fetchAllForPostFilter) {
+        mapped = mapped.filter((st) =>
+          matchesStudentDirectOrReference(
+            {
+              ...st,
+              batch: { code: batch.code, name: batch.name },
+              branch: { name: batch.branch?.name },
+            },
+            searchSpec.trimmed
+          )
+        );
+      }
+
+      const total = fetchAllForPostFilter ? mapped.length : rawTotal;
+      if (fetchAllForPostFilter) {
+        mapped = mapped.slice((pageNum - 1) * limitNum, pageNum * limitNum);
+      }
+
+      res.json({
+        batch: {
+          id: batch.id,
+          code: batch.code,
+          name: batch.name,
+        },
+        data: mapped,
+        pagination: {
+          total,
+          page: pageNum,
+          limit: limitNum,
+          totalPages: Math.max(1, Math.ceil(total / limitNum)),
+        },
+      });
+      return;
+    }
 
     const andClauses: Prisma.StudentWhereInput[] = [
       { batchId: batch.id },

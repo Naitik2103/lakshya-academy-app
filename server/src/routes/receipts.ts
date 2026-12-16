@@ -2,11 +2,12 @@ import { RoleType } from '@prisma/client';
 import { prisma } from '../config/prisma.js';
 import { authenticate } from '../middleware/auth.js';
 import { canAccessStudent, resolveBranchFilter } from '../middleware/rbac.js';
+import { hasEnrollmentModel } from '../services/archiveService.js';
 import { getAcademySettingsOrDefault } from '../services/pdfDesignSystem.js';
 import { buildReceiptPdfBuffer } from '../services/receiptPdf.js';
 import { createRouter } from '../utils/createRouter.js';
 import { isOnlinePaymentMethod, normalizeStudentTypeFilter } from '../utils/feeClassification.js';
-import { buildStudentReferenceFromRelations } from '../utils/studentReference.js';
+import { resolveReceiptStudentReference } from '../utils/studentReference.js';
 
 const router = createRouter();
 
@@ -24,13 +25,16 @@ router.get('/', authenticate, async (req, res) => {
     academicYearId,
     classId,
     batchId,
+    enrollmentId,
     studentId,
     studentType,
     paymentMethod,
     status,
     search,
   } = req.query as Record<string, string | undefined>;
+  const enrollmentAware = hasEnrollmentModel(prisma);
   const where: Record<string, unknown> = {};
+  const andClauses: Record<string, unknown>[] = [];
 
   if (req.user!.roleType === RoleType.STUDENT) {
     where.studentId = req.user!.studentId;
@@ -48,6 +52,8 @@ router.get('/', authenticate, async (req, res) => {
     if (studentId && studentId !== 'ALL') where.studentId = studentId;
   }
 
+  if (enrollmentId && enrollmentId !== 'ALL') where.enrollmentId = enrollmentId;
+
   const normalizedMode = paymentMethod?.trim().toUpperCase();
   if (normalizedMode && normalizedMode !== 'ALL') {
     if (normalizedMode === 'CASH') {
@@ -59,13 +65,44 @@ router.get('/', authenticate, async (req, res) => {
     }
   }
 
-  const studentFilter: Record<string, unknown> = {};
-  if (academicYearId && academicYearId !== 'ALL') studentFilter.academicYearId = academicYearId;
-  if (classId && classId !== 'ALL') studentFilter.classId = classId;
-  if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
   const parsedStudentType = normalizeStudentTypeFilter(studentType);
-  if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
-  if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+  if (parsedStudentType !== undefined) {
+    where.student = { studentType: parsedStudentType };
+  }
+
+  if (enrollmentAware) {
+    if (academicYearId && academicYearId !== 'ALL') {
+      andClauses.push({
+        OR: [
+          { enrollment: { academicYearId } },
+          { enrollmentId: null, student: { academicYearId } },
+        ],
+      });
+    }
+    if (classId && classId !== 'ALL') {
+      andClauses.push({
+        OR: [
+          { enrollment: { classId } },
+          { enrollmentId: null, student: { classId } },
+        ],
+      });
+    }
+    if (batchId && batchId !== 'ALL') {
+      andClauses.push({
+        OR: [
+          { enrollment: { batchId } },
+          { enrollmentId: null, student: { batchId } },
+        ],
+      });
+    }
+  } else {
+    const studentFilter: Record<string, unknown> = {};
+    if (academicYearId && academicYearId !== 'ALL') studentFilter.academicYearId = academicYearId;
+    if (classId && classId !== 'ALL') studentFilter.classId = classId;
+    if (batchId && batchId !== 'ALL') studentFilter.batchId = batchId;
+    if (parsedStudentType !== undefined) studentFilter.studentType = parsedStudentType;
+    if (Object.keys(studentFilter).length > 0) where.student = studentFilter;
+  }
 
   if (status && status !== 'ALL') {
     where.feePayment = {
@@ -76,20 +113,44 @@ router.get('/', authenticate, async (req, res) => {
   }
 
   if (search) {
-    where.OR = [
-      { receiptNumber: { contains: search, mode: 'insensitive' } },
-      { studentName: { contains: search, mode: 'insensitive' } },
-      { studentCode: { contains: search, mode: 'insensitive' } },
-      { student: { rollNumber: { contains: search, mode: 'insensitive' } } },
-      { transactionRef: { contains: search, mode: 'insensitive' } },
-      { batchName: { contains: search, mode: 'insensitive' } },
-    ];
+    andClauses.push({
+      OR: [
+        { receiptNumber: { contains: search, mode: 'insensitive' } },
+        { studentName: { contains: search, mode: 'insensitive' } },
+        { studentCode: { contains: search, mode: 'insensitive' } },
+        ...(enrollmentAware
+          ? [
+              { studentReferenceSnapshot: { contains: search, mode: 'insensitive' } },
+              { rollNumberSnapshot: { contains: search, mode: 'insensitive' } },
+              { enrollment: { rollNumber: { contains: search, mode: 'insensitive' } } },
+            ]
+          : []),
+        { student: { rollNumber: { contains: search, mode: 'insensitive' } } },
+        { transactionRef: { contains: search, mode: 'insensitive' } },
+        { batchName: { contains: search, mode: 'insensitive' } },
+      ],
+    });
+  }
+
+  if (andClauses.length > 0) {
+    where.AND = andClauses;
   }
 
   const receipts = await prisma.receipt.findMany({
     where,
     include: {
       branch: true,
+      enrollment: {
+        select: {
+          id: true,
+          batchId: true,
+          branchId: true,
+          rollNumber: true,
+          studentReferenceSnapshot: true,
+          branch: { select: { id: true, name: true } },
+          batch: { select: { id: true, code: true, name: true } },
+        },
+      },
       student: {
         select: {
           id: true,
@@ -117,9 +178,7 @@ router.get('/', authenticate, async (req, res) => {
   res.json(
     receipts.map((r) => ({
       ...r,
-      studentReference: buildStudentReferenceFromRelations(
-        r.student ?? { studentCode: r.studentCode, branch: r.branch }
-      ),
+      studentReference: resolveReceiptStudentReference(r),
     }))
   );
 });
@@ -127,6 +186,18 @@ router.get('/', authenticate, async (req, res) => {
 function receiptDetailInclude() {
   return {
     branch: true,
+    enrollment: {
+      select: {
+        id: true,
+        batchId: true,
+        branchId: true,
+        rollNumber: true,
+        studentReferenceSnapshot: true,
+        branch: { select: { id: true, name: true } },
+        batch: { select: { id: true, code: true, name: true } },
+        academicYear: { select: { name: true } },
+      },
+    },
     feePayment: {
       select: {
         feeAssignmentId: true,
@@ -186,9 +257,7 @@ router.get('/:id', authenticate, async (req, res) => {
   }
 
   const settings = await getAcademySettingsOrDefault();
-  const studentReference = buildStudentReferenceFromRelations(
-    receipt.student ?? { studentCode: receipt.studentCode, branch: receipt.branch }
-  );
+  const studentReference = resolveReceiptStudentReference(receipt);
   res.json({
     receipt: {
       ...receipt,
@@ -229,6 +298,7 @@ router.get('/:id/pdf', authenticate, async (req, res) => {
     enrichment: {
       feePayment: receipt.feePayment,
       student: receipt.student,
+      enrollment: receipt.enrollment,
     },
   });
 
